@@ -31,6 +31,20 @@ test.describe('Escaped and percent-encoded references', () => {
     expect(await drawnColor(page, shape, -0.03)).not.toEqual(WHITE)
   })
 
+  test('no spelling of url() makes the editor fetch another file', async ({ page, baseURL }) => {
+    const outside: string[] = []
+    page.on('request', (request) => { if (request.url().includes('/outside/')) outside.push(request.url()) })
+    const urls = ['url', 'URL', 'u\\72l', '\\75 r\\6c ', '\\url', '\\u\\r\\l'].map((name, i) => `${name}(${baseURL}/outside/${i}.svg#x)`)
+    const shapes = urls.flatMap((url) => ['fill', 'filter', 'mask'].flatMap((attr) =>
+      [`<rect width="9" height="9" ${attr}="${url}"/>`, `<rect width="9" height="9" style="${attr}:${url}"/>`]))
+    const styles = urls.map((url) => `<style>rect{fill:${url}}</style>`)
+    await setSvgSource(page, file(shapes.join('') + styles.join('')))
+    await expect(page.locator('#svgcontent rect')).toHaveCount(shapes.length)
+    await page.waitForLoadState('networkidle')
+    expect(await page.locator('#svgcontent').evaluate((root) => root.outerHTML)).not.toContain('/outside/')
+    expect(outside).toEqual([])
+  })
+
   for (const [id, fill] of FILLS) {
     test(`an imported shape keeps its fill: ${fill}`, async ({ page }) => {
       await page.evaluate((source) => {

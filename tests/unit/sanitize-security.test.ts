@@ -257,3 +257,41 @@ describe('dropXMLInternalSubset — billion-laughs guard (#38)', () => {
     expect(utilities.dropXMLInternalSubset(input)).toBe(input)
   })
 })
+
+describe('sanitizeSvg — url() to another file, however the name is written', () => {
+  // CSS reads an escaped name as the name itself, and so do browsers: each of these fetches the file.
+  const names = ['url', 'URL', 'uRl', 'u\\72l', 'u\\72 l', '\\000075rl', '\\75\\52\\6C', '\\url', '\\u\\r\\l']
+  const parse = (markup: string): Element => {
+    const doc = new DOMParser().parseFromString(`<svg xmlns="${NS.SVG}">${markup}</svg>`, 'image/svg+xml')
+    sanitize.sanitizeSvg(doc.documentElement)
+    return doc.documentElement
+  }
+  let originalWarn: typeof console.warn
+  beforeEach(() => {
+    originalWarn = console.warn
+    console.warn = () => {}
+    const root = document.createElementNS(NS.SVG, 'svg')
+    utilities.init({ getSvgRoot: () => root } as never)
+  })
+  afterEach(() => { console.warn = originalWarn })
+
+  it.each(names)('removes %s(http://…) from every attribute, a style attribute and <style>', (name) => {
+    const url = `${name}(http://example.invalid/a.svg#x)`
+    for (const attr of ['fill', 'stroke', 'filter', 'mask', 'clip-path']) {
+      expect(parse(`<rect ${attr}="${url}"/>`).firstElementChild!.hasAttribute(attr), attr).toBe(false)
+      expect(parse(`<rect ${attr}=" ${url}"/>`).firstElementChild!.hasAttribute(attr), `${attr}, space first`).toBe(false)
+      expect(parse(`<rect style="${attr}:${url}"/>`).outerHTML, `style ${attr}`).not.toContain('example.invalid')
+    }
+    expect(parse(`<style>rect{fill:${url}}</style>`).outerHTML).not.toContain('example.invalid')
+    expect(parse(`<foreignObject><p xmlns="${NS.HTML}" style="color:${url};font-size:9px">x</p></foreignObject>`).outerHTML)
+      .not.toContain('example.invalid')
+  })
+
+  it('removes an escaped @import from <style>', () => {
+    expect(parse('<style>@\\69mport "http://example.invalid/a.css";</style>').outerHTML).not.toContain('example.invalid')
+  })
+
+  it.each(names)('keeps %s(#x), a reference inside the file', (name) => {
+    expect(parse(`<rect fill="${name}(#x)"/>`).firstElementChild!.getAttribute('fill')).toBe(`${name}(#x)`)
+  })
+})

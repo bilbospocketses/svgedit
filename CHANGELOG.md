@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Security (references to other files -- 2026-12-24)
+
+- Opening a drawing no longer fetches another file through a `url()` with an escaped name, such as
+  `u\72l(...)`, or one in capitals. Attributes, inline styles, `<style>` and `@import` are covered.
+
 ### Fixed (defs lost on save -- 2026-12-24)
 
 - Saving keeps a gradient, filter, marker or symbol that only the drawing's root element, a `<style>`

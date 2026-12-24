@@ -8,13 +8,19 @@
  */
 import { NS } from './namespaces.js'
 
+// CSS also reads an escaped name as `url`, such as `u\72l` or `\url`.
+const URL_NAME = [['u', '[57]5'], ['r', '[57]2'], ['l', '[46]c']]
+  .map(([letter, hex]) => `(?:\\\\?${letter}|\\\\0{0,4}${hex}(?:\\r\\n|\\s)?)`).join('')
 // Quotes, escapes and a missing `)` follow CSS; the `g` flag finds every value in a list.
-const CSS_URL = /url\(\s*(?:"((?:[^"\\]|\\[\s\S])*)|'((?:[^'\\]|\\[\s\S])*)|((?:[^)\\]|\\[\s\S])*))/gi
+const CSS_URL = new RegExp(
+  URL_NAME + String.raw`\(\s*(?:"((?:[^"\\]|\\[\s\S])*)|'((?:[^'\\]|\\[\s\S])*)|((?:[^)\\]|\\[\s\S])*))`, 'gi'
+)
 // A hex code with one optional space after it, an escaped line break, or any other character.
 const CSS_ESCAPE = /\\(?:([\da-f]{1,6})(?:\r\n|\s)?|(\r\n|[\n\r\f])|([\s\S]))/gi
 const PERCENT_RUN = /(?:%[\da-f]{2})+/gi
 
-const decodeCss = (text: string): string =>
+/** Replaces each CSS escape with the character it stands for. */
+export const decodeCss = (text: string): string =>
   text.replace(CSS_ESCAPE, (_all, hex?: string, lineBreak?: string, char?: string) => {
     if (lineBreak) return ''
     if (hex === undefined) return char ?? ''
@@ -47,7 +53,7 @@ const readWritten = (written: string): string[] =>
 
 /** For each `url(...)` in the text, the ids it can mean. Empty for a url that is not local. */
 export const readUrlIds = (text: string | null | undefined): string[][] => {
-  if (!text || !/url\(/i.test(text)) return []
+  if (!text?.includes('(')) return []
   return [...text.matchAll(CSS_URL)].map(([, double, single, bare]) => readWritten(double ?? single ?? bare ?? ''))
 }
 

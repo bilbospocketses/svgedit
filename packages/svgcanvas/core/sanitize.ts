@@ -7,7 +7,7 @@
 
 import { getReverseNS, NS } from './namespaces.js'
 import { getHref, getRefElem, setHref } from './utilities.js'
-import { readHrefIds, readUrlIds } from './used-ids.js'
+import { decodeCss, readHrefIds, readUrlIds } from './used-ids.js'
 import { warn } from '../common/logger.js'
 
 const REVERSE_NS = getReverseNS()
@@ -20,6 +20,9 @@ const MAX_DATA_ATTR_LEN = 4096
 const SAFE_DATA_NAME = /^(?:se:[A-Za-z][\w-]*|data-[a-z][\w.:-]*)$/
 // CSS value constructs that fetch or script — never promote/keep these (#3, #42).
 const UNSAFE_STYLE_VALUE = /url\s*\(|expression\s*\(|image-set\s*\(|javascript:/i
+const UNSAFE_IMPORT = /@import/i
+/** Whether the CSS matches, as written or once its escapes are read the way browsers read them. */
+const cssMatches = (pattern: RegExp, css: string): boolean => pattern.test(css) || pattern.test(decodeCss(css))
 
 // Todo: Split out into core attributes, presentation attributes, etc. so consistent
 /**
@@ -244,7 +247,7 @@ export const sanitizeSvg = (node: Node): void => {
           // carrying a CSS fetch/script construct — the downstream non-local
           // reference scrub only covers a fixed set of paint properties (#42).
           if (allowedAttrs.includes(styleAttrName)) {
-            if (UNSAFE_STYLE_VALUE.test(styleAttrVal)) {
+            if (cssMatches(UNSAFE_STYLE_VALUE, styleAttrVal)) {
               warn(`unsafe style value for ${styleAttrName} in element ${elem.nodeName} is dropped: ${styleAttrVal}`, null, 'sanitize')
             } else {
               elem.setAttribute(styleAttrName, styleAttrVal)
@@ -336,7 +339,7 @@ export const sanitizeSvg = (node: Node): void => {
     // preserving benign rules (#3).
     if (elem.nodeName === 'style') {
       const css = elem.textContent ?? ''
-      if (UNSAFE_STYLE_VALUE.test(css) || /@import/i.test(css)) {
+      if (cssMatches(UNSAFE_STYLE_VALUE, css) || cssMatches(UNSAFE_IMPORT, css)) {
         warn(`unsafe CSS in <style> is removed: ${css}`, null, 'sanitize')
         elem.textContent = ''
       }
@@ -457,7 +460,7 @@ const filterForeignStyle = (value: string): string => {
     const prop = decl.slice(0, idx).trim().toLowerCase()
     const val = decl.slice(idx + 1).trim()
     if (!FOREIGN_STYLE_PROPS.has(prop)) continue
-    if (/url\(|expression\(/i.test(val)) continue
+    if (cssMatches(/url\(|expression\(/i, val)) continue
     kept.push(`${prop}: ${val}`)
   }
   return kept.join('; ')
