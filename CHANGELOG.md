@@ -31,6 +31,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Opening a path for point editing reads its points again. After an undo or redo it could
   show old ones, and moving one of those saved an open path with a line to 0,0.
 - Undoing an arrow-key move keeps the rotation or flip a shape had before the move.
+- A tilted shape from an ungrouped mirrored group keeps its tilt when it is moved with the
+  arrow keys or aligned. It used to turn the other way.
+- Rotated shapes with a second transform, such as `translate()` before the rotation, no
+  longer jump when they are moved that way.
 - Undoing a resize keeps the flip or move a shape had before it. Undoing a drag of several
   shapes gives each one its own transform back.
 - Selecting shapes with a rubber band no longer adds an undo step. Undoing that step took

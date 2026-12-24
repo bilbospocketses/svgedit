@@ -3,6 +3,7 @@ import { visitAndApproveStorage } from './helpers.js'
 import {
   distance, drag, expectDrawn, flip, load, mirror, outlines, redo, select, shift, undo, visualCenter
 } from './outlines.js'
+import type { Outline } from './outlines.js'
 import type { Page } from '@playwright/test'
 
 const PAINT = 'fill="#ff0000" stroke="#000000" stroke-width="6"'
@@ -23,6 +24,12 @@ const GROUP = `<rect id="t" x="200" y="150" width="100" height="40" ${PAINT} tra
 
 const transformOf = (page: Page, id = 't') => page.locator(`#${id}`).getAttribute('transform')
 
+/** Where the element was moved to: the same drawing, shifted by as much as its first point. */
+const movedAlong = (start: Outline[], now: Outline[]): Outline[] => {
+  const [from, to] = [start[0]!.points[0]!, now[0]!.points[0]!]
+  return shift(start, to[0] - from[0], to[1] - from[1])
+}
+
 /** Drags the south-east resize grip of the selected element. */
 async function resize (page: Page) {
   const box = (await page.locator('#selectorGrip_resize_se').boundingBox())!
@@ -39,6 +46,113 @@ test.describe('Moving, resizing and undo', () => {
     await visitAndApproveStorage(page)
     await page.evaluate(() => { window.svgEditor.setConfig({ gridSnapping: false }) })
   })
+
+  for (const [name, transform] of Object.entries({
+    'matrix rotate': 'matrix(-1 0 0 1 541 0) rotate(20 250 170)',
+    'rotate matrix': 'rotate(-30 291 170) matrix(-1 0 0 1 541 0)',
+    'translate rotate': 'translate(40 30) rotate(20 250 170)',
+    'rotate translate': 'rotate(20 290 200) translate(40 30)',
+    'scale rotate': 'scale(0.8 1.2) rotate(20 250 170)',
+    'matrix rotate matrix': 'matrix(-1 0 0 1 541 0) rotate(20 250 170) matrix(1 0 0.2 1 -34 0)'
+  })) {
+    test(`a move keeps the look of a shape with ${name}, and undo its transform list`, async ({ page }) => {
+      for (const [shapeName, markup] of Object.entries(SHAPES)) {
+        const reload = async () => {
+          await load(page, markup.replace('id="t"', `id="t" transform="${transform}"`))
+          await select(page)
+        }
+        await reload()
+        const start = await outlines(page)
+        const zoom = await page.evaluate(() => window.svgEditor.svgCanvas.getZoom())
+        const moves = {
+          'arrow keys': {
+            steps: 5,
+            move: async () => { for (let i = 0; i < 5; i++) await page.keyboard.press('ArrowRight') },
+            expected: () => shift(start, 5 / zoom, 0)
+          },
+          align: {
+            steps: 1,
+            move: () => page.evaluate(() => { window.svgEditor.svgCanvas.alignSelectedElements('left', 'page') }),
+            expected: (now: Outline[]) => movedAlong(start, now)
+          },
+          drag: {
+            steps: 1,
+            move: () => drag(page),
+            expected: () => shift(start, 50 / zoom, 20 / zoom)
+          }
+        }
+        for (const [how, { steps, move, expected }] of Object.entries(moves)) {
+          const say = (label: string) => `${shapeName}, ${name}, ${how}: ${label}`
+          await reload()
+          await move()
+          const now = await outlines(page)
+          expect(distance(now, start), say('it moved')).toBeGreaterThan(4)
+          await expectDrawn(page, expected(now), say('it only moved'))
+          await undo(page, steps)
+          expect(await transformOf(page), say('undo')).toBe(transform)
+          await expectDrawn(page, start, say('undo'))
+          await redo(page, steps)
+          await expectDrawn(page, now, say('redo'))
+        }
+      }
+    })
+  }
+
+  test('a rotation behind a matrix keeps turning about the center of the shape', async ({ page }) => {
+    await load(page, SHAPES.rect!.replace('id="t"', 'id="t" transform="matrix(-1 0 0 1 541 0) rotate(20 250 170)"'))
+    await select(page)
+    for (let i = 0; i < 8; i++) await page.keyboard.press('ArrowDown')
+    const { moved, turned } = await page.locator('#t').evaluate((element) => {
+      const shape = element as unknown as SVGGraphicsElement
+      const list = shape.transform.baseVal
+      const rotation = [...Array(list.numberOfItems).keys()].map(i => list.getItem(i))
+        .find(({ type }) => type === SVGTransform.SVG_TRANSFORM_ROTATE)!
+      const { x, y, width, height } = shape.getBBox()
+      const center = new DOMPoint(x + width / 2, y + height / 2)
+      const image = center.matrixTransform(rotation.matrix)
+      return { moved: center.y - 170, turned: Math.hypot(image.x - center.x, image.y - center.y) }
+    })
+    expect(moved).toBeGreaterThan(4)
+    expect(turned).toBeLessThan(0.01)
+  })
+
+  for (const [name, prepare] of Object.entries({
+    'after a flip': async (page: Page) => {
+      await load(page, `<g id="g">${GROUP}</g>`)
+      await select(page, ['g'])
+      await flip(page, 'h')
+    },
+    'in a drawing opened with it mirrored': async (page: Page) => {
+      await load(page, `<g id="g" transform="matrix(-1 0 0 1 540 0)">${GROUP}</g>`)
+      await select(page, ['g'])
+    }
+  })) {
+    test(`a tilted shape from an ungrouped mirrored group keeps its tilt, ${name}`, async ({ page }) => {
+      const moves = {
+        'arrow keys': async () => { for (let i = 0; i < 6; i++) await page.keyboard.press('ArrowRight') },
+        align: () => page.evaluate(() => { window.svgEditor.svgCanvas.alignSelectedElements('left', 'page') }),
+        drag: () => drag(page),
+        resize: () => resize(page)
+      }
+      for (const [how, change] of Object.entries(moves)) {
+        await prepare(page)
+        const grouped = await outlines(page)
+        await page.locator('#tool_ungroup').click()
+        await expectDrawn(page, grouped, `${how}: ungroup`)
+        await select(page)
+        const list = await transformOf(page)
+        await change()
+        const now = await outlines(page)
+        expect(distance(now, grouped), `${how}: it changed`).toBeGreaterThan(4)
+        if (how !== 'resize') await expectDrawn(page, movedAlong(grouped, now), `${how}: it only moved`)
+        await undo(page, how === 'arrow keys' ? 6 : 1)
+        expect(await transformOf(page), `${how}: undo`).toBe(list)
+        await expectDrawn(page, grouped, `${how}: undo`)
+        await redo(page, how === 'arrow keys' ? 6 : 1)
+        await expectDrawn(page, now, `${how}: redo`)
+      }
+    })
+  }
 
   for (const [name, markup] of Object.entries({
     text: '<text id="t" x="200" y="190" font-size="48" fill="#ff0000">Flip</text>',
