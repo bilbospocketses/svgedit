@@ -37,7 +37,21 @@ describe('download', () => {
 
   it('stops a download whose data stops coming, and says how far it got', async () => {
     const url = await serve((_req, res) => { res.write('hello') })
-    await expect(download(url, { stallMs: 50 })).rejects.toThrow(/received nothing for 0\.05 s, after 5 bytes/)
+    // The clock stands still until the bytes are in, however long a busy machine takes for that.
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    let arrived = (): void => {}
+    const bytesIn = new Promise<void>(resolve => { arrived = resolve })
+    const watched = async (from: string, init: RequestInit): Promise<Response> => {
+      const { body } = await fetch(from, init)
+      const watch = new TransformStream<Uint8Array, Uint8Array>({
+        transform (chunk, out) { out.enqueue(chunk); arrived() }
+      })
+      return new Response(body?.pipeThrough(watch))
+    }
+    const stopped = expect(download(url, { stallMs: 50, fetch: watched })).rejects.toThrow(/received nothing for 0\.05 s, after 5 bytes/)
+    await bytesIn
+    await vi.advanceTimersByTimeAsync(50)
+    await stopped
   })
 
   it('stops when the server never answers', async () => {
