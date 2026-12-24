@@ -9,8 +9,7 @@
 #
 # Progress is a new line of output, or the command's own process tree doing at least
 # STALL_IO_MIB MiB of I/O (default 4) or using at least STALL_CPU_S seconds of CPU (default 60)
-# since the last line or the last such crossing. Unlike stall-watch.sh it does not count the
-# runner's received bytes: a Windows runner receives about 40 KiB/s in the background (PR #64's
+# since the last line or the last such crossing. The runner's received bytes do not count: a Windows runner receives about 40 KiB/s in the background (PR #64's
 # Build step: 1.4 MiB in 35 s, downloading nothing), which would make a hang look like progress.
 # A download still counts, as the bytes it writes: curl saving a file at 1 MB/s showed 1.2 MB of
 # writes a second and almost no CPU. The bars sit far above what an idle process left in the
@@ -183,7 +182,9 @@ while (-not $proc.HasExited) {
             Write-Line '----- last 40 lines -----'
             foreach ($l in $tail) { Write-Line $l }
             Write-Line '----- process tree -----'
-            Show-Tree $proc.Id
+            # A failed process-list read must not end the script before the kill below: under
+            # $ErrorActionPreference = 'Stop' it would exit 1 and leave the hung command running
+            try { Show-Tree $proc.Id } catch { Write-Line "(the process list could not be read: $($_.Exception.Message))" }
             Write-Line '===== END HANG RECORD ====='
             try { $proc.Kill($true) } catch { }
             break

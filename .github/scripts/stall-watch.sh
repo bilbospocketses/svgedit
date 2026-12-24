@@ -4,31 +4,43 @@
 # Fedora headless shard of PR #63 five seconds after its last PASS line, because a slow Fedora
 # mirror had made the test image take 29 minutes to build. stall-watch.ps1 is its Windows twin.
 #
-#   stall-watch.sh [--log FILE] [--name NAME] -- COMMAND [ARGS...]
+#   stall-watch.sh [--log FILE] [--name NAME] [--containers KEY=VALUE] -- COMMAND [ARGS...]
 #
-# Progress is either of two things: a new line of output, or the runner receiving at least
-# STALL_RX_MIB MiB (default 4) since the last line or the last such crossing, read from
-# /proc/net/dev. The second is there because a download prints nothing until it finishes: in that
-# same shard, dnf printed no line for 15.3 minutes while it fetched Fedora's 38 MiB of repository
-# metadata at 42 KiB/s, about 12 times the 4 MiB in 20 minutes (3.4 KiB/s) taken as progress. With
-# neither for STALL_MIN minutes (default 20), the step has stalled.
+# Progress is the same as in stall-watch.ps1: a new line of output, or the command's own processes
+# doing at least STALL_IO_MIB MiB of I/O (default 4) or using at least STALL_CPU_S seconds of CPU
+# (default 60) since the last line or the last such crossing. With none of these for STALL_MIN
+# minutes (default 20), the step has stalled. A poll that cannot read the process list counts as
+# progress, since a failed probe must never stop a step.
+#
+# What the runner receives is not counted, because other work on the machine receives data too.
+# There is one exception. Linux hides the I/O of another user's process, such as `sudo apt-get`.
+# While the command has one of those, STALL_IO_MIB MiB received by the runner counts as well.
 #
 # The command's stdout and stderr go to this step's output and to FILE (when given; a temporary
 # file otherwise). On a stall it prints a hang record (what was running, how long, when the last
 # line came, the last lines, the process tree and the containers), stops the command's process
-# group and its containers, and exits 124. Otherwise it exits with the command's own status.
+# group and its containers, and exits 124. Its containers are the ones carrying the docker label
+# --containers names, which the step gives each `docker run` it starts (`--label KEY=VALUE`, a
+# value made for that step). Without --containers no container is stopped: on a shared docker
+# host (a box running other tabs' containers, started before or during the step) a container
+# without the step's label is someone else's. Otherwise it exits with the command's own status.
 # Either way it reports how long the step took and how much the runner received, as a notice, so
 # slow trends show without failing anything. For this script's own tests, STALL_S overrides
 # STALL_MIN in seconds, STALL_POLL_S sets the poll interval, STALL_DRAIN_S the drain's quiet
 # window, and STALL_NET_DEV the file read in place of /proc/net/dev.
+#
+# This began as a copy of bilbospocketses/streamflex's script. That one counts received bytes for
+# every command, because its steps run containers whose processes are not under the command.
 set -u
 
 log=""
 name="step"
+containers=""
 while [ $# -gt 0 ]; do
   case $1 in
     --log) log=$2; shift 2 ;;
     --name) name=$2; shift 2 ;;
+    --containers) containers=$2; shift 2 ;;
     --) shift; break ;;
     *) break ;;
   esac
@@ -41,8 +53,11 @@ fi
 stall_s=${STALL_S:-$(( ${STALL_MIN:-20} * 60 ))}
 poll_s=${STALL_POLL_S:-5}
 drain_s=${STALL_DRAIN_S:-30}
-rx_mib=${STALL_RX_MIB:-4}
-rx_step=$(( rx_mib * 1048576 ))
+io_mib=${STALL_IO_MIB:-4}
+io_step=$(( io_mib * 1048576 ))
+cpu_s=${STALL_CPU_S:-60}
+tick=$(getconf CLK_TCK 2> /dev/null || echo 100)
+cpu_step=$(awk -v s="$cpu_s" -v t="$tick" 'BEGIN { printf "%d", s * t }')
 net_dev=${STALL_NET_DEV:-/proc/net/dev}
 if [ -z "$log" ]; then log=$(mktemp); fi
 mkdir -p "$(dirname "$log")"
@@ -77,6 +92,48 @@ rx_poll() {
   rx_prev=$now_rx
   if [ "$delta" -gt 0 ]; then rx_total=$(( rx_total + delta )); rx_since=$(( rx_since + delta )); fi
 }
+# The command's own processes: everything under it, and whatever stayed in its process group after
+# a parent exited. One line each: pid:start-time, CPU ticks
+tree() {
+  cat /proc/[0-9]*/stat 2> /dev/null | awk -v root="$cmd" '
+    { pid = $1; sub(/^.*\) /, ""); split($0, f, " ")
+      ppid[pid] = f[2]; pgrp[pid] = f[3]; cpu[pid] = f[12] + f[13]; born[pid] = f[20] }
+    END {
+      for (p in ppid) if (p == root || pgrp[p] == root) keep[p] = 1
+      do { grew = 0
+        for (p in ppid) if (!(p in keep) && (ppid[p] in keep)) { keep[p] = 1; grew = 1 }
+      } while (grew)
+      for (p in keep) print p ":" born[p], cpu[p]
+    }'
+}
+# Adds what each of them did since the last poll (all of it, for one seen for the first time).
+# Fails when the process list could not be read
+declare -A seen_cpu seen_io
+cpu_since=0
+io_since=0
+cpu_total=0
+io_total=0
+io_hidden=0
+tree_poll() {
+  local list key ticks io delta
+  list=$(tree)
+  if [ -z "$list" ]; then return 1; fi
+  io_hidden=0
+  while read -r key ticks; do
+    delta=$(( ticks - ${seen_cpu[$key]:-0} ))
+    seen_cpu[$key]=$ticks
+    if [ "$delta" -gt 0 ]; then cpu_since=$(( cpu_since + delta )); cpu_total=$(( cpu_total + delta )); fi
+    io=$(awk '/^[rw]char:/ { s += $2; n++ } END { if (n == 2) printf "%.0f", s }' "/proc/${key%%:*}/io" 2> /dev/null)
+    if [ -z "$io" ]; then
+      if alive "${key%%:*}"; then io_hidden=1; fi
+      continue
+    fi
+    delta=$(( io - ${seen_io[$key]:-0} ))
+    seen_io[$key]=$io
+    if [ "$delta" -gt 0 ]; then io_since=$(( io_since + delta )); io_total=$(( io_total + delta )); fi
+  done <<< "$list"
+}
+activity() { printf '%d.%d s of CPU and %s' $(( $1 / tick )) $(( $1 % tick * 10 / tick )) "$(mib "$2")"; }
 # The processes in process group $1, or every process when $1 is empty: with ps, or from /proc
 # where there is no ps (a Debian container)
 procs() {
@@ -109,43 +166,51 @@ while alive "$cmd"; do
   sleep "$poll_s"
   now=$(date +%s)
   rx_poll
+  probed=1
+  tree_poll || probed=0
   wrote=$(stat -c %Y "$log")
+  moved=0
   if [ "$wrote" -gt "$progress" ]; then
     progress=$wrote
-    rx_since=0
-  elif [ "$rx_since" -ge "$rx_step" ]; then
+    moved=1
+  elif [ "$probed" = 0 ] || [ "$cpu_since" -ge "$cpu_step" ] || [ "$io_since" -ge "$io_step" ] ||
+    { [ "$io_hidden" = 1 ] && [ "$rx_since" -ge "$io_step" ]; }; then
     progress=$now
-    rx_since=0
+    moved=1
   fi
+  if [ "$moved" = 1 ]; then cpu_since=0; io_since=0; rx_since=0; fi
   quiet=$(( now - progress ))
   if [ "$quiet" -ge "$stall_s" ] && alive "$cmd"; then
     stalled=1
-    echo "::error title=${name} stalled::no output and under ${rx_mib} MiB received for $(minutes "$quiet"), after $(minutes $(( now - start ))); stopped it. The hang record is in the step's log."
+    echo "::error title=${name} stalled::no output, and its processes used under ${cpu_s} s of CPU and ${io_mib} MiB of I/O, for $(minutes "$quiet"), after $(minutes $(( now - start ))); stopped it. The hang record is in the step's log."
     echo "===== HANG RECORD: ${name} ====="
     echo "running:     $*"
     echo "elapsed:     $(minutes $(( now - start )))"
     echo "last output: $(minutes $(( now - wrote ))) ago, at $(date -u -d "@$wrote" +%H:%M:%SZ)"
-    echo "received:    $(mib "$rx_since") since the last progress, $(mib "$rx_total") in all"
+    echo "activity:    $(activity "$cpu_since" "$io_since") since the last progress; $(activity "$cpu_total" "$io_total") in all"
     echo "----- last 40 lines -----"
     tail -n 40 "$log"
     echo "----- process tree -----"
     procs
     echo "----- containers -----"
     docker ps 2> /dev/null || echo "(no docker here)"
+    if [ -n "$containers" ]; then echo "stopping the containers labeled $containers"
+    else echo "stopping no containers: none were named with --containers"; fi
     echo "===== END HANG RECORD ====="
     kill -TERM -- "-$cmd" 2> /dev/null
     sleep 10
     kill -KILL -- "-$cmd" 2> /dev/null
-    docker ps -q 2> /dev/null | xargs -r docker kill > /dev/null 2>&1 || true
+    if [ -n "$containers" ]; then
+      docker ps -q --filter "label=$containers" 2> /dev/null | xargs -r docker kill > /dev/null 2>&1 || true
+    fi
     break
   fi
 done
 wait "$cmd"
 status=$?
 
-# Anything the command left running would hold the pipe open and keep the step waiting. TERM it;
-# what is still there with no new output for STALL_DRAIN_S seconds is killed, and named
-kill -TERM -- "-$cmd" 2> /dev/null
+# Anything the command left running holds the pipe open and keeps the step waiting. It may finish
+# on its own; with no new output for STALL_DRAIN_S seconds it is named and killed
 drained=$(date +%s)
 while alive "$reader"; do
   sleep 1
@@ -164,8 +229,8 @@ rx_poll
 
 took=$(minutes $(( $(date +%s) - start )))
 if [ "$stalled" = 1 ]; then
-  echo "::notice title=${name} duration::${name} stalled and was stopped after ${took}; the runner received $(mib "$rx_total")"
+  echo "::notice title=${name} duration::${name} stalled and was stopped after ${took}; its processes used $(activity "$cpu_total" "$io_total"); the runner received $(mib "$rx_total")"
   exit 124
 fi
-echo "::notice title=${name} duration::${name} took ${took} (exit ${status}); the runner received $(mib "$rx_total")"
+echo "::notice title=${name} duration::${name} took ${took} (exit ${status}); its processes used $(activity "$cpu_total" "$io_total"); the runner received $(mib "$rx_total")"
 exit "$status"

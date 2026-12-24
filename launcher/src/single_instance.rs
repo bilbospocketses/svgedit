@@ -4,7 +4,7 @@
 // the Local namespace (suffixed with the process token elevation) is used on
 // Windows; an exclusive flock on a lock file is used on unix.
 //
-// Two mutex names exist so ONE non-elevated and ONE elevated instance can
+// Two names exist on both, one per privilege level, so ONE non-elevated and ONE elevated instance can
 // legitimately coexist (e.g. admin instance for service work while normal
 // instance runs).
 
@@ -17,13 +17,13 @@ pub fn current_mutex_name() -> String {
 }
 
 pub use imp::acquire;
-#[cfg(unix)]
-#[allow(unused_imports)] // used by the unix test; not by the bin
-pub use imp::acquire_at;
 #[allow(unused_imports)]
 pub use imp::is_elevated;
 #[allow(unused_imports)]
 pub use imp::InstanceGuard;
+#[cfg(unix)]
+#[allow(unused_imports)] // used by the unix tests; not by the bin
+pub use imp::{acquire_at, lock_path};
 
 #[cfg(windows)]
 mod imp {
@@ -103,15 +103,18 @@ mod imp {
         rustix::process::getuid().is_root()
     }
 
-    pub fn lock_path() -> PathBuf {
-        if let Ok(x) = std::env::var("XDG_RUNTIME_DIR") {
-            if !x.is_empty() {
-                return PathBuf::from(x).join("svgedit.lock");
+    /// The lock file for one privilege level. root and the user each get their own: a file
+    /// root created is not writable by the user, whose guard would then fail to open it.
+    pub fn lock_path(runtime_dir: Option<&str>, data_root: &Path, elevated: bool) -> PathBuf {
+        let level = if elevated { "admin" } else { "user" };
+        match runtime_dir {
+            Some(dir) if !dir.is_empty() => {
+                PathBuf::from(dir).join(format!("svgedit-{level}.lock"))
             }
+            _ => data_root
+                .join("control")
+                .join(format!("instance-{level}.lock")),
         }
-        let data_root =
-            crate::config::data_root_from_env().unwrap_or_else(|_| PathBuf::from("/tmp"));
-        data_root.join("control").join("instance.lock")
     }
 
     pub fn acquire_at(path: &Path) -> Result<Option<InstanceGuard>> {
@@ -131,7 +134,14 @@ mod imp {
     }
 
     pub fn acquire(_name: &str) -> Result<Option<InstanceGuard>> {
-        acquire_at(&lock_path())
+        let runtime_dir = std::env::var("XDG_RUNTIME_DIR").ok();
+        let data_root =
+            crate::config::data_root_from_env().unwrap_or_else(|_| PathBuf::from("/tmp"));
+        acquire_at(&lock_path(
+            runtime_dir.as_deref(),
+            &data_root,
+            is_elevated(),
+        ))
     }
 }
 
@@ -167,6 +177,23 @@ mod tests {
         drop(g1);
         let g3 = acquire_at(&lock).unwrap();
         assert!(g3.is_some());
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn linux_user_and_admin_instances_coexist() {
+        let dir = tempfile::tempdir().unwrap();
+        for runtime_dir in [dir.path().to_str(), Some(""), None] {
+            let user = acquire_at(&lock_path(runtime_dir, dir.path(), false)).unwrap();
+            let admin = acquire_at(&lock_path(runtime_dir, dir.path(), true)).unwrap();
+            assert!(user.is_some() && admin.is_some());
+            assert!(acquire_at(&lock_path(runtime_dir, dir.path(), false))
+                .unwrap()
+                .is_none());
+            assert!(acquire_at(&lock_path(runtime_dir, dir.path(), true))
+                .unwrap()
+                .is_none());
+        }
     }
 
     #[test]
