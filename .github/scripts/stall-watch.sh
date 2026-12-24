@@ -16,10 +16,12 @@
 # There is one exception. Linux hides the I/O of another user's process, such as `sudo apt-get`.
 # While the command has one of those, STALL_IO_MIB MiB received by the runner counts as well.
 #
-# The command's stdout and stderr go to this step's output and to FILE (when given; a temporary
-# file otherwise). On a stall it prints a hang record (what was running, how long, when the last
-# line came, the last lines, the process tree and the containers), stops the command's process
-# group and its containers, and exits 124. Its containers are the ones carrying the docker label
+# The command's stdout and stderr go to this step's output and to FILE (when given; otherwise to a
+# temporary file, removed at the end). On a stall it prints a hang record (what was running, how
+# long, when the last line came, the last lines, the process tree and the containers), stops every
+# process the command started and its containers, and exits 124. After the command ends, whatever it
+# left holding its output open with nothing new for STALL_DRAIN_S seconds (default 30) is stopped in
+# the same way: TERM, 10 seconds to end, then KILL. Its containers are the ones carrying the label
 # --containers names, which the step gives each `docker run` it starts (`--label KEY=VALUE`, a
 # value made for that step). Without --containers no container is stopped: on a shared docker
 # host (a box running other tabs' containers, started before or during the step) a container
@@ -71,12 +73,15 @@ io_step=$(whole STALL_IO_MIB "$io_mib" 1048576) || exit 2
 cpu_step=$(whole STALL_CPU_S "$cpu_s" "$tick") || exit 2
 whole STALL_POLL_S "$poll_s" 1 > /dev/null || exit 2
 net_dev=${STALL_NET_DEV:-/proc/net/dev}
-if [ -z "$log" ]; then log=$(mktemp); fi
+# What this script made, and so removes: never a log the caller named
+made=()
+trap 'rm -f "${made[@]}"' EXIT
+if [ -z "$log" ]; then log=$(mktemp); made+=("$log"); fi
 mkdir -p "$(dirname "$log")"
 : > "$log"
 fifo=$(mktemp -u)
+made+=("$fifo")
 mkfifo "$fifo"
-trap 'rm -f "$fifo"' EXIT
 
 minutes() { printf '%dm %02ds' $(( $1 / 60 )) $(( $1 % 60 )); }
 mib() { printf '%d.%d MiB' $(( $1 / 1048576 )) $(( $1 % 1048576 * 10 / 1048576 )); }
@@ -104,34 +109,38 @@ rx_poll() {
   rx_prev=$now_rx
   if [ "$delta" -gt 0 ]; then rx_total=$(( rx_total + delta )); rx_since=$(( rx_since + delta )); fi
 }
-# The command's own processes. One line each: pid:start-time, CPU ticks. A process whose parent
-# exits moves to another parent, so being under the command is not enough. Also counted are:
+# The command's own processes. One line each: pid:start-time, CPU ticks, and its session if that is
+# the step's too. A process whose parent exits moves to another parent, so being under the command
+# is not enough. Also counted are:
 # - one with this run's mark in its environment, which every process the command starts inherits
 # - one seen at an earlier poll (the start time tells it from a later process with its number)
-# - one in a session that any of these leads or led
+# - one in a session that any of these leads, or led when the last poll still found it in use. Until
+#   a session is empty its number goes to no other process
 # Missed is only a process that has a cleared environment, or another user's, and whose parents
 # and session leader all came and went between two polls
-declare -A seen_cpu seen_io
+declare -A seen_cpu seen_io sessions
 mark="STALL_WATCH_$$_$RANDOM$RANDOM"
 tree() {
   {
     printf 'seen %s\n' "${!seen_cpu[@]}"
+    printf 'session %s\n' "${!sessions[@]}"
     grep -ls "$mark=" /proc/[0-9]*/environ
     cat /proc/[0-9]*/stat 2> /dev/null
-  } | awk -v root="$cmd" '
-    $1 == "seen" { if (NF > 1) { seen[$2] = 1; split($2, key, ":"); led[key[1]] = 1 }; next }
+  } | awk '
+    $1 == "seen" { if (NF > 1) seen[$2] = 1; next }
+    $1 == "session" { if (NF > 1) led[$2] = 1; next }
     /^\/proc\// { split($0, part, "/"); marked[part[3]] = 1; next }
     { pid = $1; sub(/^.*\) /, ""); split($0, f, " ")
       ppid[pid] = f[2]; sid[pid] = f[4]; cpu[pid] = f[12] + f[13]; born[pid] = f[20] }
     END {
       for (p in led) if (!(p in ppid)) gone[p] = 1
-      for (p in ppid) if (p == root || (p in marked) || ((p ":" born[p]) in seen)) keep[p] = 1
+      for (p in ppid) if ((p in marked) || ((p ":" born[p]) in seen)) keep[p] = 1
       do { grew = 0
         for (p in ppid) if (!(p in keep) && ((ppid[p] in keep) || (sid[p] in keep) || (sid[p] in gone))) {
           keep[p] = 1; grew = 1
         }
       } while (grew)
-      for (p in keep) print p ":" born[p], cpu[p]
+      for (p in keep) print p ":" born[p], cpu[p], ((sid[p] in keep) || (sid[p] in gone) ? sid[p] : "")
     }'
 }
 # Adds what each of them did since the last poll (all of it, for one seen for the first time).
@@ -141,12 +150,17 @@ io_since=0
 cpu_total=0
 io_total=0
 io_hidden=0
+step=()
 tree_poll() {
-  local list key ticks io delta
+  local list key ticks session io delta
   list=$(tree)
   if [ -z "$list" ]; then return 1; fi
   io_hidden=0
-  while read -r key ticks; do
+  step=()
+  sessions=()
+  while read -r key ticks session; do
+    step+=("$key")
+    if [ -n "$session" ]; then sessions[$session]=1; fi
     delta=$(( ticks - ${seen_cpu[$key]:-0} ))
     seen_cpu[$key]=$ticks
     if [ "$delta" -gt 0 ]; then cpu_since=$(( cpu_since + delta )); cpu_total=$(( cpu_total + delta )); fi
@@ -161,33 +175,73 @@ tree_poll() {
   done <<< "$list"
 }
 activity() { printf '%d.%d s of CPU and %s' $(( $1 / tick )) $(( $1 % tick * 10 / tick )) "$(mib "$2")"; }
-# The processes in process group $1, or every process when $1 is empty: with ps, or from /proc
-# where there is no ps (a Debian container)
+# The processes given by number, or every process when none is: with ps, or from /proc where there
+# is no ps (a Debian container)
 procs() {
-  local group=${1:-} p stat fields
+  local p stat fields
   if command -v ps > /dev/null; then
-    if [ -n "$group" ]; then ps -o pid,ppid,etime,time,stat,args -g "$group" 2> /dev/null
+    if [ $# -gt 0 ]; then ps -o pid,ppid,pgid,etime,time,stat,args -p "$(IFS=,; echo "$*")"
     else ps -eo pid,ppid,pgid,etime,time,stat,args --forest; fi
     return
   fi
-  for p in /proc/[0-9]*; do
-    stat=$(cat "$p/stat" 2> /dev/null) || continue
+  if [ $# -eq 0 ]; then set -- /proc/[0-9]*; fi
+  for p in "${@#/proc/}"; do
+    stat=$(cat "/proc/$p/stat" 2> /dev/null) || continue
     read -r -a fields <<< "${stat##*) }"   # state, ppid, pgrp, ...
-    if [ -z "$group" ] || [ "${fields[2]}" = "$group" ]; then
-      printf '%s ppid %s pgid %s %s: %s\n' "${p#/proc/}" "${fields[1]}" "${fields[2]}" "${fields[0]}" \
-        "$(tr '\0' ' ' < "$p/cmdline" 2> /dev/null)"
-    fi
+    printf '%s ppid %s pgid %s %s: %s\n' "$p" "${fields[1]}" "${fields[2]}" "${fields[0]}" \
+      "$(tr '\0' ' ' < "/proc/$p/cmdline" 2> /dev/null)"
+  done
+}
+# Sets state and born (its start time) for process $1, both empty when it is gone. It starts no
+# process, so that send leaves next to no time between the look and the signal
+look_up() {
+  local stat='' fields
+  { IFS= read -r -d '' stat < "/proc/$1/stat"; } 2> /dev/null
+  read -r -a fields <<< "${stat##*) }"
+  state=${fields[0]:-}
+  born=${fields[19]:-}
+}
+# Sends signal $1 to process $2 (pid:start-time). Fails when that process has ended, even if its
+# number now belongs to another one
+send() {
+  look_up "${2%%:*}"
+  case $state in ''|Z|X) return 1 ;; esac
+  [ "$born" = "${2#*:}" ] && kill "-$1" "${2%%:*}" 2> /dev/null
+}
+# Sends signal $1 to every process of the step, or to every one ever seen if the process list
+# cannot be read. Fails when none was left to send it to
+signal_step() {
+  local key none=1
+  tree_poll || step=("${!seen_cpu[@]}")
+  for key in "${step[@]}"; do
+    if send "$1" "$key"; then none=0; fi
+  done
+  return "$none"
+}
+stop_step() {
+  signal_step TERM
+  sleep 10
+  # More than once, because a process can start another between the look and the signal
+  for _ in 1 2 3 4 5; do
+    signal_step KILL || break
+    sleep 0.2
   done
 }
 
 start=$(date +%s)
-tee "$log" < "$fifo" &
-reader=$!
-# Its own process group, so a stall stops everything the command started
+# A session of its own, which tells its processes from the runner's
 export "$mark=1"
 setsid "$@" > "$fifo" 2>&1 &
 cmd=$!
 unset "$mark"
+# The command cannot start, let alone end, before the reader below opens the pipe
+look_up "$cmd"
+seen_cpu[$cmd:$born]=0
+sessions[$cmd]=1
+tee "$log" < "$fifo" &
+reader=$!
+look_up "$reader"
+reader_key=$reader:$born
 
 progress=$start
 stalled=0
@@ -226,9 +280,7 @@ while alive "$cmd"; do
     if [ -n "$containers" ]; then echo "stopping the containers labeled $containers"
     else echo "stopping no containers: none were named with --containers"; fi
     echo "===== END HANG RECORD ====="
-    kill -TERM -- "-$cmd" 2> /dev/null
-    sleep 10
-    kill -KILL -- "-$cmd" 2> /dev/null
+    stop_step
     if [ -n "$containers" ]; then
       docker ps -q --filter "label=$containers" 2> /dev/null | xargs -r docker kill > /dev/null 2>&1 || true
     fi
@@ -239,17 +291,18 @@ wait "$cmd"
 status=$?
 
 # Anything the command left running holds the pipe open and keeps the step waiting. It may finish
-# on its own; with no new output for STALL_DRAIN_S seconds it is named and killed
+# on its own; with no new output for STALL_DRAIN_S seconds it is named and stopped
 drained=$(date +%s)
 while alive "$reader"; do
   sleep 1
+  tree_poll || { step=(); sessions=(); }
   wrote=$(stat -c %Y "$log")
   if [ "$wrote" -gt "$drained" ]; then drained=$wrote; fi
   if [ $(( $(date +%s) - drained )) -ge "$drain_s" ]; then
-    echo "::notice title=${name} leftovers::the command ended, but these kept its output open for ${drain_s}s with nothing new; killed them"
-    procs "$cmd"
-    kill -KILL -- "-$cmd" 2> /dev/null
-    kill "$reader" 2> /dev/null
+    echo "::notice title=${name} leftovers::the command ended, but its output stayed open for ${drain_s}s with nothing new; stopping what it left running"
+    if [ ${#step[@]} -gt 0 ]; then procs "${step[@]%%:*}"; fi
+    stop_step
+    send TERM "$reader_key"
     break
   fi
 done

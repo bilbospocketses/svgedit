@@ -1,6 +1,6 @@
 // @vitest-environment node
 import { spawn } from 'node:child_process'
-import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -59,7 +59,28 @@ touch "$box/over"
 if [ -p "$box/done" ]; then echo 1<> "$box/done"; fi
 `
 
-interface Result { status: number | null; output: string; docker: string[] }
+// Never ends by itself. With `deaf` it ignores TERM; otherwise it says that it got one.
+const STRAY = `box=\${BASH_SOURCE%/*}
+if [ "$1" = deaf ]; then trap '' TERM; else trap 'echo told to stop; exit' TERM; fi
+mkfifo "$box/hold.$$"; exec 3<> "$box/hold.$$"
+echo up >> "$box/started"
+read -r <&3
+`
+
+// Waits for $1 strays, then lets the script look freely: no look ends before that (see SLEEP).
+const STRAYS_UP = `until [ "$(grep -c up "$BOX/started" 2> /dev/null)" = "$1" ]; do /bin/sleep 0.1; done; touch "$BOX/over"`
+
+interface Result { status: number | null; output: string; docker: string[]; box: string }
+
+/** The processes still running a file of the test's own folder. */
+async function running (box: string, file = '') {
+  const found: number[] = []
+  for (const pid of (await readdir('/proc')).filter(name => /^\d+$/.test(name))) {
+    const command = await readFile(`/proc/${pid}/cmdline`, 'utf8').catch(() => '')
+    if (command.includes(join(box, file))) found.push(Number(pid))
+  }
+  return found
+}
 
 /** Runs bash with a private folder, `$BOX`, first on its PATH; returns its status, output and docker calls. */
 async function run (ctx: TestContext, args: string[], env: Record<string, string>, worker = false): Promise<Result> {
@@ -68,14 +89,16 @@ async function run (ctx: TestContext, args: string[], env: Record<string, string
   // Also after a timeout, when nothing below the await runs.
   ctx.onTestFinished(async () => {
     stop()
+    for (const pid of await running(box)) process.kill(pid, 'SIGKILL')
     await rm(box, { recursive: true, force: true, maxRetries: 5 })
   })
   await writeFile(join(box, 'docker'), DOCKER, { mode: 0o755 })
   await writeFile(join(box, 'docker-calls'), '')
   await writeFile(join(box, 'sleep'), SLEEP, { mode: 0o755 })
+  await writeFile(join(box, 'stray'), STRAY)
   if (worker) await writeFile(join(box, 'worker'), WORKER)
 
-  const { status, output } = await new Promise<Omit<Result, 'docker'>>((resolve, reject) => {
+  const { status, output } = await new Promise<Pick<Result, 'status' | 'output'>>((resolve, reject) => {
     const child = spawn('bash', args, {
       detached: true,
       env: { ...process.env, PATH: `${box}:${process.env.PATH}`, BOX: box, TMPDIR: box, ...env }
@@ -89,7 +112,7 @@ async function run (ctx: TestContext, args: string[], env: Record<string, string
     child.on('close', status => { resolve({ status, output }) })
   })
   const calls = await readFile(join(box, 'docker-calls'), 'utf8')
-  return { status, output, docker: calls.split('\n').filter(Boolean) }
+  return { status, output, docker: calls.split('\n').filter(Boolean), box }
 }
 
 const watch = (ctx: TestContext, command: string, env: Record<string, string>, options: string[] = []) =>
@@ -105,6 +128,14 @@ async function expectToLive (ctx: TestContext, command: string, env: Record<stri
 /** The same, for a worker the command starts and then only waits for. */
 const expectToLiveOn = (ctx: TestContext, start: string) =>
   expectToLive(ctx, `mkfifo "$BOX/done"; exec 3<> "$BOX/done"; ${start}; read -r <&3`, CPU_ONLY)
+
+/** Waits until no stray is left; one that was not killed never ends, and the test times out. */
+async function expectNoStray (ctx: TestContext, { box, output }: Result, started: number) {
+  ctx.expect(await readFile(join(box, 'started'), 'utf8')).toBe('up\n'.repeat(started))
+  while ((await running(box, 'stray')).length > 0) await new Promise(resolve => { setImmediate(resolve) })
+  // The script and its reader were not among the stopped.
+  ctx.expect(output).toContain('probe duration')
+}
 
 describe.concurrent('stall-watch.sh', () => {
   it('stops a command that prints nothing and does nothing', async ctx => {
@@ -158,6 +189,33 @@ describe.concurrent('stall-watch.sh', () => {
     ctx.expect(status).toBe(124)
   })
 
+  it('leaves nothing of a stalled step running', async ctx => {
+    const command = `
+      setsid bash "$BOX/stray" polite &
+      setsid bash "$BOX/stray" deaf &
+      setsid env -i bash "$BOX/stray" deaf &
+      env -i bash -c 'set -m; bash "$0" deaf &' "$BOX/stray"
+      set -- 4; ${STRAYS_UP}; sleep 600`
+    const result = await run(ctx, [SCRIPT, '--name', 'probe', '--', 'bash', '-c', command], WORK_WINDOW, true)
+    ctx.expect(result.output).toContain('told to stop')
+    ctx.expect(result.status).toBe(124)
+    await expectNoStray(ctx, result, 4)
+  })
+
+  it('leaves processes outside a stalled step alone', async ctx => {
+    // One in the session the script runs in, one in a session of its own.
+    const script = `
+      bash "$BOX/stray" outside > /dev/null 2>&1 & one=$!
+      setsid bash "$BOX/stray" outside > /dev/null 2>&1 & two=$!
+      set -- 2; ${STRAYS_UP}
+      bash "${SCRIPT}" --name probe -- sleep 600
+      code=$?; kill -0 $one && kill -0 $two && echo both alive
+      kill $one $two; exit $code`
+    const { status, output } = await run(ctx, ['-c', script], WORK_WINDOW, true)
+    ctx.expect(output).toContain('both alive')
+    ctx.expect(status).toBe(124)
+  })
+
   it('stops no container by default', async ctx => {
     const { status, docker } = await watch(ctx, 'sleep 600', SHORT_WINDOW)
     ctx.expect(status).toBe(124)
@@ -197,5 +255,29 @@ describe.concurrent('stall-watch.sh', () => {
     const { status, output } = await watch(ctx, 'sleep 600 & exit 5', { ...POLL, STALL_S: '600', STALL_DRAIN_S: '2.5' })
     ctx.expect(output).toContain('leftovers')
     ctx.expect(status).toBe(5)
+  })
+
+  it('leaves nothing a finished step left holding its output', async ctx => {
+    const command = `
+      setsid bash "$BOX/stray" deaf &
+      env -i bash -c 'set -m; bash "$0" deaf &' "$BOX/stray"
+      set -- 2; ${STRAYS_UP}; exit 5`
+    // timing: allow -- a must-time-out row: the leftovers never print or end
+    const result = await run(ctx, [SCRIPT, '--name', 'probe', '--', 'bash', '-c', command], { ...POLL, STALL_S: '600', STALL_DRAIN_S: '2.5' })
+    ctx.expect(result.output).toContain('/stray deaf')
+    ctx.expect(result.status).toBe(5)
+    await expectNoStray(ctx, result, 2)
+  })
+
+  it('removes the log it made for itself', async ctx => {
+    const { status, box } = await watch(ctx, 'echo hello', POLL)
+    ctx.expect(status).toBe(0)
+    ctx.expect((await readdir(box)).sort()).toEqual(['docker', 'docker-calls', 'sleep', 'stray'])
+  })
+
+  it('keeps a log the caller named', async ctx => {
+    const { status, box } = await run(ctx, ['-c', `bash "${SCRIPT}" --log "$BOX/logs/step.log" -- echo hello`], POLL)
+    ctx.expect(status).toBe(0)
+    ctx.expect(await readFile(join(box, 'logs/step.log'), 'utf8')).toBe('hello\n')
   })
 })

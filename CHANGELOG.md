@@ -22,7 +22,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - CI watchdog: every limit may be a fraction, and none above 0 is rounded down to 0. On Linux a
   setting that is not a number stops the step at once with a message.
 - CI watchdog on Linux: processes a finished step leaves behind get 30 quiet seconds to end
-  before they are killed, as on Windows.
+  before they are stopped, as on Windows.
+- CI watchdog on Linux: a stall stops every process the step started, as on Windows, not only its
+  process group. A process number that has gone to another process is never signaled.
+- CI watchdog on Linux: the temporary log it makes when no `--log` is given is removed at the end.
 - CI watchdog: a stall stops only containers with the step's own label, and on Windows a failed
   process-list read no longer skips the kill.
 
