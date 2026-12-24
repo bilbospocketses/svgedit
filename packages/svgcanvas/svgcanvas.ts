@@ -26,7 +26,7 @@ import {
   changeSelectedAttributeNoUndoMethod,
   changeSelectedAttributeMethod
 } from './core/undo.js'
-import { getUsedIds } from './core/unused-defs.js'
+import { getUsedIds } from './core/used-ids.js'
 import { init as selectionInit } from './core/selection.js'
 import { init as textActionsInit, textActionsMethod } from './core/text-actions.js'
 import { init as eventInit } from './core/event.js'

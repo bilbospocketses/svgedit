@@ -4,12 +4,9 @@
  * @license MIT
  */
 import { NS } from './namespaces.js'
-import { getHref } from './utilities.js'
+import { getUsedIds } from './used-ids.js'
 
 const REMOVABLE = 'linearGradient, radialGradient, filter, marker, svg, symbol'
-
-// Quotes, spaces and a missing `)` follow CSS; the `g` flag finds every value in a list.
-const LOCAL_URL = /url\(\s*(?:"#([^"]*)|'#([^']*)|#([^)]*))/gi
 
 /** A removable element inside `<defs>`. */
 interface Def {
@@ -21,24 +18,6 @@ interface Def {
   inner: Def[]
   /** Ids used by this def's own content, leaving out what sits in an inner def. */
   uses: string[]
-}
-
-/** Every id the element itself uses: its `href`, each `url(#id)` in an attribute, and `<style>` text. */
-export const getUsedIds = (el: Element): string[] => {
-  const ids: string[] = []
-  const addUrls = (text: string): void => {
-    if (!/url\(/i.test(text)) return
-    for (const [, double, single, bare] of text.matchAll(LOCAL_URL)) {
-      ids.push(double ?? single ?? (bare ?? '').trim())
-    }
-  }
-  for (const { value } of el.attributes) addUrls(value)
-  if (el.localName === 'style') addUrls(el.textContent ?? '')
-  if (el.namespaceURI === NS.SVG) {
-    const href = getHref(el)
-    if (href?.startsWith('#')) ids.push(href.slice(1))
-  }
-  return ids
 }
 
 const collectDefs = (root: Element): Map<Element, Def> => {

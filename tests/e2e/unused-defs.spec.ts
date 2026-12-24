@@ -46,6 +46,21 @@ test('undoing a delete after viewing the source brings back everything the shape
   expect(width).toBe(50)
 })
 
+test('saving keeps defs whose references are escaped or percent-encoded', async ({ page }) => {
+  await visitAndApproveStorage(page)
+  const refs: [id: string, fill: string][] = [
+    ['a:b', 'url(#a\\:b)'], ['c d', 'url(#c%20d)'], ['e f', "url('#e%20f')"], ['g:h', 'url("#g\\:h")'], ['i%j', 'url(#i%25j)']
+  ]
+  const defs = refs.map(([id]) => `<linearGradient id="${id}"><stop offset="0" stop-color="#ff0000"/></linearGradient>`).join('')
+  const shapes = refs.map(([, fill], i) => `<rect x="${i * 60}" y="0" width="50" height="50" fill="${fill.replaceAll('"', '&quot;')}"/>`).join('')
+  await setSvgSource(page, '<svg width="640" height="480" xmlns="http://www.w3.org/2000/svg">' +
+    `<defs>${defs}<linearGradient id="unused"/><linearGradient id="k l"/></defs>` +
+    `<g class="layer"><title>Layer 1</title>${shapes}</g></svg>`)
+  await page.evaluate(() => window.svgEditor.svgCanvas.getSvgString())
+  const left = await page.locator('#svgcontent linearGradient').evaluateAll((grads) => grads.map((grad) => grad.id))
+  expect(left).toEqual(refs.map(([id]) => id))
+})
+
 test('saving drops the defs nothing uses and keeps the rest', async ({ page }) => {
   await visitAndApproveStorage(page)
   const saved = await page.evaluate((source) => {

@@ -45,6 +45,13 @@ describe('undoing a delete after a save', () => {
     expect(content.querySelector('symbol[id="s"] path[id="p"]')).not.toBeNull()
   })
 
+  it.each([['url(#a%20b)', 'a b'], ['url(#a\\:b)', 'a:b']])('restores a def named by %s', (fill, id) => {
+    const content = deleteSaveUndo(
+      `<linearGradient id="${id}">${STOP}</linearGradient>`, `<rect id="r" width="9" height="9" fill="${fill}"/>`
+    )
+    expect([...content.querySelectorAll('linearGradient')].map((grad) => grad.id)).toEqual([id])
+  })
+
   it.each(['gone', 'constructor'])('adds nothing for a reference to a missing def named %s', (id) => {
     const content = deleteSaveUndo('', `<rect id="r" width="9" height="9" fill="url(#${id})"/>`)
     expect(content.querySelector('defs')?.textContent ?? '').toBe('')
