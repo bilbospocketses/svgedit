@@ -28,6 +28,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A reopened drawing's paths can be edited point by point again. The editor saves paths
   with relative commands, and opening one left them relative, which put the grips in the
   wrong places. Opening a drawing makes them absolute.
+- Opening a path for point editing reads its points again. After an undo or redo it could
+  show old ones, and moving one of those saved an open path with a line to 0,0.
 - Undoing an arrow-key move keeps the rotation or flip a shape had before the move.
 - A path with relative, horizontal, vertical or arc segments keeps its shape when a
   rotation or skew is written into its points.

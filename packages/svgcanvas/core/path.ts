@@ -365,11 +365,12 @@ export const smoothControlPoints = (ct1: XYPoint, ct2: XYPoint, pt: XYPoint): SV
 
 /**
 * Return the Path editing object for the given element, creating and caching it on first access.
+* The cache goes by id, which another element may have taken over since.
 * @function module:path.getPath_
 */
 export const getPath_ = (elem: SVGPathElement): Path => {
   let p = pathData[elem.id]
-  if (!p) {
+  if (p?.elem !== elem) {
     p = pathData[elem.id] = new Path(elem)
   }
   return p
