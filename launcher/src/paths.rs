@@ -6,7 +6,8 @@ pub struct Paths {
     #[allow(dead_code)]
     pub install_root: PathBuf,
     pub data_root: PathBuf,
-    pub deps_path: PathBuf,
+    /// Another place to take Node from, only when SVGEDIT_DEPS_PATH names one.
+    pub deps_path: Option<PathBuf>,
 }
 
 impl Paths {
@@ -32,10 +33,7 @@ impl Paths {
             crate::config::data_root_for_linux(dr.as_deref(), xdg.as_deref(), home.as_deref())
         };
 
-        let deps_path = match deps_override {
-            Some(p) => PathBuf::from(p),
-            None => data_root.join("dependencies"),
-        };
+        let deps_path = deps_override.filter(|p| !p.is_empty()).map(PathBuf::from);
 
         Ok(Self {
             install_root,
@@ -74,14 +72,16 @@ mod tests {
     }
 
     #[test]
-    fn deps_path_defaults_under_data_root_and_respects_override() {
+    fn deps_path_is_only_what_the_override_names() {
         let dir = tempdir().unwrap();
         let exe_dir = dir.path().join("current");
         std::fs::create_dir_all(&exe_dir).unwrap();
         let pd = dir.path().join("PD");
 
-        let default = Paths::compute(&exe_dir, None, Some(pd.to_str().unwrap())).unwrap();
-        assert_eq!(default.deps_path, default.data_root.join("dependencies"));
+        for unset in [None, Some("")] {
+            let default = Paths::compute(&exe_dir, unset, Some(pd.to_str().unwrap())).unwrap();
+            assert_eq!(default.deps_path, None);
+        }
 
         let custom = dir.path().join("custom-deps");
         let overridden = Paths::compute(
@@ -90,6 +90,6 @@ mod tests {
             Some(pd.to_str().unwrap()),
         )
         .unwrap();
-        assert_eq!(overridden.deps_path, custom);
+        assert_eq!(overridden.deps_path, Some(custom));
     }
 }

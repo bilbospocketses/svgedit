@@ -20,6 +20,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The install folder stays writable by administrators only, and the app keeps nothing there.
 - `release.yml` installs the MSI it built, starts the app and checks who can write to the folder.
 
+### Changed (Node and the port -- 2026-12-24)
+
+- The app always runs the Node that ships with it, unless `SVGEDIT_DEPS_PATH` names a folder with
+  another one.
+- The app also starts when it cannot save its port, such as for a second account on a Windows
+  computer. The browser opens the port the app's own server reports, not the saved one.
+
 ### Added (release pipeline -- 2026-12-24)
 
 - Merging a PR labeled `release:beta` or `release:stable` opens the version bump PR, tags its

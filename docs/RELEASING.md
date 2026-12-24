@@ -76,8 +76,9 @@ error names the missing secret.
 | `SvgEdit-<version>-*-full.nupkg`, `releases.*.json` | Velopack's update files, one set per system |
 | `SHA256SUMS` | Checksums of all of the above |
 
-A beta has `beta` in place of `stable`. Every package carries its own Node, so users install
-nothing else. The packages are not code-signed, so Windows SmartScreen warns about the MSI.
+A beta has `beta` in place of `stable`. Every package carries its own Node and always runs
+that one, so users install nothing else. The packages are not code-signed, so Windows SmartScreen
+warns about the MSI.
 
 Each file has a build attestation, which proves that this repository's workflow made it:
 

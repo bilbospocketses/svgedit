@@ -866,8 +866,6 @@ dependencies = [
  "anyhow",
  "ctrlc",
  "rustix",
- "serde",
- "serde_json",
  "tempfile",
  "velopack",
  "windows 0.58.0",

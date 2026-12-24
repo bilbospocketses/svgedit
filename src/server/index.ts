@@ -12,6 +12,7 @@ async function main (): Promise<void> {
   server.listen(port, HOST, () => {
     // Bracket IPv6 literals so the logged URL is well-formed (e.g. http://[::1]:8100/).
     const displayHost = HOST.includes(':') ? `[${HOST}]` : HOST
+    // The launcher learns the port from this line (launcher/src/server_port.rs).
     process.stdout.write(`svgedit server listening on http://${displayHost}:${port}/\n`)
   })
 

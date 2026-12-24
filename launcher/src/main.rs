@@ -3,6 +3,7 @@ mod config;
 mod hooks;
 mod log;
 mod paths;
+mod server_port;
 mod single_instance;
 mod spawn;
 mod supervisor;
@@ -29,15 +30,12 @@ fn main() {
         .run();
 
     // 3. Single-instance: a 2nd launch opens the browser to the running port + exits.
-    let _guard = match single_instance::acquire(&single_instance::current_mutex_name()) {
+    let name = single_instance::current_mutex_name();
+    let guard = match single_instance::acquire(&name) {
         Ok(Some(g)) => Some(g),
         Ok(None) => {
             log::info("another svgedit launcher is already running; opening browser + exiting");
-            if let Ok(dr) = config::data_root_from_env() {
-                if let Some(port) = config::read_web_port(&dr) {
-                    browser::open(&browser::url_for_port(port));
-                }
-            }
+            browser::open_running(|| single_instance::running_port(&name));
             std::process::exit(0);
         }
         Err(e) => {
@@ -47,7 +45,7 @@ fn main() {
     };
 
     // 4. Spawn + supervise the server (blocks until clean exit / signal).
-    let code = match supervisor::run() {
+    let code = match supervisor::run(guard.as_ref()) {
         Ok(c) => c,
         Err(e) => {
             log::error(&format!("supervisor failed: {e:#}"));
