@@ -56,7 +56,8 @@ class SVGMatrixPolyfill {
   }
 
   translate (x: number, y: number): SVGMatrixPolyfill { return this.multiply(new SVGMatrixPolyfill(1, 0, 0, 1, x, y)) }
-  scale (s: number, _sy?: number): SVGMatrixPolyfill { return this.multiply(new SVGMatrixPolyfill(s, 0, 0, s, 0, 0)) }
+  // One factor for both axes, as in browsers' SVGMatrix.
+  scale (s: number): SVGMatrixPolyfill { return this.multiply(new SVGMatrixPolyfill(s, 0, 0, s, 0, 0)) }
   scaleNonUniform (sx: number, sy: number): SVGMatrixPolyfill { return this.multiply(new SVGMatrixPolyfill(sx, 0, 0, sy, 0, 0)) }
   rotate (deg: number): SVGMatrixPolyfill {
     const rad = deg * Math.PI / 180

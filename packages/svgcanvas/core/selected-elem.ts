@@ -601,10 +601,12 @@ const flipSelectedElements = (scaleX: number, scaleY: number): void => {
     const cy = bbox.y + bbox.height / 2
     const existingTransform = selected.getAttribute('transform') ?? ''
 
+    // scaleNonUniform, not scale: browsers return an SVGMatrix here, and its
+    // scale() takes one factor and applies it to both axes.
     const flipMatrix = svgRoot
       .createSVGMatrix()
       .translate(cx, cy)
-      .scale(scaleX, scaleY)
+      .scaleNonUniform(scaleX, scaleY)
       .translate(-cx, -cy)
 
     const tlist = getTransformList(selected)

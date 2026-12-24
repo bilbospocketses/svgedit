@@ -7,10 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed (flip buttons -- 2026-12-24)
+
+- Flip Horizontal mirrors left to right only. It used to flip top to bottom as well.
+- Flip Vertical mirrors top to bottom. It used to do nothing.
+
 ### Changed (TypeScript 7 and dependency updates -- 2026-12-24)
 
 - Typechecks and builds run on TypeScript 7.1, installed as `@typescript/native` and
   called through `npm run tsc`.
+- Development needs Node 22.18 or newer. The built server still runs on Node 20.
 - `typescript` stays on 6.0 for typescript-eslint, which does not accept 7 yet.
 - svg2pdf.js 2.7.0 -> 2.10.0, browser-fs-access 0.38.0 -> 0.39.0, and minor updates to
   the development tools.
@@ -23,6 +29,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed (tests -- SVGMatrix stand-in flips -- 2026-12-24)
 
 - The unit suite's `flipX()` and `flipY()` each flip one axis; both used to flip two.
+- Unit and e2e tests cover both flip buttons on shapes that show a flip on the wrong axis.
 
 ### Fixed (tests -- two e2e tests that proved nothing -- 2026-11-04)
 

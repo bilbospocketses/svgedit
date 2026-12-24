@@ -70,7 +70,8 @@ Two compilers are installed on purpose:
   API and accepts `typescript` below 6.1.
 
 Don't call a bare `tsc` or `npx tsc`: both packages ship a `tsc` command, and which one npm
-links is not guaranteed. When typescript-eslint supports TypeScript 7, bump `typescript`,
+links is not guaranteed. Dependabot skips `npm:` aliases, so bump `@typescript/native` by
+hand. When typescript-eslint supports TypeScript 7, bump `typescript`,
 then drop the alias and the `typescript` ignore rule in `.github/dependabot.yml`.
 
 ## Typecheck scope (gotcha)

@@ -25,7 +25,7 @@ See `CHANGELOG.md` for what's shipped and the project's TODO file for what's nex
 
 ## Run locally
 
-Requires Node ≥ 20.
+Requires Node ≥ 22.18 for development; the built server runs on Node ≥ 20.
 
 ```sh
 npm install

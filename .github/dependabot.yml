@@ -37,6 +37,7 @@ updates:
     # `typescript` stays on 6.0 for typescript-eslint, which accepts it only below
     # 6.1. Typechecks and builds use TypeScript 7 from `@typescript/native` (see
     # AGENTS.md, "Two TypeScript versions"). Remove this rule when that ends.
+    # Dependabot skips `npm:` aliases, so `@typescript/native` is bumped by hand.
     ignore:
       - dependency-name: "typescript"
         update-types:

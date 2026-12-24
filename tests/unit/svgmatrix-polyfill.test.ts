@@ -16,4 +16,10 @@ describe('SVGMatrix polyfill flips', () => {
   it('flipY negates the y axis and leaves x alone', () => {
     expect(matrix().flipY()).toMatchObject({ a: 1, b: 0, c: 0, d: -1, e: 10, f: 20 })
   })
+
+  // Browsers' SVGMatrix.scale() takes one factor; a second argument is ignored.
+  // The stand-in must do the same, or it hides code that relies on the second one.
+  it('scale applies its one factor to both axes', () => {
+    expect(matrix().scale(-1, 1)).toMatchObject({ a: -1, b: 0, c: 0, d: -1, e: 10, f: 20 })
+  })
 })
