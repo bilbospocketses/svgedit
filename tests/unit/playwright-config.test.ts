@@ -22,7 +22,12 @@ function collected (folder: string): string[] {
     writeFileSync(join(folder, 'tests', 'e2e', `${spec}.spec.mjs`), "import { test } from '@playwright/test'\ntest('one', () => {})\n")
   }
   const cli = join(REPO, 'node_modules', '@playwright', 'test', 'cli.js')
-  const list = execFileSync(process.execPath, [cli, 'test', '--list', '--config', join(folder, 'playwright.config.mjs')], { cwd: folder, encoding: 'utf8' })
+  const list = execFileSync(process.execPath, [cli, 'test', '--list', '--config', join(folder, 'playwright.config.mjs')], {
+    cwd: folder,
+    encoding: 'utf8',
+    // Playwright keeps compiled files in the temporary folder. Here they go when the test ends.
+    env: { ...process.env, TMPDIR: root, TEMP: root, TMP: root }
+  })
   return [...list.matchAll(/^\s*\[(\w+)\] › (\S+?)\.spec\.mjs/gm)].map(([, project, spec]) => `${project}: ${spec?.replaceAll('\\', '/')}`).sort()
 }
 
