@@ -11,8 +11,6 @@ import { installPerfCounters, measure } from './perf-instrument.js'
  * Browser-only: jsdom's `getComputedStyle` returns empty.
  */
 test.describe('perf #79: overview window dedupes per-scroll getComputedStyle reads', () => {
-  test.skip(({ browserName }) => browserName !== 'chromium', 'deterministic call counts; chromium only')
-
   test.beforeEach(async ({ page }) => {
     await installPerfCounters(page)
     await visitAndApproveStorage(page)
