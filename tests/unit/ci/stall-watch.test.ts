@@ -12,6 +12,7 @@ const SCRIPT = fileURLToPath(new URL('../../../.github/scripts/stall-watch.sh', 
 const POLL = { STALL_POLL_S: '1' }
 // timing: allow -- must-time-out rows: the command never makes progress, so any window ends the same way
 const SHORT_WINDOW = { ...POLL, STALL_S: '3' }
+// Eight looks without progress are a stall.
 // timing: allow -- every look waits until work was done since the last one, however long that takes
 const WORK_WINDOW = { STALL_POLL_S: '0.5', STALL_S: '4', STALL_NET_DEV: '/dev/null' }
 // Of the two limits, one is under what the worker does between two looks and one is out of its reach.
@@ -38,7 +39,7 @@ touch "$box/turn"
 while [ -e "$box/turn" ] && [ ! -e "$box/over" ]; do /bin/sleep 0.1; done
 `
 
-// Works once per look for longer than WORK_WINDOW, so only what it does can keep the step alive.
+// Works once per look, for more looks than WORK_WINDOW has, so only its work can keep the step alive.
 const WORKER = `box=\${BASH_SOURCE%/*}
 ticks () { read -r -a stat < "/proc/$BASHPID/stat"; used=$((stat[13] + stat[14])); }
 work () {
@@ -54,7 +55,7 @@ if [ "$1" = hand-over ]; then
   bash "\${BASH_SOURCE}" cpu &
   exit
 fi
-while [ $SECONDS -lt 9 ]; do work "$1"; rm -f "$box/turn"; done
+for _ in {1..12}; do work "$1"; rm -f "$box/turn"; done
 touch "$box/over"
 if [ -p "$box/done" ]; then echo 1<> "$box/done"; fi
 `
@@ -70,6 +71,31 @@ read -r <&3
 // Waits for $1 strays, then lets the script look freely: no look ends before that (see SLEEP).
 const STRAYS_UP = `until [ "$(grep -c up "$BOX/started" 2> /dev/null)" = "$1" ]; do /bin/sleep 0.1; done; touch "$BOX/over"`
 
+// Stands in for `date` and `stat`, as if the clock was set when the file `clock` was made: from then
+// on it is off by the seconds in that file. A file written before that keeps its time.
+const CLOCK = `#!/bin/bash
+box=\${0%/*}
+out=$(PATH=/usr/bin:/bin "\${0##*/}" "$@") || exit
+set=$([ "\${0##*/}" = stat ] && [ "$box/clock" -nt "\${@: -1}" ] || cat "$box/clock" 2> /dev/null)
+if [ -n "$set" ] && [[ $out =~ ^([0-9]{9,})(.*)$ ]]; then
+  out=$((BASH_REMATCH[1] + set))\${BASH_REMATCH[2]}
+fi
+echo "$out"
+`
+
+// Counts the script's looks. With POLL, it sleeps one second before each, and at no other time.
+const COUNTED_SLEEP = `#!/bin/bash
+/bin/sleep "$@"
+if [ "$1" = 1 ]; then echo >> "\${0%/*}/looks"; fi
+`
+const STAND_IN_CLOCK = { date: CLOCK, stat: CLOCK, sleep: COUNTED_SLEEP }
+
+// `looks N` waits until the script has begun its look number N. For the watched command.
+const LOOKS = 'looks () { until [ "$(cat "$BOX/looks" 2> /dev/null | wc -l)" -ge "$1" ]; do /bin/sleep 0.1; done; }'
+
+// Replaces bash's own kill: the process whose number is in the file `root` is one it may not signal.
+const KILL = '() { if [ "$2" = "$(cat "$BOX/root" 2> /dev/null)" ]; then return 1; fi; builtin kill "$@"; }'
+
 interface Result { status: number | null; output: string; docker: string[]; box: string }
 
 /** The processes still running a file of the test's own folder. */
@@ -83,7 +109,7 @@ async function running (box: string, file = '') {
 }
 
 /** Runs bash with a private folder, `$BOX`, first on its PATH; returns its status, output and docker calls. */
-async function run (ctx: TestContext, args: string[], env: Record<string, string>, worker = false): Promise<Result> {
+async function run (ctx: TestContext, args: string[], env: Record<string, string>, files: Record<string, string> = {}): Promise<Result> {
   const box = await mkdtemp(join(tmpdir(), 'stall-watch-'))
   let stop = () => {}
   // Also after a timeout, when nothing below the await runs.
@@ -96,7 +122,7 @@ async function run (ctx: TestContext, args: string[], env: Record<string, string
   await writeFile(join(box, 'docker-calls'), '')
   await writeFile(join(box, 'sleep'), SLEEP, { mode: 0o755 })
   await writeFile(join(box, 'stray'), STRAY)
-  if (worker) await writeFile(join(box, 'worker'), WORKER)
+  for (const [name, text] of Object.entries(files)) await writeFile(join(box, name), text, { mode: 0o755 })
 
   const { status, output } = await new Promise<Pick<Result, 'status' | 'output'>>((resolve, reject) => {
     const child = spawn('bash', args, {
@@ -118,9 +144,12 @@ async function run (ctx: TestContext, args: string[], env: Record<string, string
 const watch = (ctx: TestContext, command: string, env: Record<string, string>, options: string[] = []) =>
   run(ctx, [SCRIPT, '--name', 'probe', ...options, '--', 'bash', '-c', command], env)
 
+const watchWithClock = (ctx: TestContext, command: string, env: Record<string, string>) =>
+  run(ctx, [SCRIPT, '--name', 'probe', '--', 'bash', '-c', `${LOOKS}; ${command}`], { ...POLL, ...env }, STAND_IN_CLOCK)
+
 /** Runs a command whose only activity is the worker's, and expects it to reach its own end. */
 async function expectToLive (ctx: TestContext, command: string, env: Record<string, string>) {
-  const { status, output } = await run(ctx, [SCRIPT, '--name', 'probe', '--', 'bash', '-c', `${command}; exit 7`], env, true)
+  const { status, output } = await run(ctx, [SCRIPT, '--name', 'probe', '--', 'bash', '-c', `${command}; exit 7`], env, { worker: WORKER })
   ctx.expect(output).not.toContain('HANG RECORD')
   ctx.expect(status).toBe(7)
 }
@@ -189,6 +218,41 @@ describe.concurrent('stall-watch.sh', () => {
     ctx.expect(status).toBe(124)
   })
 
+  it('does not take a clock that is set forward for quiet time', async ctx => {
+    const { status, output } = await watchWithClock(ctx, 'looks 2; echo 3600 > "$BOX/clock"; looks 5; exit 7', { STALL_S: '600' })
+    ctx.expect(output).not.toContain('HANG RECORD')
+    ctx.expect(status).toBe(7)
+  })
+
+  it('finds a stall after the clock is set back', async ctx => {
+    // timing: allow -- a must-time-out row: five looks without progress, and the command waits for 25
+    const { status, output } = await watchWithClock(ctx, 'looks 2; echo -3600 > "$BOX/clock"; looks 25; exit 7', { STALL_S: '5' })
+    ctx.expect(output).toContain('HANG RECORD: probe')
+    ctx.expect(status).toBe(124)
+  })
+
+  it('sees new output after the clock is set back', async ctx => {
+    // timing: allow -- six looks without a line are a stall, and there is one before nearly every look
+    const { status, output } = await watchWithClock(ctx, 'echo up; looks 2; echo -3600 > "$BOX/clock"; for n in {3..14}; do echo line; looks $n; done; exit 7', { STALL_S: '6' })
+    ctx.expect(output).not.toContain('HANG RECORD')
+    ctx.expect(status).toBe(7)
+  })
+
+  it('does not take a clock that is set forward for quiet time after the command has ended', async ctx => {
+    const { status, output } = await watchWithClock(ctx, '(looks 3; echo 3600 > "$BOX/clock"; looks 6; echo late work done) & exit 5', { STALL_S: '600', STALL_DRAIN_S: '600' })
+    ctx.expect(output).toContain('late work done')
+    ctx.expect(output).not.toContain('leftovers')
+    ctx.expect(status).toBe(5)
+  })
+
+  it('names a process it could not stop, without its arguments', async ctx => {
+    const command = 'bash "$BOX/stray" deaf --password=hunter2 > /dev/null 2>&1 & echo $! > "$BOX/root"; sleep 600'
+    const { status, output, box } = await watch(ctx, command, { ...SHORT_WINDOW, 'BASH_FUNC_kill%%': KILL })
+    const pid = (await readFile(join(box, 'root'), 'utf8')).trim()
+    ctx.expect(output.split('\n')).toContain(`::warning title=probe still running::not stopped: ${pid} bash`)
+    ctx.expect(status).toBe(124)
+  })
+
   it('leaves nothing of a stalled step running', async ctx => {
     const command = `
       setsid bash "$BOX/stray" polite &
@@ -196,7 +260,7 @@ describe.concurrent('stall-watch.sh', () => {
       setsid env -i bash "$BOX/stray" deaf &
       env -i bash -c 'set -m; bash "$0" deaf &' "$BOX/stray"
       set -- 4; ${STRAYS_UP}; sleep 600`
-    const result = await run(ctx, [SCRIPT, '--name', 'probe', '--', 'bash', '-c', command], WORK_WINDOW, true)
+    const result = await run(ctx, [SCRIPT, '--name', 'probe', '--', 'bash', '-c', command], WORK_WINDOW, { worker: WORKER })
     ctx.expect(result.output).toContain('told to stop')
     ctx.expect(result.status).toBe(124)
     await expectNoStray(ctx, result, 4)
@@ -211,7 +275,7 @@ describe.concurrent('stall-watch.sh', () => {
       bash "${SCRIPT}" --name probe -- sleep 600
       code=$?; kill -0 $one && kill -0 $two && echo both alive
       kill $one $two; exit $code`
-    const { status, output } = await run(ctx, ['-c', script], WORK_WINDOW, true)
+    const { status, output } = await run(ctx, ['-c', script], WORK_WINDOW, { worker: WORKER })
     ctx.expect(output).toContain('both alive')
     ctx.expect(status).toBe(124)
   })
@@ -239,6 +303,13 @@ describe.concurrent('stall-watch.sh', () => {
   it.for(['STALL_S', 'STALL_MIN', 'STALL_POLL_S', 'STALL_DRAIN_S', 'STALL_CPU_S', 'STALL_IO_MIB'])('refuses a %s that is not a number', async (setting, ctx) => {
     const { status, output } = await watch(ctx, 'echo ran', { [setting]: 'soon' })
     ctx.expect(output).toContain(`${setting} is not a number: soon`)
+    ctx.expect(output).not.toContain('ran')
+    ctx.expect(status).toBe(2)
+  })
+
+  it('refuses a poll interval of 0, which would never add up to a stall', async ctx => {
+    const { status, output } = await watch(ctx, 'echo ran', { STALL_POLL_S: '0.0' })
+    ctx.expect(output).toContain('STALL_POLL_S must be above 0: 0.0')
     ctx.expect(output).not.toContain('ran')
     ctx.expect(status).toBe(2)
   })

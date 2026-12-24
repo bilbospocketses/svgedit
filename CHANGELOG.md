@@ -24,10 +24,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   and its parent exits.
 - CI watchdog: every limit may be a fraction, and none above 0 is rounded down to 0. On Linux a
   setting that is not a number stops the step at once with a message.
-- CI watchdog on Linux: processes a finished step leaves behind get 30 quiet seconds to end
-  before they are stopped, as on Windows.
-- CI watchdog on Linux: a stall stops every process the step started, as on Windows, not only its
-  process group. A process number that has gone to another process is never signaled.
+- CI watchdog: setting the clock, or a machine that sleeps, no longer makes a healthy step look
+  stalled or hides a real stall. Quiet time is counted in polls instead of read from the clock.
+- CI watchdog on Linux: if a finished step leaves processes behind and one holds its output open,
+  they get 30 quiet seconds to end before they are stopped, as on Windows.
+- CI watchdog on Linux: a stall stops the step's processes wherever they are, not only its process
+  group. A process number that has gone to another process is never signaled.
+- CI watchdog: a process that is still running after that is named in a warning, by number and
+  program. On Linux this can be a root process under `sudo` that ignores TERM; on Windows, one
+  whose parent ended.
+- CI watchdog: the duration notice says "at least" before the CPU and I/O a step used, because work
+  done between a process's last poll and its end is not seen.
 - CI watchdog on Linux: the temporary log it makes when no `--log` is given is removed at the end.
 - CI watchdog: a stall stops only containers with the step's own label, and on Windows a failed
   process-list read no longer skips the kill.

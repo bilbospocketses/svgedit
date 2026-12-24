@@ -18,11 +18,22 @@
 # A process that starts and ends between two polls is not seen; its parent's work still is.
 # With none of the three for STALL_MIN minutes (default 20), the step has stalled: it prints a
 # hang record (what was running, how long, when the last line came, the last lines and the
-# process tree), kills the command's process tree and exits 124. Otherwise it exits with the command's own exit code. After the
-# command exits, a process it left holding its output open with nothing new for STALL_DRAIN_S
-# seconds (default 30) is named and killed. Either way it reports how long the step took and how
-# CPU and I/O its processes used, and what the runner received, as a notice. For this script's
-# own tests, STALL_S overrides STALL_MIN in seconds and STALL_POLL_S sets the poll interval.
+# process tree), kills the command's process tree and exits 124. Otherwise it exits with the
+# command's own exit code. Quiet time is counted in polls, as in stall-watch.sh: each poll without
+# progress adds the poll interval, so a clock that is set, or a machine that sleeps, never makes a
+# step look stalled.
+#
+# If the command exits but its output stays open with nothing new for STALL_DRAIN_S seconds
+# (default 30), all processes still under it are named and killed, also those that do not hold the
+# output. If nothing holds the output open, what the command left running is left alone. A process
+# that this user may not end goes on running, and so does one that is no longer under the command
+# because its parent ended. Each one that a poll saw and that still runs 10 seconds later is named
+# in a warning.
+#
+# Either way it reports how long the step took, how much CPU and I/O its processes used (at least:
+# what a process does after the last poll that saw it is not counted) and what the runner received,
+# as a notice. For this script's own tests, STALL_S overrides STALL_MIN in seconds and STALL_POLL_S,
+# which must be above 0, sets the poll interval.
 $ErrorActionPreference = 'Stop'
 
 $Name = if ($args.Count -gt 0) { "$($args[0])" } else { 'step' }
@@ -39,6 +50,10 @@ $drainS = [double]($env:STALL_DRAIN_S ?? 30)
 $ioMib = [double]($env:STALL_IO_MIB ?? 4)
 $ioStep = [long][math]::Ceiling($ioMib * 1MB)
 $cpuStep = [double]($env:STALL_CPU_S ?? 60)
+if ($pollS -le 0) {
+    [Console]::Error.WriteLine("stall-watch.ps1: STALL_POLL_S must be above 0: $pollS")
+    exit 2
+}
 
 # What the runner received, for the notice only
 function Get-RxBytes {
@@ -56,7 +71,7 @@ function Write-Line([string]$s) { [Console]::Out.WriteLine($s) }
 # parent has exited
 function Get-Tree([int]$root) {
     $all = @(Get-CimInstance Win32_Process -Property ProcessId, ParentProcessId, Name, CommandLine,
-        KernelModeTime, UserModeTime, ReadTransferCount, WriteTransferCount, OtherTransferCount)
+        KernelModeTime, UserModeTime, ReadTransferCount, WriteTransferCount, OtherTransferCount, CreationDate)
     $ids = [System.Collections.Generic.HashSet[int]]::new()
     [void]$ids.Add($root)
     do {
@@ -94,7 +109,7 @@ $script:lastLine = [DateTime]::UtcNow
 $start = [DateTime]::UtcNow
 $rxPrev = Get-RxBytes
 $rxTotal = 0L
-# The tree's CPU seconds and I/O bytes, per process id, at the last poll
+# The tree's CPU seconds and I/O bytes, per process id, at the last poll, and when each one started
 $seen = @{}
 $cpuSince = 0.0
 $ioSince = 0L
@@ -144,36 +159,53 @@ function Update-Tree {
         $di = if ($prev) { $io - $prev[1] } else { $io }
         if ($dc -gt 0) { $script:cpuSince += $dc; $script:cpuTotal += $dc }
         if ($di -gt 0) { $script:ioSince += $di; $script:ioTotal += $di }
-        $script:seen[$id] = @($cpu, $io)
+        $script:seen[$id] = @($cpu, $io, $p.CreationDate)
     }
     $true
 }
-function Format-Activity([double]$cpu, [long]$io) { '{0:0.0} s of CPU and {1}' -f $cpu, (Format-Mib $io) }
+# Gives the processes that were killed 10 seconds to end, then names each one seen in the tree that
+# still runs: the number and the program only, since arguments can hold secrets
+function Show-Survivors {
+    try {
+        foreach ($look in 1..10) {
+            $left = @(Get-CimInstance Win32_Process -Property ProcessId, Name, CreationDate | Where-Object {
+                $was = $script:seen[[int]$_.ProcessId]
+                $was -and $was[2] -eq $_.CreationDate
+            })
+            if ($left.Count -eq 0) { return }
+            Start-Sleep -Seconds 1
+        }
+        Write-Line "::warning title=$Name still running::not stopped: $(@($left | ForEach-Object { "$($_.ProcessId) $($_.Name)" }) -join ', ')"
+    } catch {
+        Write-Line "(the process list could not be read, so a process that still runs is not named: $($_.Exception.Message))"
+    }
+}
+function Format-Activity([double]$cpu, [long]$io) { 'at least {0:0.0} s of CPU and {1}' -f $cpu, (Format-Mib $io) }
 
-$progress = $start
-$nextPoll = $start.AddSeconds($pollS)
+# Setting the clock does not change a stopwatch, so the polls go on after that
+$sincePoll = [System.Diagnostics.Stopwatch]::StartNew()
+$newLine = $false
+$quiet = 0.0
 $stalled = $false
 while (-not $proc.HasExited) {
-    [void](Read-Lines)
-    $now = [DateTime]::UtcNow
-    if ($now -ge $nextPoll) {
-        $nextPoll = $now.AddSeconds($pollS)
+    if (Read-Lines) { $newLine = $true }
+    if ($sincePoll.Elapsed.TotalSeconds -ge $pollS) {
+        $sincePoll.Restart()
+        $now = [DateTime]::UtcNow
         Update-Rx
         $probed = Update-Tree
-        if ($script:lastLine -gt $progress) {
-            $progress = $script:lastLine
+        if ($newLine -or -not $probed -or $cpuSince -ge $cpuStep -or $ioSince -ge $ioStep) {
+            $newLine = $false
+            $quiet = 0.0
             $cpuSince = 0.0
             $ioSince = 0L
-        } elseif (-not $probed -or $cpuSince -ge $cpuStep -or $ioSince -ge $ioStep) {
-            $progress = $now
-            $cpuSince = 0.0
-            $ioSince = 0L
+        } else {
+            $quiet += $pollS
         }
-        $quiet = ($now - $progress).TotalSeconds
         if ($quiet -ge $stallS -and -not $proc.HasExited) {
             $stalled = $true
             $elapsed = ($now - $start).TotalSeconds
-            Write-Line "::error title=$Name stalled::no output, and its processes used under $cpuStep s of CPU and $ioMib MiB of I/O, for $(Format-Span $quiet), after $(Format-Span $elapsed); stopped it. The hang record is in the step's log."
+            Write-Line "::error title=$Name stalled::no output, and its processes used under $cpuStep s of CPU and $ioMib MiB of I/O, for $(Format-Span $quiet), after $(Format-Span $elapsed); stopping it. The hang record is in the step's log."
             Write-Line "===== HANG RECORD: $Name ====="
             Write-Line "running:     $($Command -join ' ')"
             Write-Line "elapsed:     $(Format-Span $elapsed)"
@@ -187,6 +219,7 @@ while (-not $proc.HasExited) {
             try { Show-Tree $proc.Id } catch { Write-Line "(the process list could not be read: $($_.Exception.Message))" }
             Write-Line '===== END HANG RECORD ====='
             try { $proc.Kill($true) } catch { }
+            Show-Survivors
             break
         }
     }
@@ -194,23 +227,27 @@ while (-not $proc.HasExited) {
 }
 $proc.WaitForExit(10000) | Out-Null
 
-# Whatever the command left holding its output open, with nothing new for STALL_DRAIN_S seconds,
-# is named and killed
-$drained = [DateTime]::UtcNow
+# A process the command left holding its output open keeps the step waiting. With nothing new for
+# STALL_DRAIN_S seconds, all that is still under the command is named and killed. Quiet time is
+# counted in looks here too, each one 0.1 seconds
+$quiet = 0
 while (($readers | Where-Object { -not $_.Done }).Count -gt 0) {
-    if (Read-Lines) { $drained = [DateTime]::UtcNow }
-    if (([DateTime]::UtcNow - $drained).TotalSeconds -ge $drainS) {
-        Write-Line "::notice title=$Name leftovers::the command ended, but these kept its output open for $($drainS)s with nothing new; killed them"
+    if (Read-Lines) { $quiet = 0 }
+    if ($quiet / 10 -ge $drainS) {
+        Write-Line "::notice title=$Name leftovers::the command ended, but its output stayed open for $($drainS)s with nothing new; stopping what it left running"
         try {
+            [void](Update-Tree)
             $left = @(Get-Tree $proc.Id | Where-Object { $_.ProcessId -ne $proc.Id })
             Show-Tree $proc.Id
             foreach ($p in $left) { Stop-Process -Id $p.ProcessId -Force -ErrorAction SilentlyContinue }
+            Show-Survivors
         } catch {
             Write-Line "(the process list could not be read, so the leftovers were not killed: $($_.Exception.Message))"
         }
         break
     }
     Start-Sleep -Milliseconds 100
+    $quiet++
 }
 Update-Rx
 

@@ -12,16 +12,23 @@
 # minutes (default 20), the step has stalled. A poll that cannot read the process list counts as
 # progress, since a failed probe must never stop a step.
 #
+# Quiet time is counted in polls, not read from a clock: each poll without progress adds the poll
+# interval, however long it really took. A clock that is set, or a machine that sleeps, thus never
+# makes a step look stalled, and a busy machine finds a real stall later, but always finds it.
+#
 # What the runner receives is not counted, because other work on the machine receives data too.
 # There is one exception. Linux hides the I/O of another user's process, such as `sudo apt-get`.
 # While the command has one of those, STALL_IO_MIB MiB received by the runner counts as well.
 #
 # The command's stdout and stderr go to this step's output and to FILE (when given; otherwise to a
 # temporary file, removed at the end). On a stall it prints a hang record (what was running, how
-# long, when the last line came, the last lines, the process tree and the containers), stops every
-# process the command started and its containers, and exits 124. After the command ends, whatever it
-# left holding its output open with nothing new for STALL_DRAIN_S seconds (default 30) is stopped in
-# the same way: TERM, 10 seconds to end, then KILL. Its containers are the ones carrying the label
+# long, when the last line came, the last lines, the process tree and the containers), stops the
+# step's processes and its containers, and exits 124. If the command ends but its output stays open
+# with nothing new for STALL_DRAIN_S seconds (default 30), all processes the step still has are
+# stopped in the same way, also those that do not hold the output: TERM, 10 seconds to end, then
+# KILL. If nothing holds the output open, what the command left running is left alone. A process
+# that this user may not signal, such as one under sudo that ignores TERM, goes on running. Each one
+# still there after the KILL is named in a warning. The step's containers are the ones carrying the label
 # --containers names, which the step gives each `docker run` it starts (`--label KEY=VALUE`, a
 # value made for that step). Without --containers no container is stopped: on a shared docker
 # host (a box running other tabs' containers, started before or during the step) a container
@@ -30,7 +37,7 @@
 # slow trends show without failing anything. For this script's own tests, STALL_S overrides
 # STALL_MIN in seconds, STALL_POLL_S sets the poll interval, STALL_DRAIN_S the drain's quiet
 # window, and STALL_NET_DEV the file read in place of /proc/net/dev. Every number may be a
-# fraction; the two windows round up to a whole second.
+# fraction; the two windows round up to a whole second. The poll interval must be above 0.
 #
 # This began as a copy of bilbospocketses/streamflex's script. That one counts received bytes for
 # every command, because its steps run containers whose processes are not under the command.
@@ -71,7 +78,8 @@ else stall_s=$(whole STALL_MIN "${STALL_MIN:-20}" 60) || exit 2; fi
 drain_s=$(whole STALL_DRAIN_S "${STALL_DRAIN_S:-30}" 1) || exit 2
 io_step=$(whole STALL_IO_MIB "$io_mib" 1048576) || exit 2
 cpu_step=$(whole STALL_CPU_S "$cpu_s" "$tick") || exit 2
-whole STALL_POLL_S "$poll_s" 1 > /dev/null || exit 2
+poll_ms=$(whole STALL_POLL_S "$poll_s" 1000) || exit 2
+if [ "$poll_ms" = 0 ]; then echo "stall-watch.sh: STALL_POLL_S must be above 0: $poll_s" >&2; exit 2; fi
 net_dev=${STALL_NET_DEV:-/proc/net/dev}
 # What this script made, and so removes: never a log the caller named
 made=()
@@ -116,8 +124,10 @@ rx_poll() {
 # - one seen at an earlier poll (the start time tells it from a later process with its number)
 # - one in a session that any of these leads, or led when the last poll still found it in use. Until
 #   a session is empty its number goes to no other process
-# Missed is only a process that has a cleared environment, or another user's, and whose parents
-# and session leader all came and went between two polls
+# Not found is only a process that has a cleared environment, or another user's, and whose parents
+# and session leader all came and went between two polls. The work is counted only up to the last
+# poll that saw the process, so what a process does after that, or all of it when it comes and goes
+# between two polls, is missing from the sums
 declare -A seen_cpu seen_io sessions
 mark="STALL_WATCH_$$_$RANDOM$RANDOM"
 tree() {
@@ -174,7 +184,7 @@ tree_poll() {
     if [ "$delta" -gt 0 ]; then io_since=$(( io_since + delta )); io_total=$(( io_total + delta )); fi
   done <<< "$list"
 }
-activity() { printf '%d.%d s of CPU and %s' $(( $1 / tick )) $(( $1 % tick * 10 / tick )) "$(mib "$2")"; }
+activity() { printf 'at least %d.%d s of CPU and %s' $(( $1 / tick )) $(( $1 % tick * 10 / tick )) "$(mib "$2")"; }
 # The processes given by number, or every process when none is: with ps, or from /proc where there
 # is no ps (a Debian container)
 procs() {
@@ -218,6 +228,21 @@ signal_step() {
   done
   return "$none"
 }
+# Names each process of the step that still runs: the number and the program only, since arguments
+# can hold secrets
+name_survivors() {
+  local key program left=''
+  tree_poll || step=("${!seen_cpu[@]}")
+  for key in "${step[@]}"; do
+    look_up "${key%%:*}"
+    case $state in ''|Z|X) continue ;; esac
+    if [ "$born" != "${key#*:}" ]; then continue; fi
+    program='?'
+    { IFS= read -r program < "/proc/${key%%:*}/comm"; } 2> /dev/null
+    left+="${left:+, }${key%%:*} $program"
+  done
+  if [ -n "$left" ]; then echo "::warning title=${name} still running::not stopped: $left"; fi
+}
 stop_step() {
   signal_step TERM
   sleep 10
@@ -226,6 +251,7 @@ stop_step() {
     signal_step KILL || break
     sleep 0.2
   done
+  name_survivors
 }
 
 start=$(date +%s)
@@ -243,7 +269,10 @@ reader=$!
 look_up "$reader"
 reader_key=$reader:$born
 
-progress=$start
+# Quiet time in ms, and the log's size at the last poll: a change of size is new output, whatever
+# the clock says
+quiet=0
+size=0
 stalled=0
 while alive "$cmd"; do
   sleep "$poll_s"
@@ -251,21 +280,18 @@ while alive "$cmd"; do
   rx_poll
   probed=1
   tree_poll || probed=0
-  wrote=$(stat -c %Y "$log")
-  moved=0
-  if [ "$wrote" -gt "$progress" ]; then
-    progress=$wrote
-    moved=1
-  elif [ "$probed" = 0 ] || [ "$cpu_since" -ge "$cpu_step" ] || [ "$io_since" -ge "$io_step" ] ||
+  size_was=$size
+  read -r wrote size <<< "$(stat -c '%Y %s' "$log")"
+  if [ "$size" != "$size_was" ] || [ "$probed" = 0 ] ||
+    [ "$cpu_since" -ge "$cpu_step" ] || [ "$io_since" -ge "$io_step" ] ||
     { [ "$io_hidden" = 1 ] && [ "$rx_since" -ge "$io_step" ]; }; then
-    progress=$now
-    moved=1
+    quiet=0; cpu_since=0; io_since=0; rx_since=0
+  else
+    quiet=$(( quiet + poll_ms ))
   fi
-  if [ "$moved" = 1 ]; then cpu_since=0; io_since=0; rx_since=0; fi
-  quiet=$(( now - progress ))
-  if [ "$quiet" -ge "$stall_s" ] && alive "$cmd"; then
+  if [ "$quiet" -ge $(( stall_s * 1000 )) ] && alive "$cmd"; then
     stalled=1
-    echo "::error title=${name} stalled::no output, and its processes used under ${cpu_s} s of CPU and ${io_mib} MiB of I/O, for $(minutes "$quiet"), after $(minutes $(( now - start ))); stopped it. The hang record is in the step's log."
+    echo "::error title=${name} stalled::no output, and its processes used under ${cpu_s} s of CPU and ${io_mib} MiB of I/O, for $(minutes $(( quiet / 1000 ))), after $(minutes $(( now - start ))); stopping it. The hang record is in the step's log."
     echo "===== HANG RECORD: ${name} ====="
     echo "running:     $*"
     echo "elapsed:     $(minutes $(( now - start )))"
@@ -290,15 +316,16 @@ done
 wait "$cmd"
 status=$?
 
-# Anything the command left running holds the pipe open and keeps the step waiting. It may finish
-# on its own; with no new output for STALL_DRAIN_S seconds it is named and stopped
-drained=$(date +%s)
+# A process the command left holding the pipe open keeps the step waiting. It may finish on its own;
+# with no new output for STALL_DRAIN_S seconds, all that is left of the step is named and stopped
+quiet=0
 while alive "$reader"; do
   sleep 1
   tree_poll || { step=(); sessions=(); }
-  wrote=$(stat -c %Y "$log")
-  if [ "$wrote" -gt "$drained" ]; then drained=$wrote; fi
-  if [ $(( $(date +%s) - drained )) -ge "$drain_s" ]; then
+  size_was=$size
+  size=$(stat -c %s "$log")
+  if [ "$size" != "$size_was" ]; then quiet=0; else quiet=$(( quiet + 1 )); fi
+  if [ "$quiet" -ge "$drain_s" ]; then
     echo "::notice title=${name} leftovers::the command ended, but its output stayed open for ${drain_s}s with nothing new; stopping what it left running"
     if [ ${#step[@]} -gt 0 ]; then procs "${step[@]%%:*}"; fi
     stop_step
