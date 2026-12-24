@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added (version scripts -- 2026-12-24)
+
+- `npm run version:bump` sets the app's version everywhere and dates the Unreleased notes.
+- `npm run version:check` fails when any file disagrees. CI runs it on every PR.
+- `npm run release-notes` prints one version's changelog section.
+- The launcher's version now matches the app's.
+
 ### Changed (vite 8, vitest 5, jsdom 31 -- 2026-12-24)
 
 - The editor builds with vite 8. `Editor.js` is about a third smaller, `iife-Editor.js` about half.

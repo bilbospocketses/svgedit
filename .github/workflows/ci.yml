@@ -99,6 +99,9 @@ jobs:
         env:
           PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD: '1'
 
+      - name: Check the version is the same everywhere
+        run: bash .github/scripts/stall-watch.sh --name "Version check" -- npm run version:check
+
       - name: Lint
         run: bash .github/scripts/stall-watch.sh --name Lint -- npm run lint
 
