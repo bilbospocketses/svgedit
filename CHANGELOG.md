@@ -17,6 +17,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   is made from, it builds and tests the amd64 image.
 - `docker-images.json` lists every Docker image the code names and why. CI fails when one is missing.
 - The image does not include the pages and canvas sources that the build adds for the browser tests.
+- The image installs only the packages the server needs, the same ones as the Windows and Linux packages.
 - The server refuses to start with API handlers while its Host header check is off, as in the image.
 
 ### Added (Windows and Linux packages -- 2026-12-24)

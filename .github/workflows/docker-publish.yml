@@ -32,6 +32,8 @@ on:
       - package-lock.json
       - src/server/**
       - scripts/docker-tags.ts
+      - scripts/release/product.ts
+      - scripts/release/stage.ts
       - .github/scripts/docker-*.sh
       - .github/workflows/docker-publish.yml
 

@@ -1,8 +1,10 @@
 // @vitest-environment node
 // What can be checked about the image without Docker. docker-smoke.sh checks the rest.
 import { spawnSync } from 'node:child_process'
-import { readFileSync } from 'node:fs'
-import { matchesGlob } from 'node:path'
+import { mkdtempSync, readFileSync, readdirSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join, matchesGlob } from 'node:path'
+import { fileURLToPath } from 'node:url'
 import { describe, expect, it } from 'vitest'
 
 const read = (file: string): string => readFileSync(new URL(`../../../${file}`, import.meta.url), 'utf8')
@@ -26,6 +28,47 @@ it('keeps apt-get from asking questions, during the build only', () => {
   const apt = only('RUN').filter(line => line.includes('apt-get'))
   expect(apt).toEqual([expect.stringMatching(/^RUN export DEBIAN_FRONTEND=noninteractive && apt-get /)])
   expect([...only('ENV'), ...only('ARG')].join('\n')).not.toContain('DEBIAN_FRONTEND')
+})
+
+describe('the packages in the runtime image', () => {
+  const last = instructions.findLastIndex(line => line.startsWith('FROM '))
+  const runtime = instructions.slice(last)
+  const [, script = '', folder = ''] = /\bnode (\S+) --manifests (\S+)/.exec(instructions.slice(0, last).join('\n')) ?? []
+
+  it('are installed from the manifests the build stage writes, never from the repo\'s own', () => {
+    expect(folder).toMatch(/^\//)
+    const copies = (lines: string[]): string[] => lines.filter(line => line.startsWith('COPY '))
+    const install = runtime.findIndex(line => line.startsWith('RUN npm ci '))
+    expect(copies(runtime.slice(0, install))).toEqual([`COPY --from=build ${folder} ./`])
+    expect(copies(runtime).join('\n')).not.toMatch(/package(-lock)?\.json|COPY \. /)
+  })
+
+  // Runs the build stage's own command, into another folder.
+  it('are sirv and what sirv needs, as the repo locks them, and nothing else', () => {
+    const out = mkdtempSync(join(tmpdir(), 'svgedit-manifests-'))
+    try {
+      const file = fileURLToPath(new URL(`../../../${script}`, import.meta.url))
+      const { status, stderr } = spawnSync(process.execPath, [file, '--manifests', out], { encoding: 'utf8', cwd: out })
+      expect({ status, stderr }).toEqual({ status: 0, stderr: '' })
+      expect(readdirSync(out).sort()).toEqual(['package-lock.json', 'package.json'])
+
+      interface Manifest { version: string; dependencies: object; packages: Record<string, unknown> }
+      const parse = (text: string): Manifest => JSON.parse(text) as Manifest
+      const written = (name: string): Manifest => parse(readFileSync(join(out, name), 'utf8'))
+      const pkg = written('package.json')
+      expect(pkg).toMatchObject({ version: parse(read('package.json')).version, type: 'module' })
+      expect(Object.keys(pkg.dependencies)).toEqual(['sirv'])
+
+      const locked = parse(read('package-lock.json')).packages
+      const paths = ['@polka/url', 'mrmime', 'sirv', 'totalist'].map(name => `node_modules/${name}`)
+      expect(written('package-lock.json').packages).toEqual({
+        '': { version: pkg.version, dependencies: pkg.dependencies },
+        ...Object.fromEntries(paths.map(path => [path, locked[path]]))
+      })
+    } finally {
+      rmSync(out, { recursive: true, force: true })
+    }
+  })
 })
 
 describe('the health check', () => {
@@ -69,6 +112,7 @@ describe('.dockerignore', () => {
 
   it.each([
     'package.json', 'package-lock.json', 'packages/svgcanvas/package.json', 'src/server/index.ts', 'scripts/copy-static.ts',
+    'scripts/version.ts', 'scripts/release/stage.ts', 'scripts/release/product.ts', 'scripts/release/seed-node.ts', 'scripts/release/download.ts',
     'tests/e2e/fixtures/embed-host.html', 'LICENSE', 'LICENSE-MIT.txt', 'THIRD-PARTY-NOTICES.md'
   ])('sends %s', path => {
     expect(ignored(path)).toBe(false)

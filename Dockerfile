@@ -18,6 +18,9 @@ COPY . .
 # address its URL names, so it must never be served to the public.
 RUN npm run build && rm -r dist/editor/tests
 
+# The package.json and lockfile of the server alone, the same ones the desktop packages use.
+RUN node scripts/release/stage.ts --manifests /server
+
 FROM node:24.24.0-bookworm-slim@sha256:57701ab7c5e907b8a28c043c4ae5dad66156fc2016bc05602f07d688cf2c0202 AS runtime
 
 LABEL org.opencontainers.image.title="svgedit" \
@@ -35,14 +38,14 @@ RUN export DEBIAN_FRONTEND=noninteractive \
  && rm -rf /var/lib/apt/lists/*
 
 WORKDIR /app
-COPY package.json package-lock.json ./
-COPY packages/svgcanvas/package.json packages/svgcanvas/
+COPY --from=build /server ./
 
-# A fresh install, not a pruned copy of the build stage's packages: pruning can leave
-# development packages behind, compiler included. The check fails the build if one gets in.
-# Nothing here runs a package manager, and the ones in the base bring vulnerabilities, so
-# they go too.
-RUN npm ci --omit=dev --ignore-scripts \
+# Only what the server imports, at the versions the repo locks: the editor's own packages are
+# already bundled into its files. It is a fresh install, not a pruned copy of the build stage's
+# packages: pruning can leave development packages behind, compiler included. The check fails the
+# build if one gets in. Nothing here runs a package manager, and the ones in the base bring
+# vulnerabilities, so they go too.
+RUN npm ci --ignore-scripts \
  && rm -rf /root/.npm /usr/local/lib/node_modules /opt/yarn-v* \
       /usr/local/bin/npm /usr/local/bin/npx /usr/local/bin/corepack \
       /usr/local/bin/yarn /usr/local/bin/yarnpkg \
