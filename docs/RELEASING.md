@@ -88,6 +88,20 @@ gh attestation verify SvgEdit-stable.msi --repo bilbospocketses/svgedit
 No release is marked as a pre-release, not even a beta. Velopack's GitHub source skips releases
 with that mark, so beta users would never be offered one.
 
+## The Windows install folder
+
+The install folder stays writable by administrators only. The app keeps nothing there: its settings
+and logs are in `C:\ProgramData\svgedit`, and Velopack keeps its working files in the user's
+`%LocalAppData%\SvgEdit`.
+
+The app has no in-app updater yet. A future one will need an administrator prompt to install an
+update.
+
+After it builds the MSI, `release.yml` runs `scripts/release/check-msi.ts`. That installs the MSI,
+starts the app once, reads the permissions of the whole folder and uninstalls it again. The build
+fails if any account other than SYSTEM, Administrators or TrustedInstaller can write there, or if
+the app changed a file there. Run it only on a machine you can throw away.
+
 ## Dry run
 
 A dry run builds the same files from any branch and publishes nothing:
@@ -100,8 +114,8 @@ gh run download --name release
 
 GitHub offers this only once `release.yml` is on `master`. Do one before the first release, and
 after any change to `scripts/release/`, `launcher/` or the workflow. CI builds no package, so a dry
-run is the only check of the MSI. Install the MSI on a clean Windows machine and start the
-AppImage on a clean Linux one.
+run is the only check of the MSI and its install folder. Install the MSI on a clean Windows machine
+and start the AppImage on a clean Linux one.
 
 ## Build a package by hand
 

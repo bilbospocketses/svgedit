@@ -98,6 +98,10 @@ jobs:
       - name: Pack the MSI
         shell: pwsh
         run: pwsh -NoProfile -File .github/scripts/stall-watch.ps1 "Pack" node scripts/release/pack.ts
+      - name: Check that only administrators can write to the install folder
+        shell: pwsh
+        # Installs the MSI, starts the app once, reads the permissions and uninstalls it.
+        run: pwsh -NoProfile -File .github/scripts/stall-watch.ps1 "MSI check" node scripts/release/check-msi.ts
       - name: Collect the release files
         run: node scripts/release/release-files.ts collect
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

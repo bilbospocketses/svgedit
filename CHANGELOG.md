@@ -15,6 +15,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   without libfuse2, such as current Ubuntu, Fedora and Arch.
 - The app has an icon, drawn from the editor's logo.
 
+### Changed (Windows install folder -- 2026-12-24)
+
+- The install folder stays writable by administrators only, and the app keeps nothing there.
+- `release.yml` installs the MSI it built, starts the app and checks who can write to the folder.
+
 ### Added (release pipeline -- 2026-12-24)
 
 - Merging a PR labeled `release:beta` or `release:stable` opens the version bump PR, tags its

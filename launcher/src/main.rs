@@ -8,8 +8,6 @@ mod spawn;
 mod supervisor;
 
 #[cfg(windows)]
-mod install_acl;
-#[cfg(windows)]
 mod job_object;
 #[cfg(windows)]
 mod widestr;
@@ -48,17 +46,7 @@ fn main() {
         }
     };
 
-    // 4. [Windows] first-run PerMachine ACL grant on the install root.
-    #[cfg(windows)]
-    if let Ok(p) = paths::Paths::from_env() {
-        if let Err(e) = install_acl::ensure_writable(&p.install_root) {
-            log::error(&format!(
-                "ACL grant failed (server still works off PROGRAMDATA): {e:#}"
-            ));
-        }
-    }
-
-    // 5. Spawn + supervise the server (blocks until clean exit / signal).
+    // 4. Spawn + supervise the server (blocks until clean exit / signal).
     let code = match supervisor::run() {
         Ok(c) => c,
         Err(e) => {
@@ -67,7 +55,7 @@ fn main() {
         }
     };
 
-    // 6. [Windows] clear job kill-on-close before graceful exit (Gotcha 8).
+    // 5. [Windows] clear job kill-on-close before graceful exit (Gotcha 8).
     #[cfg(windows)]
     match job_object::release() {
         Ok(_) => {}
