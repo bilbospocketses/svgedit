@@ -1,7 +1,10 @@
 // @vitest-environment node
 import { spawnSync } from 'node:child_process'
+import { mkdtempSync, rmSync, symlinkSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { IMAGES, dockerTags } from '../../../scripts/docker-tags.js'
 
 const SCRIPT = fileURLToPath(new URL('../../../scripts/docker-tags.ts', import.meta.url))
@@ -37,19 +40,38 @@ describe('dockerTags', () => {
   })
 })
 
-describe('the command', () => {
-  const run = (...args: string[]) => spawnSync(process.execPath, [SCRIPT, ...args], { encoding: 'utf8' })
-
-  it('prints one line for GITHUB_OUTPUT', () => {
-    const result = run('v8.0.0-beta.1')
-    expect(result.stdout).toBe(`tags=${dockerTags('v8.0.0-beta.1').join(' ')}\n`)
-    expect(result.status).toBe(0)
+// What the publish workflow runs: the script itself, in plain Node.
+describe('the command line', () => {
+  let dir: string
+  let link: string
+  beforeEach(() => {
+    dir = mkdtempSync(join(tmpdir(), 'svgedit-docker-tags-'))
+    link = join(dir, 'link')
+    symlinkSync(dirname(SCRIPT), link, 'junction')
   })
+  afterEach(() => { rmSync(dir, { recursive: true, force: true }) })
 
-  it.each([[[]], [['v8.0.0-rc.1']]])('fails and prints no tags for %j', args => {
-    const result = run(...args)
-    expect(result.stdout).toBe('')
-    expect(result.stderr).toContain('not a release tag')
-    expect(result.status).toBe(1)
+  const run = (script: string, ...args: string[]) => {
+    const { status, stdout, stderr } = spawnSync(process.execPath, [script, ...args], { encoding: 'utf8', cwd: dir })
+    return { status, stdout, stderr }
+  }
+
+  describe.each([
+    ['its own path', () => SCRIPT],
+    ['a symlinked path', () => join(link, 'docker-tags.ts')]
+  ])('through %s', (_name, script) => {
+    it('prints one line for GITHUB_OUTPUT', () => {
+      expect(run(script(), 'v8.0.0-beta.1')).toEqual({
+        status: 0,
+        stdout: `tags=${GHCR}:8.0.0-beta.1 ${GHCR}:beta ${HUB}:8.0.0-beta.1 ${HUB}:beta\n`,
+        stderr: ''
+      })
+    })
+
+    it.each([[[]], [['v8.0.0-rc.1']]])('exits 1, says why and prints no tags for %j', args => {
+      const result = run(script(), ...args)
+      expect(result).toMatchObject({ status: 1, stdout: '' })
+      expect(result.stderr).toContain('not a release tag')
+    })
   })
 })

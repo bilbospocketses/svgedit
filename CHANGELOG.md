@@ -16,6 +16,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Run by hand, the workflow does all of that without publishing. On a PR that changes what the image
   is made from, it builds and tests the amd64 image.
 - `docker-images.json` lists every Docker image the code names and why. CI fails when one is missing.
+- The image does not include the pages and canvas sources that the build adds for the browser tests.
+- The server refuses to start with API handlers while its Host header check is off, as in the image.
 
 ### Added (version scripts -- 2026-12-24)
 

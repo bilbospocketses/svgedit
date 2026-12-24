@@ -8,6 +8,12 @@ coverage
 test-results
 *.log
 
+# Secrets, in any folder
+**/.env
+**/.env.*
+**/*.pem
+**/*.key
+
 # Runtime state and local tools
 .svgedit-data
 .claude
@@ -28,6 +34,6 @@ docker-images.json
 Dockerfile
 .dockerignore
 
-# The build copies this one test page into dist/editor
+# The build stops without this one test page. The Dockerfile removes the copy the build makes.
 tests
 !tests/e2e/fixtures/embed-host.html

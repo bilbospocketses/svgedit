@@ -3,7 +3,7 @@
 //   node scripts/docker-tags.ts <tag>    print them as a `tags=` line for $GITHUB_OUTPUT
 //
 // Node runs this file as it is, with no packages installed.
-import { resolve } from 'node:path'
+import { realpathSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 
 export const IMAGES: readonly string[] = [
@@ -26,7 +26,8 @@ export function dockerTags (releaseTag: string): string[] {
   return IMAGES.flatMap(image => names.map(name => `${image}:${name}`))
 }
 
-if (process.argv[1] !== undefined && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+// Node resolves symlinks in import.meta.url, so the path it was started with needs the same.
+if (process.argv[1] !== undefined && realpathSync(process.argv[1]) === fileURLToPath(import.meta.url)) {
   try {
     process.stdout.write(`tags=${dockerTags(process.argv[2] ?? '').join(' ')}\n`)
   } catch (error) {

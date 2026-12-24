@@ -11,7 +11,7 @@ import type { AddressInfo } from 'node:net'
 import * as os from 'node:os'
 import * as path from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
-import { closeServer, createServer, resolveBindHost } from '../../../src/server/httpServer.js'
+import { type ApiHandler, closeServer, createServer, resolveBindHost } from '../../../src/server/httpServer.js'
 
 const tmpDirs: string[] = []
 function staticFixture (): string {
@@ -89,5 +89,42 @@ describe('createServer — Host-header / DNS-rebinding guard (#27)', () => {
     servers.push(server)
     const port = await listen(server)
     expect(await statusForHost(port, 'evil.example')).toBe(200)
+  })
+
+  // Counts its calls: a handler must never see a request the Host check refuses.
+  const countingHandler = () => {
+    const calls: Array<string | undefined> = []
+    const handler: ApiHandler = async (req, res) => {
+      calls.push(req.url)
+      res.end('api')
+      return true
+    }
+    return { calls, handler }
+  }
+
+  it('refuses API handlers when allowedHosts is null', () => {
+    const { handler } = countingHandler()
+    expect(() => createServer({ staticDir: staticFixture(), apiHandlers: [handler], allowedHosts: null }))
+      .toThrow('API handlers need the Host header check')
+  })
+
+  it.each([
+    ['the loopback default', {}, 'localhost'],
+    ['a named host', { allowedHosts: ['svgedit.example'] }, 'svgedit.example']
+  ])('accepts API handlers with %s, behind the check', async (_name, options, host) => {
+    const { calls, handler } = countingHandler()
+    const server = createServer({ staticDir: staticFixture(), apiHandlers: [handler], ...options })
+    servers.push(server)
+    const port = await listen(server)
+    expect(await statusForHost(port, 'evil.example', '/api')).toBe(403)
+    expect(calls).toEqual([])
+    expect(await statusForHost(port, host, '/api')).toBe(200)
+    expect(calls).toEqual(['/api'])
+  })
+
+  it('accepts an empty handler list when allowedHosts is null', async () => {
+    const server = createServer({ staticDir: staticFixture(), apiHandlers: [], allowedHosts: null })
+    servers.push(server)
+    expect(await statusForHost(await listen(server), 'evil.example')).toBe(200)
   })
 })

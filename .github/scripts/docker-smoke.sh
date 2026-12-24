@@ -47,8 +47,16 @@ case $page in
   *'<title>svgedit</title>'*'./Editor.js'*) echo "ok: the editor page" ;;
   *) fail "/ is not the editor page: $page" ;;
 esac
-for file in Editor.js svgedit.css styles/tokens.css images/logo.svg extensions/ext-shapes/ext-shapes.js; do
-  check "/$file" 200 "$(curl --silent --show-error --output /dev/null --write-out '%{http_code}' "$url/$file")"
+status() { # PATH
+  curl --silent --show-error --output /dev/null --write-out '%{http_code}' "$url/$1"
+}
+for file in Editor.js svgedit.css styles/tokens.css images/logo.svg extensions/ext-shapes/ext-shapes.js \
+  dist/embed/index.js; do
+  check "/$file" 200 "$(status "$file")"
+done
+# The build makes these for the browser tests, and the Dockerfile removes them
+for file in tests/ tests/unit-harness.html tests/e2e/fixtures/embed-host.html tests/vendor/svgcanvas/svgcanvas.js; do
+  check "/$file is not served" 404 "$(status "$file")"
 done
 
 check "PID 1" tini "$(docker exec "$id" cat /proc/1/comm)"
