@@ -11,8 +11,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Launcher on Linux: a normal and an elevated instance use separate locks, as on Windows. With one
   shared file, a file root had created left a normal user with no instance guard.
-- Launcher on Linux: each user's lock has a folder of its own, open to that user alone. If one place
-  cannot hold it, the next is tried: the runtime folder, the data root, then `/tmp`.
+- Launcher on Linux: each user's lock has a folder of its own, open to that user alone. An instance
+  holds a lock in each place that can have one: the runtime folder, the data root and `/tmp`. Two
+  starts in different environments, such as a desktop session and cron, thus still see each other.
+- Launcher on Linux: a relative `XDG_RUNTIME_DIR` is ignored, and a first start under a strict umask
+  no longer leaves a lock folder that later starts cannot use.
 - Launcher on Linux: a lock folder that is a link or belongs to someone else is refused, and a lock
   file that is a link is not followed. The effective user id decides if an instance is elevated.
 - CI watchdog on Linux: a step's own output, CPU use and I/O count as progress, as on Windows.
