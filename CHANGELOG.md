@@ -39,6 +39,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - CI watchdog: a stall stops only containers with the step's own label, and on Windows a failed
   process-list read no longer skips the kill.
 
+### Security (launcher packages and scan alerts -- 2026-12-24)
+
+- The launcher uses velopack 1.3.39, a pre-release, because the stable 1.2.161 still needs
+  zip 8. It brings zip 9 and clears five zip advisories.
+- The launcher's other Rust packages are updated; none has a known advisory.
+- A failed server request gets a plain 500. The error's details go to the server log only.
+- A request that fails after its reply started has its connection closed. A file that could not
+  be read, or a malformed range request, used to end the server.
+- A canceled download no longer leaves its file open in the server. That includes files whose
+  replies were still queued behind another one on the same connection.
+- The server stays up when its log cannot be written.
+- The embed client and server check that a dialog callback is a function before calling it.
+  `setDialogHandler` throws a `TypeError` for anything else.
+
 ### Fixed (tests -- two e2e tests that proved nothing -- 2026-11-04)
 
 - The "issue 391" e2e test now checks the fix it is named for. It used to
