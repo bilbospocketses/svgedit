@@ -1,3 +1,4 @@
+import { ChangeElementCommand } from '../../packages/svgcanvas/core/history.js'
 import { NS } from '../../packages/svgcanvas/core/namespaces.js'
 import { getPathData, getPathDataReadonly, setPathData } from '../../packages/svgcanvas/core/path-data.js'
 
@@ -57,5 +58,32 @@ describe('path-data caching', function () {
     const cloned = getPathData(path) // default path must hit the same cache
     assert.notStrictEqual(ro, cloned) // default still clones
     assert.deepEqual([...ro], cloned) // ...same content from the shared cache
+  })
+
+  it('every reader sees a d attribute that was written directly', function () {
+    const path = makePath('M0,0 H10')
+    getPathDataReadonly(path) // populate both caches
+    getPathData(path, { normalize: true })
+    path.setAttribute('d', 'M5,5 V20')
+    const raw = [{ type: 'M', values: [5, 5] }, { type: 'V', values: [20] }]
+    assert.deepEqual([...getPathDataReadonly(path)], raw)
+    assert.deepEqual(getPathData(path), raw)
+    assert.deepEqual(getPathData(path, { normalize: true }), [
+      { type: 'M', values: [5, 5] }, { type: 'L', values: [5, 20] }
+    ])
+    path.removeAttribute('d')
+    assert.deepEqual(getPathData(path), [])
+  })
+
+  it('readers see the old d after an undo and the new one after a redo', function () {
+    const path = makePath('M0,0 L10,10')
+    getPathDataReadonly(path)
+    path.setAttribute('d', 'M5,5 L20,20')
+    const change = new ChangeElementCommand(path, { d: 'M0,0 L10,10' })
+    getPathDataReadonly(path)
+    change.unapply(null)
+    assert.deepEqual(getPathDataReadonly(path)[1], { type: 'L', values: [10, 10] })
+    change.apply(null)
+    assert.deepEqual(getPathDataReadonly(path)[1], { type: 'L', values: [20, 20] })
   })
 })
