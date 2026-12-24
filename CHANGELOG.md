@@ -11,8 +11,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - The editor builds with vite 8. `Editor.js` is about a third smaller, `iife-Editor.js` about half.
 - The unit suite runs on vitest 5 and jsdom 31.2. jsdom 31.3 waits for the next vitest release.
-- Undo commands name their own type. The undo handler read class names, which vite 8 shortens,
-  so undo would have stopped restoring the canvas size and the layer list.
+
+### Fixed (undo in the built editor -- 2026-12-24)
+
+- Undo restores the canvas size, the layer list and blur positions again. The undo handler
+  compared class names, which the build shortens, so those steps never ran.
 
 ### Fixed (flip buttons -- 2026-12-24)
 
