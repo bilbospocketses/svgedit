@@ -113,7 +113,8 @@ function footer (lines: string[]): number {
 function withoutFences (lines: string[]): string[] {
   let open = ''
   return lines.map(line => {
-    const [, marks = '', rest = ''] = /^ {0,3}(`{3,}|~{3,})(.*)$/.exec(line) ?? []
+    // Backticks with another one later in the line are inline code, not a fence.
+    const [, marks = '', rest = ''] = /^ {0,3}(`{3,}(?!.*`)|~{3,})(.*)$/.exec(line) ?? []
     if (open === '') {
       open = marks
       return marks === '' ? line : ''
@@ -203,8 +204,17 @@ function main ([command, argument]: string[]): void {
   }
 }
 
-// Node resolves symlinks in import.meta.url, so the path it was started with needs the same.
-if (process.argv[1] !== undefined && realpathSync(process.argv[1]) === fileURLToPath(import.meta.url)) {
+/** Whether Node was started with this file, and not with a program that imports it. */
+function isMain (): boolean {
+  try {
+    // Node resolves symlinks in import.meta.url, so the path it was started with needs the same.
+    return realpathSync(process.argv[1] ?? '') === fileURLToPath(import.meta.url)
+  } catch {
+    return false // Not a file: an argument of the program that imports this one.
+  }
+}
+
+if (isMain()) {
   try {
     main(process.argv.slice(2))
   } catch (error) {
