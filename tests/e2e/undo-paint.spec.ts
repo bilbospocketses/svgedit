@@ -33,19 +33,26 @@ const pickSolid = async (page: Page, type: 'fill' | 'stroke'): Promise<void> => 
 test.describe('Undo after a save repaints a shape whose gradient takes its stops from another', () => {
   const RED = [255, 0, 0]
   const GREEN = [0, 170, 0]
+  const BLUE = [0, 0, 255]
+  /** The colors painted near both ends of the gradient and in its middle. */
+  const painted = async (page: Page): Promise<number[][]> =>
+    [await drawnColor(page, '#r', 0.1), await drawnColor(page, '#r'), await drawnColor(page, '#r', 0.9)]
 
-  // Inkscape writes xlink:href. Only #S holds stops: red at the left edge, green in the middle.
+  // Inkscape writes xlink:href. Only #S holds stops: a red, a green and a blue band.
   for (const href of ['href', 'xlink:href']) {
     const load = async (page: Page): Promise<void> => {
       await visitAndApproveStorage(page)
       await setSvgSource(page, `<svg width="640" height="480" xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink">
   <defs>
-    <linearGradient id="S"><stop offset="0" stop-color="#ff0000"/><stop offset="0.2" stop-color="#00aa00"/><stop offset="1" stop-color="#00aa00"/></linearGradient>
+    <linearGradient id="S">
+      <stop offset="0.3" stop-color="#ff0000"/><stop offset="0.3" stop-color="#00aa00"/>
+      <stop offset="0.7" stop-color="#00aa00"/><stop offset="0.7" stop-color="#0000ff"/>
+    </linearGradient>
     <linearGradient id="A" ${href}="#S" x1="0" y1="0" x2="1" y2="0"/>
   </defs>
   <g class="layer"><title>Layer 1</title><rect id="r" x="100" y="100" width="100" height="100" fill="url(#A)"/></g>
 </svg>`)
-      expect(await drawnColor(page, '#r')).toEqual(GREEN)
+      expect(await painted(page)).toEqual([RED, GREEN, BLUE])
       await page.evaluate(() => {
         window.svgEditor.svgCanvas.selectOnly([document.getElementById('r')!], true)
       })
@@ -53,15 +60,15 @@ test.describe('Undo after a save repaints a shape whose gradient takes its stops
     const expectRepainted = async (page: Page): Promise<void> => {
       await page.locator('#tool_undo').click()
       await expect(page.locator('#r')).toHaveAttribute('fill', 'url(#A)')
+      expect(await painted(page)).toEqual([RED, GREEN, BLUE])
       await expect(has(page, 'A')).toHaveCount(1)
-      await expect(has(page, 'S').locator('stop')).toHaveCount(3)
-      expect(await drawnColor(page, '#r')).toEqual(GREEN)
+      await expect(has(page, 'S').locator('stop')).toHaveCount(4)
     }
 
     test(`plain color, save, undo, with ${href}`, async ({ page }) => {
       await load(page)
       await pickSolid(page, 'fill')
-      expect(await drawnColor(page, '#r')).toEqual(RED)
+      expect(await painted(page)).toEqual([RED, RED, RED])
       await viewSource(page)
       for (const id of ['A', 'S']) await expect(has(page, id)).toHaveCount(0)
       await expectRepainted(page)

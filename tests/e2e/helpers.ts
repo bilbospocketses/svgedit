@@ -116,10 +116,10 @@ export async function dragOnCanvas (page: Page, start: { x: number; y: number },
   await page.mouse.up()
 }
 
-/** The color drawn at the center of an element. */
-export async function drawnColor (page: Page, selector: string): Promise<number[]> {
+/** The color drawn at a point of an element, as fractions of its box: the center unless given. */
+export async function drawnColor (page: Page, selector: string, x = 0.5, y = 0.5): Promise<number[]> {
   const box = (await page.locator(selector).boundingBox())!
-  const clip = { x: Math.round(box.x + box.width / 2), y: Math.round(box.y + box.height / 2), width: 1, height: 1 }
+  const clip = { x: Math.round(box.x + box.width * x), y: Math.round(box.y + box.height * y), width: 1, height: 1 }
   const png = (await page.screenshot({ clip })).toString('base64')
   return page.evaluate(async (png) => {
     const image = new Image()

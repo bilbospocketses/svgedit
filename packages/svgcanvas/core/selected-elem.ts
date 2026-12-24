@@ -26,7 +26,7 @@ import {
   assignAttributes,
   getFeGaussianBlur
 } from './utilities.js'
-import { readHrefIds } from './used-ids.js'
+import { readHrefIds, writeUrl } from './used-ids.js'
 import {
   transformPoint,
   matrixMultiply,
@@ -875,7 +875,7 @@ const pushGroupProperty = (g: Element, undoable: boolean): hstry.BatchCommand | 
             (gfilter).id = `${elem.id}_${suffix}`
             svgCanvas.changeSelectedAttribute(
               'filter',
-              `url(#${(gfilter).id})`,
+              writeUrl(gfilter.id),
               [elem]
             )
           }

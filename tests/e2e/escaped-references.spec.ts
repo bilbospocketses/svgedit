@@ -16,6 +16,21 @@ const file = (shapes: string): string => '<svg width="640" height="480" xmlns="h
 test.describe('Escaped and percent-encoded references', () => {
   test.beforeEach(async ({ page }) => { await visitAndApproveStorage(page) })
 
+  test('a shape whose id needs encoding is drawn blurred', async ({ page }) => {
+    await setSvgSource(page, file('<rect id="a) b" x="100" y="100" width="100" height="100" fill="#ff0000"/>'))
+    const WHITE = [255, 255, 255]
+    const shape = '#svgcontent rect'
+    // Three pixels outside the left edge.
+    expect(await drawnColor(page, shape, -0.03)).toEqual(WHITE)
+    await page.evaluate(() => {
+      const { svgCanvas } = window.svgEditor
+      svgCanvas.selectOnly([document.getElementById('a) b')!])
+      svgCanvas.setBlur(5, true)
+      svgCanvas.clearSelection()
+    })
+    expect(await drawnColor(page, shape, -0.03)).not.toEqual(WHITE)
+  })
+
   for (const [id, fill] of FILLS) {
     test(`an imported shape keeps its fill: ${fill}`, async ({ page }) => {
       await page.evaluate((source) => {

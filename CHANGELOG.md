@@ -17,6 +17,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Import, paste, ungroup, clip paths, blur, markers and the gradient editor read them the same way.
   An imported shape kept the old reference and lost its fill, and the editor showed white.
 - Importing a drawing with an id or a reference named `constructor` no longer fails.
+- Blur works on a shape whose id holds a space or another character that a `url()` has to encode.
 - Saving scans the drawing once, however many unused defs refer to each other. One call to
   `removeUnusedDefElems()` now removes them all; it used to take one call per link in the chain.
 

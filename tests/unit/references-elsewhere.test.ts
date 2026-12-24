@@ -117,6 +117,29 @@ describe('following a reference that is escaped or percent-encoded', () => {
     expect(use!.getAttribute('href')).toBe(`#${rect!.id}`)
   })
 
+  it('blur writes a reference browsers can read for a shape whose id needs encoding', () => {
+    load('', '<rect id="a b" width="5" height="5"/><rect id="c)d" width="5" height="5"/>')
+    svgCanvas.selectOnly([byId('a b')])
+    svgCanvas.setBlur(3, true)
+    expect(byId('a b').getAttribute('filter')).toBe('url(#a%20b_blur)')
+    expect(svgCanvas.getRefElem('url(#a%20b_blur)')).toBe(byId('a b_blur'))
+
+    svgCanvas.selectOnly([byId('c)d')])
+    svgCanvas.setFilter(null)
+    svgCanvas.setBlurNoUndo(3)
+    expect(byId('c)d').getAttribute('filter')).toBe('url(#c%29d_blur)')
+  })
+
+  it('ungrouping a blurred group gives each shape a reference browsers can read', () => {
+    load('<filter id="f"><feGaussianBlur stdDeviation="2"/></filter>',
+      '<g id="grp" filter="url(#f)"><rect id="a b" width="5" height="5"/><rect id="c d" width="5" height="5"/></g>')
+    svgCanvas.selectOnly([byId('grp')])
+    svgCanvas.ungroupSelectedElement()
+    const filters = [byId('a b'), byId('c d')].map((shape) => shape.getAttribute('filter')).filter(Boolean)
+    expect(filters.length).toBeGreaterThan(0)
+    for (const filter of filters) expect(filter).toMatch(/^url\(#[\w%]+\)$/)
+  })
+
   it('paste leaves a reference named like an object member alone', () => {
     load('', '<rect id="r" width="5" height="5" fill="url(#constructor)"/>')
     svgCanvas.selectOnly([byId('r')])
