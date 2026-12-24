@@ -21,7 +21,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Undoing a flip, or a resize that turned a shape over, brings back its gradient fill and
   stroke, also after a save. Redo brings back the mirrored ones.
 
-### Fixed (moving and editing paths -- 2026-12-24)
+### Fixed (moving shapes and editing paths -- 2026-12-24)
 
 - Each arrow-key press moves a path by the full step. After the first press, the next ones
   used to start again from the original position.
@@ -31,6 +31,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Opening a path for point editing reads its points again. After an undo or redo it could
   show old ones, and moving one of those saved an open path with a line to 0,0.
 - Undoing an arrow-key move keeps the rotation or flip a shape had before the move.
+- Undoing a resize keeps the flip or move a shape had before it. Undoing a drag of several
+  shapes gives each one its own transform back.
+- Selecting shapes with a rubber band no longer adds an undo step. Undoing that step took
+  away their rotation.
 - A path with relative, horizontal, vertical or arc segments keeps its shape when a
   rotation or skew is written into its points.
 
