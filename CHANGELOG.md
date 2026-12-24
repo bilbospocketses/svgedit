@@ -22,6 +22,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - OK in the gradient editor keeps a loaded gradient exactly as it was, unless the gradient itself
   was edited. That includes what the editor cannot show, such as a transform on a linear gradient.
 
+### Fixed (missing image at startup -- 2026-12-24)
+
+- The editor no longer requests `./images/` with no file name at startup, which returned a 404. The
+  rectangle and ellipse tool buttons asked for their icon before they knew its name.
+
 ### Changed (gradient and color pickers -- 2026-12-24)
 
 - Dragging a marker or a stop in the gradient editor redraws it at most once per frame. The
