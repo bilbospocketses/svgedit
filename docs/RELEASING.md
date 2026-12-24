@@ -1,12 +1,13 @@
 # Releasing svgedit
 
-A release is a label on a pull request. Two workflows do the rest:
+A release is a label on a pull request. Three workflows do the rest:
 
 1. Merge a PR with the label `release:beta` or `release:stable`.
 2. `auto-release.yml` opens a PR titled `chore: bump to vX.Y.Z`. It sets the version everywhere,
    dates the changelog's Unreleased notes, and merges by itself when CI is green.
 3. That merge makes `auto-release.yml` tag the commit `vX.Y.Z`.
-4. The tag starts `release.yml`, which builds the packages and publishes the GitHub release.
+4. The tag starts `release.yml`, which builds the packages and publishes the GitHub release. It also
+   starts `docker-publish.yml`, which publishes the Docker image. Neither waits for the other.
 
 A PR without either label releases nothing. Its notes wait under `## [Unreleased]`.
 
@@ -63,9 +64,11 @@ The repository owner does this once, before the first release.
 1. **Create a GitHub App** (Settings > Developer settings > GitHub Apps). It needs no webhook, and
    two repository permissions: **Contents: read and write** and **Pull requests: read and write**.
    Install it on this repository only.
-2. **Add two secrets** (repository Settings > Secrets and variables > Actions):
+2. **Add four secrets** (repository Settings > Secrets and variables > Actions):
    - `RELEASE_APP_ID`: the app's ID.
    - `RELEASE_APP_PRIVATE_KEY`: a private key made on the app's page, the whole `.pem` text.
+   - `DOCKER_USERNAME`: the Docker Hub account that can push to `bilbospocketses/svgedit`.
+   - `DOCKER_PAT`: an access token of that account that may read and write.
 3. **Create the two labels:**
 
    ```bash
@@ -77,8 +80,9 @@ The app is needed because GitHub starts no workflow for what the built-in `GITHU
 bump PR would get no CI, and the tag no build. GitHub also signs the commits an app makes through
 its API, and `master` takes only signed commits.
 
-Without the secrets, ordinary merges still pass. A merge that asks for a release fails, and the
-error names the missing secret.
+Without the app's secrets, ordinary merges still pass. A merge that asks for a release fails, and the
+error names the missing secret. Without the Docker secrets, the GitHub release still goes out, but no
+image does, not even to GHCR.
 
 ## What a release contains
 
@@ -134,6 +138,13 @@ after any change to `scripts/release/`, `launcher/` or the workflow. CI builds n
 run is the only check of the MSI and its install folder. Install the MSI on a clean Windows machine
 and start the AppImage on a clean Linux one.
 
+The Docker image has a dry run of its own. It builds, tests and scans both platforms, and lists the
+tags a release would publish:
+
+```bash
+gh workflow run docker-publish.yml --ref <branch>
+```
+
 ## Build a package by hand
 
 On the system the package is for, with Rust, the .NET SDK and, on Linux, `mksquashfs`:
@@ -157,7 +168,8 @@ Nothing is published until every build has passed. `gh run list --workflow relea
 
 - **The PR was merged without its label.** Add the label to the merged PR, then re-run the
   `Auto Release` run of its merge.
-- **The secrets are missing.** Add them, then re-run the failed `Auto Release` run.
+- **The secrets are missing.** Add them, then re-run the failed `Auto Release` run, or the
+  `Docker image` run when it is a Docker secret.
 - **The bump PR does not merge.** If CI failed, fix the cause on `master` first. Then re-run the
   `Auto Release` run that opened the PR. It moves the same PR to a fresh commit on the newest
   `master`, which also clears a changelog conflict.

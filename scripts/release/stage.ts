@@ -92,7 +92,7 @@ export function writeManifests (root: string, folder: string): void {
   write('package-lock.json', serverLock(read<Lock>('package-lock.json')))
 }
 
-/** npm is a script on Windows,which Node starts only through cmd.exe. */
+/** npm is a script on Windows, which Node starts only through cmd.exe. */
 export function npmCommand (platform: Platform, args: string[]): [string, string[]] {
   return platform === 'win32' ? ['cmd.exe', ['/c', 'npm.cmd', ...args]] : ['npm', args]
 }
