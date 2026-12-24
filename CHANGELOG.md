@@ -10,6 +10,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Changed (vite 8, vitest 5, jsdom 31 -- 2026-12-24)
 
 - The editor builds with vite 8. `Editor.js` is about a third smaller, `iife-Editor.js` about half.
+- `Editor.js` and `iife-Editor.js` keep the license notices of the libraries in them, which
+  vite 8 drops by default.
 - The unit suite runs on vitest 5 and jsdom 31.2. jsdom 31.3 waits for the next vitest release.
 
 ### Fixed (undo in the built editor -- 2026-12-24)

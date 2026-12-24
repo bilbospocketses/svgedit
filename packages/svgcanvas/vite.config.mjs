@@ -13,7 +13,9 @@ export default defineConfig({
     },
     rolldownOptions: {
       output: {
-        codeSplitting: false
+        codeSplitting: false,
+        // The editor bundles this file, so the license notices dropped here are missing there too.
+        comments: { legal: true }
       }
     }
   }

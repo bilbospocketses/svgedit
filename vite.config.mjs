@@ -98,7 +98,9 @@ export default defineConfig({
     },
     rolldownOptions: {
       output: {
-        codeSplitting: false
+        codeSplitting: false,
+        // A minified build drops them by default, and they hold the bundled libraries' license notices.
+        comments: { legal: true }
       }
     }
   },
