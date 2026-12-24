@@ -1,0 +1,228 @@
+# Builds svgedit's packages: a Windows MSI and a Linux AppImage, with their update files.
+#
+#   A v* tag       builds everything and publishes the GitHub release. auto-release.yml makes the
+#                  tag; docs/RELEASING.md has the whole flow.
+#   Run workflow   a dry run. Builds the same files from any branch and leaves them on the run as
+#                  the artifact `release`. It publishes nothing.
+#
+# Nothing is cached here, so a release is built only from the tagged source and pinned downloads.
+#
+# As in ci.yml, no job has a time limit: each step that installs, builds or downloads runs under
+# stall-watch.sh (stall-watch.ps1 on Windows), which stops it only when it stops making progress.
+
+name: Release
+
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  prepare:
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+      notes: ${{ steps.version.outputs.notes }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '24'
+          package-manager-cache: false
+      - name: Check the version
+        id: version
+        # A tag must match every file that holds the version. A dry run has no tag, so it takes the
+        # version from package.json, and its notes are the ones not released yet.
+        run: |
+          if [ "$GITHUB_EVENT_NAME" = push ]; then
+            node scripts/version.ts check "$GITHUB_REF_NAME"
+          else
+            node scripts/version.ts check
+          fi
+          version=$(node -p 'require("./package.json").version')
+          notes=Unreleased
+          if [ "$GITHUB_EVENT_NAME" = push ]; then notes=$version; fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "notes=$notes" >> "$GITHUB_OUTPUT"
+
+  build-windows:
+    needs: prepare
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '24'
+          package-manager-cache: false
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        with:
+          dotnet-version: 10.x
+      - name: Set up Rust
+        shell: pwsh
+        run: |
+          pwsh -NoProfile -File .github/scripts/stall-watch.ps1 "rustup toolchain install" rustup toolchain install stable --profile minimal --target x86_64-pc-windows-msvc --no-self-update
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          rustup default stable
+      - name: Install dependencies
+        shell: pwsh
+        run: pwsh -NoProfile -File .github/scripts/stall-watch.ps1 "Install dependencies" npm.cmd ci
+        env:
+          PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD: '1'
+      - name: Build the app
+        shell: pwsh
+        run: pwsh -NoProfile -File .github/scripts/stall-watch.ps1 "Build" npm.cmd run build
+      - name: Build the launcher
+        shell: pwsh
+        # --config carries +crt-static: cargo reads .cargo/config.toml from the folder it runs in,
+        # not from the manifest's.
+        run: pwsh -NoProfile -File .github/scripts/stall-watch.ps1 "cargo build" cargo build --release --locked --manifest-path launcher/Cargo.toml --config launcher/.cargo/config.toml --target x86_64-pc-windows-msvc
+      - name: Check the launcher needs no Visual C++ runtime
+        shell: pwsh
+        # A clean Windows has none, and the app would not start there.
+        run: |
+          $bytes = [System.IO.File]::ReadAllBytes("$PWD/launcher/target/x86_64-pc-windows-msvc/release/svgedit.exe")
+          if ([System.Text.Encoding]::Latin1.GetString($bytes) -match '(?i)vcruntime\d+\.dll') {
+            Write-Output "::error::svgedit.exe needs $($Matches[0]). It was built without +crt-static."
+            exit 1
+          }
+      - name: Stage the package
+        shell: pwsh
+        run: pwsh -NoProfile -File .github/scripts/stall-watch.ps1 "Stage" node scripts/release/stage.ts
+      - name: Pack the MSI
+        shell: pwsh
+        run: pwsh -NoProfile -File .github/scripts/stall-watch.ps1 "Pack" node scripts/release/pack.ts
+      - name: Collect the release files
+        run: node scripts/release/release-files.ts collect
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: build-windows
+          path: out/assets/
+          if-no-files-found: error
+          retention-days: 7
+
+  build-linux:
+    needs: prepare
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '24'
+          package-manager-cache: false
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        with:
+          dotnet-version: 10.x
+      - name: Set up Rust
+        run: |
+          bash .github/scripts/stall-watch.sh --name "rustup toolchain install" -- \
+            rustup toolchain install stable --profile minimal --target x86_64-unknown-linux-musl --no-self-update
+          rustup default stable
+      - name: Install the musl linker and mksquashfs
+        # The runner image also lists Google Chrome's package source. Nothing here needs it, and
+        # when it serves a broken index, apt-get update fails and would block the release.
+        run: |
+          sudo rm -f /etc/apt/sources.list.d/google-chrome.list
+          bash .github/scripts/stall-watch.sh --name "apt-get update" -- sudo apt-get update
+          bash .github/scripts/stall-watch.sh --name "apt-get install" -- sudo apt-get install -y musl-tools squashfs-tools
+      - name: Install dependencies
+        run: bash .github/scripts/stall-watch.sh --name "Install dependencies" -- npm ci
+        env:
+          PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD: '1'
+      - name: Build the app
+        run: bash .github/scripts/stall-watch.sh --name Build -- npm run build
+      - name: Build the launcher
+        run: bash .github/scripts/stall-watch.sh --name "cargo build" -- npm run build:launcher -- --locked --target x86_64-unknown-linux-musl
+      - name: Check the launcher is static
+        # A static program names no loader. One that does needs this runner's glibc or newer.
+        run: |
+          headers=$(readelf --program-headers --wide launcher/target/x86_64-unknown-linux-musl/release/svgedit)
+          if grep -q INTERP <<< "$headers"; then
+            echo "::error::the launcher is not static"
+            echo "$headers"
+            exit 1
+          fi
+      - name: Stage the package
+        run: bash .github/scripts/stall-watch.sh --name Stage -- node scripts/release/stage.ts
+      - name: Pack the AppImage
+        run: bash .github/scripts/stall-watch.sh --name Pack -- node scripts/release/pack.ts
+      - name: Collect the release files
+        run: node scripts/release/release-files.ts collect
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: build-linux
+          path: out/assets/
+          if-no-files-found: error
+          retention-days: 7
+
+  # A dry run does this too, so everything but publishing is tested before the first tag.
+  assemble:
+    needs: [prepare, build-windows, build-linux]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '24'
+          package-manager-cache: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: build-*
+          path: release/files/
+          merge-multiple: true
+      - name: Check the files and write SHA256SUMS
+        run: node scripts/release/release-files.ts sums release/files "$VERSION"
+        env:
+          VERSION: ${{ needs.prepare.outputs.version }}
+      - name: Write the release notes
+        run: node scripts/release/release-files.ts body "$NOTES" "$CHANGELOG_URL" | tee release/notes.md
+        shell: bash   # fails when the script does, not only when tee does
+        env:
+          NOTES: ${{ needs.prepare.outputs.notes }}
+          CHANGELOG_URL: ${{ github.server_url }}/${{ github.repository }}/blob/${{ github.sha }}/CHANGELOG.md
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release
+          path: release/
+          if-no-files-found: error
+
+  publish:
+    needs: assemble
+    # A tag push only, so "Run workflow" never publishes, even when it is started on a tag.
+    if: github.event_name == 'push' && github.ref_type == 'tag'
+    runs-on: ubuntu-latest
+    # Only this job can write, and it runs no code from npm or cargo.
+    permissions:
+      contents: write        # create the release
+      id-token: write        # sign the attestations
+      attestations: write    # store them
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release
+          path: release/
+      - name: Attest where the files were built
+        # Check one with: gh attestation verify <file> --repo bilbospocketses/svgedit
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: release/files/*
+      - name: Publish the release
+        # A beta is not marked as a pre-release: Velopack's GitHub source skips releases with that
+        # mark, so beta users would never see one. The channel is in the feed file's name instead.
+        # gh uploads to a draft and publishes it last, so nobody sees a release without its files.
+        # Not under stall-watch.sh: an upload prints nothing and receives nothing, so a slow one
+        # would look stalled.
+        run: gh release create "$GITHUB_REF_NAME" --verify-tag --latest --title "$GITHUB_REF_NAME" --notes-file release/notes.md release/files/*
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}

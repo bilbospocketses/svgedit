@@ -1,0 +1,197 @@
+// @vitest-environment node
+import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { dirname, join } from 'node:path'
+import { fileURLToPath } from 'node:url'
+import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { bumpedVersion, createBump, createTag, nextVersion, plan, releaseLabel, type Api } from '../../../../scripts/release/auto-release.js'
+import { BUMPED_FILES, bump, mismatches } from '../../../../scripts/version.js'
+
+const REPO_ROOT = fileURLToPath(new URL('../../../../', import.meta.url))
+const REPO = 'owner/app'
+const SHA = 'c0ffee'
+
+interface Call { method: string; path: string; body: unknown }
+/** Answers from a table of "METHOD path" and records every call. */
+const fakeApi = (answers: Record<string, unknown>): { api: Api; calls: Call[] } => {
+  const calls: Call[] = []
+  const api: Api = <T>(method: string, path: string, body?: unknown): T => {
+    calls.push({ method, path, body })
+    const key = `${method} ${path.replace(`repos/${REPO}/`, '')}`
+    if (!(key in answers)) throw new Error(`unexpected call: ${key}`)
+    const answer = answers[key]
+    return (typeof answer === 'function' ? (answer as (sent: unknown) => unknown)(body) : answer) as T
+  }
+  return { api, calls }
+}
+
+describe('bump commits', () => {
+  it.each([
+    ['chore: bump to v7.5.0', '7.5.0'],
+    ['chore: bump to v7.5.0 (#12)', '7.5.0'],
+    ['chore: bump to v7.5.0-beta.3 (#12)', '7.5.0-beta.3'],
+    ['chore: bump to vite 8', undefined],
+    ['fix: chore: bump to v7.5.0', undefined],
+    ['feat: something (#12)', undefined]
+  ])('%j gives %j', (subject, version) => { expect(bumpedVersion(subject)).toBe(version) })
+
+  it.each(['chore: bump to v7.5', 'chore: bump to v7.5.0-rc.1', 'chore: bump to v7.5.0 and more'])('refuses %j', subject => {
+    expect(() => bumpedVersion(subject)).toThrow()
+  })
+})
+
+describe('next version', () => {
+  it.each([
+    ['7.4.1', 'release:beta', '7.4.2-beta.1'],
+    ['7.4.2-beta.1', 'release:beta', '7.4.2-beta.2'],
+    ['7.4.2-beta.9', 'release:beta', '7.4.2-beta.10'],
+    ['7.4.2-beta.10', 'release:stable', '7.4.2'],
+    ['7.4.9', 'release:stable', '7.4.10']
+  ] as const)('%s with %s is %s', (current, label, next) => { expect(nextVersion(current, label)).toBe(next) })
+
+  it('refuses a version it does not know how to follow', () => {
+    expect(() => nextVersion('7.4.2-rc.1', 'release:beta')).toThrow('neither X.Y.Z nor X.Y.Z-beta.N')
+  })
+})
+
+describe('release labels', () => {
+  it('finds the one release label', () => {
+    expect(releaseLabel(['bug', 'release:beta'])).toBe('release:beta')
+    expect(releaseLabel(['release:stable'])).toBe('release:stable')
+    expect(releaseLabel(['bug', 'release'])).toBeUndefined()
+  })
+  it('refuses both at once', () => {
+    expect(() => releaseLabel(['release:beta', 'release:stable'])).toThrow('both release:beta and release:stable')
+  })
+})
+
+describe('plan', () => {
+  const push = (message: string, pulls: unknown[] = []): Api => fakeApi({
+    [`GET commits/${SHA}`]: { commit: { message } },
+    [`GET commits/${SHA}/pulls`]: pulls
+  }).api
+  const pull = (labels: string[], extra: object = {}): object =>
+    ({ number: 12, merged_at: '2030-01-01T00:00:00Z', merge_commit_sha: SHA, labels: labels.map(name => ({ name })), ...extra })
+
+  it('tags after a bump commit, whatever the body says', () => {
+    expect(plan(push('chore: bump to v7.5.0 (#12)\n\nmore'), REPO, SHA)).toEqual({ mode: 'tag', version: '7.5.0' })
+  })
+  it('bumps after a labeled PR', () => {
+    expect(plan(push('feat: x (#12)', [pull(['release:beta'])]), REPO, SHA)).toEqual({ mode: 'bump', label: 'release:beta', pr: 12 })
+  })
+  it('does nothing without a label or a PR', () => {
+    expect(plan(push('feat: x (#12)', [pull(['bug'])]), REPO, SHA).mode).toBe('skip')
+    expect(plan(push('feat: x'), REPO, SHA).mode).toBe('skip')
+  })
+  it('ignores PRs that only contain the commit', () => {
+    const others = [pull(['release:beta'], { merge_commit_sha: 'other' }), pull(['release:beta'], { merged_at: null })]
+    expect(plan(push('feat: x', others), REPO, SHA).mode).toBe('skip')
+  })
+})
+
+describe('with a copy of the repo\'s version files', () => {
+  let root: string
+  beforeEach(() => {
+    root = mkdtempSync(join(tmpdir(), 'svgedit-auto-release-'))
+    for (const file of BUMPED_FILES) {
+      mkdirSync(dirname(join(root, file)), { recursive: true })
+      cpSync(join(REPO_ROOT, file), join(root, file))
+    }
+    bump(root, '9.0.0', '2030-01-01')
+  })
+  afterEach(() => { rmSync(root, { recursive: true, force: true }) })
+
+  describe('createBump', () => {
+    const BRANCH = 'auto-release/v9.0.1-beta.1'
+    const answers = (): Record<string, unknown> => {
+      let blobs = 0
+      return {
+        'POST git/blobs': () => ({ sha: `blob${blobs++}` }),
+        'POST git/trees': { sha: 'tree' },
+        'POST git/commits': { sha: 'commit', verification: { verified: true, reason: 'valid' } },
+        [`GET git/matching-refs/heads/${BRANCH}`]: [],
+        'POST git/refs': {},
+        [`GET pulls?state=open&head=owner:${BRANCH}`]: [],
+        'POST pulls': { number: 34 }
+      }
+    }
+    const options = { repo: REPO, label: 'release:beta', pr: 12, parent: SHA, baseTree: 'base' } as const
+    const sent = <T>(calls: Call[], method: string, path: string): T[] =>
+      calls.filter(call => call.method === method && call.path === `repos/${REPO}/${path}`).map(call => call.body as T)
+
+    it('commits exactly the files a bump writes, as the bump wrote them', () => {
+      const { api, calls } = fakeApi(answers())
+      expect(createBump(api, { ...options, root })).toEqual({ version: '9.0.1-beta.1', pr: 34 })
+      expect(mismatches(root, '9.0.1-beta.1').problems).toEqual([])
+      expect(sent(calls, 'POST', 'git/blobs')).toEqual(BUMPED_FILES.map(file => ({ content: readFileSync(join(root, file), 'utf8'), encoding: 'utf-8' })))
+      expect(sent(calls, 'POST', 'git/trees')).toEqual([{
+        base_tree: 'base',
+        tree: BUMPED_FILES.map((path, i) => ({ path, mode: '100644', type: 'blob', sha: `blob${i}` }))
+      }])
+      expect(sent(calls, 'POST', 'git/commits')).toEqual([{ message: 'chore: bump to v9.0.1-beta.1', tree: 'tree', parents: [SHA] }])
+      expect(sent(calls, 'POST', 'git/refs')).toEqual([{ ref: `refs/heads/${BRANCH}`, sha: 'commit' }])
+      expect(sent<{ title: string; head: string; base: string }>(calls, 'POST', 'pulls'))
+        .toMatchObject([{ title: 'chore: bump to v9.0.1-beta.1', head: BRANCH, base: 'master' }])
+    })
+
+    it('makes a commit the tag step will recognize', () => {
+      const { api, calls } = fakeApi(answers())
+      const { version } = createBump(api, { ...options, root })
+      const [commit] = sent<{ message: string }>(calls, 'POST', 'git/commits')
+      expect(bumpedVersion(commit?.message ?? '')).toBe(version)
+    })
+
+    it('updates the open bump PR when it runs again', () => {
+      const { api, calls } = fakeApi({
+        ...answers(),
+        [`GET git/matching-refs/heads/${BRANCH}`]: [{ ref: `refs/heads/${BRANCH}0` }, { ref: `refs/heads/${BRANCH}` }],
+        [`PATCH git/refs/heads/${BRANCH}`]: {},
+        [`GET pulls?state=open&head=owner:${BRANCH}`]: [{ number: 30 }]
+      })
+      expect(createBump(api, { ...options, root }).pr).toBe(30)
+      expect(sent(calls, 'PATCH', `git/refs/heads/${BRANCH}`)).toEqual([{ sha: 'commit', force: true }])
+      expect(sent(calls, 'POST', 'git/refs')).toEqual([])
+      expect(sent(calls, 'POST', 'pulls')).toEqual([])
+    })
+
+    it('makes no branch from a commit GitHub did not sign', () => {
+      const { api, calls } = fakeApi({ ...answers(), 'POST git/commits': { sha: 'commit', verification: { verified: false, reason: 'unsigned' } } })
+      expect(() => createBump(api, { ...options, root })).toThrow('GitHub did not sign the bump commit (unsigned)')
+      expect(sent(calls, 'POST', 'git/refs')).toEqual([])
+    })
+  })
+
+  describe('createTag', () => {
+    const existing = (ref: object): Record<string, unknown> => ({ 'GET git/matching-refs/tags/v9.0.0': [ref] })
+    const options = { repo: REPO, version: '9.0.0', sha: SHA }
+
+    it('makes an annotated tag on the bump commit', () => {
+      const { api, calls } = fakeApi({ 'GET git/matching-refs/tags/v9.0.0': [], 'POST git/tags': { sha: 'tagged' }, 'POST git/refs': {} })
+      createTag(api, { ...options, root })
+      expect(calls.slice(1).map(call => call.body)).toEqual([
+        { tag: 'v9.0.0', message: 'v9.0.0', object: SHA, type: 'commit' },
+        { ref: 'refs/tags/v9.0.0', sha: 'tagged' }
+      ])
+    })
+
+    it('makes no tag when a file holds another version, because a tag cannot be taken back', () => {
+      const { api, calls } = fakeApi({})
+      expect(() => { createTag(api, { ...options, root, version: '9.0.1' }) }).toThrow('package.json')
+      expect(calls).toEqual([])
+    })
+
+    it('accepts its own tag from an earlier run', () => {
+      const { api, calls } = fakeApi({
+        ...existing({ ref: 'refs/tags/v9.0.0', object: { type: 'tag', sha: 'tagged' } }),
+        'GET git/tags/tagged': { object: { sha: SHA } }
+      })
+      createTag(api, { ...options, root })
+      expect(calls.every(call => call.method === 'GET')).toBe(true)
+    })
+
+    it('fails when the tag is on another commit', () => {
+      const { api } = fakeApi(existing({ ref: 'refs/tags/v9.0.0', object: { type: 'commit', sha: 'other' } }))
+      expect(() => { createTag(api, { ...options, root }) }).toThrow('v9.0.0 already exists, on other')
+    })
+  })
+})
