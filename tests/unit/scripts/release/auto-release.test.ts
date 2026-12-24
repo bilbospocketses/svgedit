@@ -160,11 +160,29 @@ describe('plan', () => {
   })
   it('does nothing without a label or a PR', () => {
     expect(plan(push('feat: x (#12)', [pull(['bug'])]), REPO, SHA).mode).toBe('skip')
-    expect(plan(push('feat: x'), REPO, SHA).mode).toBe('skip')
+    expect(plan(push('feat: x'), REPO, SHA, () => {}).mode).toBe('skip')
   })
   it('ignores PRs that only contain the commit', () => {
     const others = [pull(['release:beta'], { merge_commit_sha: 'other' }), pull(['release:beta'], { merged_at: null })]
-    expect(plan(push('feat: x', others), REPO, SHA).mode).toBe('skip')
+    expect(plan(push('feat: x', others), REPO, SHA, () => {}).mode).toBe('skip')
+  })
+
+  it('waits for GitHub to list a labeled PR too', () => {
+    const lists = [[], [], [pull(['release:beta'])]]
+    const { api } = fakeApi({
+      [`GET commits/${SHA}`]: { commit: { message: 'feat: x (#12)' } },
+      [`GET commits/${SHA}/pulls`]: () => lists.shift()
+    })
+    let waits = 0
+    expect(plan(api, REPO, SHA, () => { waits++ })).toEqual({ mode: 'bump', label: 'release:beta', pr: 12 })
+    expect(waits).toBe(2)
+  })
+
+  it('skips a commit that GitHub never lists a PR for, and says how long it looked', () => {
+    let waits = 0
+    expect(plan(push('feat: x'), REPO, SHA, () => { waits++ }))
+      .toEqual({ mode: 'skip', reason: 'GitHub listed no merged PR for this commit within 290 seconds' })
+    expect(waits).toBe(29)
   })
 })
 

@@ -102,35 +102,39 @@ interface Pull {
   base: { ref: string }
 }
 
-/** GitHub can list a merged PR a moment after its merge. A bump waits for it this many times. */
+/** GitHub can list a merged PR a moment after its merge, so `plan` looks this many times. */
 const LISTED_TRIES = 30
-const tenSeconds = (): void => { Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 10_000) }
+const WAIT_SECONDS = 10
+const pause = (): void => { Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, WAIT_SECONDS * 1000) }
 
 /**
  * A commit is a bump when it is the merge of the PR that createBump opens. The subject alone proves
  * nothing: any PR can have that title, and a tag can never be taken back.
  */
-export function plan (api: Api, repo: string, sha: string, wait: () => void = tenSeconds): Plan {
+export function plan (api: Api, repo: string, sha: string, wait: () => void = pause): Plan {
   const { commit } = api<{ commit: { message: string } }>('GET', `repos/${repo}/commits/${sha}`)
   const [subject = ''] = commit.message.split('\n')
   const titled = titledVersion(subject)
   const find = (): Pull | undefined => api<Pull[]>('GET', `repos/${repo}/commits/${sha}/pulls`)
     .find(pull => pull.merged_at !== null && pull.merge_commit_sha === sha)
   let merged = find()
+  for (let tries = 1; merged === undefined && tries < LISTED_TRIES; tries++) {
+    console.log(`GitHub lists no merged PR for ${sha} yet`)
+    wait()
+    merged = find()
+  }
+  if (merged === undefined) {
+    if (titled !== undefined) throw new Error(`"${subject}" looks like a version bump, but GitHub lists no merged PR for it. Run this job again`)
+    // A commit pushed straight to master has none.
+    return { mode: 'skip', reason: `GitHub listed no merged PR for this commit within ${(LISTED_TRIES - 1) * WAIT_SECONDS} seconds` }
+  }
   if (titled !== undefined) {
-    for (let tries = 1; merged === undefined && tries < LISTED_TRIES; tries++) {
-      console.log(`GitHub does not list the merged PR of ${sha} yet`)
-      wait()
-      merged = find()
-    }
-    if (merged === undefined) throw new Error(`"${subject}" looks like a version bump, but GitHub lists no merged PR for it. Run this job again`)
     const { number, head, base } = merged
     if (head.ref === bumpBranch(titled) && head.repo?.full_name === repo && base.ref === BASE) {
       return { mode: 'tag', version: bumpedVersion(subject) ?? titled }
     }
     console.log(`PR #${number} is titled like a version bump but is not one: it merged ${head.repo?.full_name ?? 'a deleted fork'}:${head.ref} into ${base.ref}`)
   }
-  if (merged === undefined) return { mode: 'skip', reason: 'no merged PR made this commit' }
   const label = releaseLabel(merged.labels.map(({ name }) => name))
   if (label === undefined) return { mode: 'skip', reason: `PR #${merged.number} has no release label` }
   return { mode: 'bump', label, pr: merged.number }

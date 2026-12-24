@@ -1,5 +1,5 @@
 // @vitest-environment node
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -69,6 +69,7 @@ describe('the AppImage runtime', () => {
   const appImage = (text: string): string => {
     const file = join(dir, 'app.AppImage')
     writeFileSync(file, text)
+    chmodSync(file, 0o755)
     return file
   }
   const vendor = (version: string): string => {
@@ -91,6 +92,13 @@ describe('the AppImage runtime', () => {
     expect(readFileSync(join(folder, 'appimagekit-runtime-aarch64'), 'utf8')).toBe('other')
   })
 
+  it('leaves the replaced one executable', () => {
+    const file = join(vendor('1.0.0'), VPK_RUNTIME)
+    chmodSync(file, 0o755)
+    setRuntime(dir, PINNED)
+    expect(statSync(file).mode & 0o777).toBe(0o755)
+  })
+
   it('refuses a vpk that has none, or more than one', () => {
     expect(() => { setRuntime(dir, PINNED) }).toThrow(`expected one ${VPK_RUNTIME}, found 0`)
     vendor('1.0.0')
@@ -107,7 +115,19 @@ describe('the AppImage runtime', () => {
     ['has another runtime', 'OTHERR RUNTIMEhsqs', 'does not start with the pinned runtime'],
     ['has nothing after it', 'PINNED RUNTIME', 'no squashfs filesystem at offset 14'],
     ['has something else after it', 'PINNED RUNTIMExhsqs', 'no squashfs filesystem at offset 14']
-  ])('refuses an AppImage that %s', (_name, text, message) => {
-    expect(() => { checkRuntime(appImage(text), PINNED) }).toThrow(message)
+  ])('refuses an AppImage that %s, and changes nothing', (_name, text, message) => {
+    const file = appImage(text)
+    expect(() => { checkRuntime(file, PINNED) }).toThrow(message)
+    expect(readFileSync(file, 'utf8')).toBe(text)
+    expect(readdirSync(dir)).toEqual(['app.AppImage'])
+  })
+
+  it('never runs the AppImage it checks', () => {
+    const ran = join(dir, 'ran')
+    const script = `#!/bin/sh\ntouch '${ran}'\nexit 0\n`
+    const file = appImage(`${script}hsqs`)
+    expect(() => { checkRuntime(file, Buffer.from(script)) }).not.toThrow()
+    expect(() => { checkRuntime(file, PINNED) }).toThrow('does not start with the pinned runtime')
+    expect(existsSync(ran)).toBe(false)
   })
 })
