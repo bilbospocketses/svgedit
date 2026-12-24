@@ -24,8 +24,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - OK in the gradient editor keeps a loaded gradient exactly as it was, unless the gradient itself
   was edited. That includes what the editor cannot show, such as a transform on a linear gradient.
 
-### Fixed (undoing a delete after a save -- 2026-12-24)
+### Fixed (undo after a save -- 2026-12-24)
 
+- Undo and redo bring back the gradient, filter, marker or symbol an attribute refers to, after a
+  save dropped it as unused. Changing a gradient fill to a plain color no longer loses the gradient.
 - Undoing a delete after saving or viewing the source brings back everything the shape needs: the
   symbol it draws, its gradient, and any gradient that one builds on.
 - Undoing the delete of a shape whose gradient is missing no longer adds the text "undefined" to

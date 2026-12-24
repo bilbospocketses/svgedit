@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import { beforeEach, describe, expect, it } from 'vitest'
 import type SvgCanvas from '../../packages/svgcanvas/svgcanvas.js'
+import { ChangeElementCommand } from '../../packages/svgcanvas/core/history.js'
 import { NS } from '../../packages/svgcanvas/core/namespaces.js'
 import { createSvgCanvasFixture } from './helpers/createSvgCanvasFixture.js'
 
@@ -50,6 +51,39 @@ describe('undoing a delete after a save', () => {
       `<linearGradient id="${id}">${STOP}</linearGradient>`, `<rect id="r" width="9" height="9" fill="${fill}"/>`
     )
     expect([...content.querySelectorAll('linearGradient')].map((grad) => grad.id)).toEqual([id])
+  })
+
+  it.each([
+    ['fill', 'url(#d)', '#ff0000', 'linearGradient'],
+    ['filter', 'url(#d)', '', 'filter'],
+    ['marker-end', 'url(#d)', '', 'marker'],
+    ['href', '#d', '#other', 'symbol']
+  ])('restores the def when undoing, or redoing, a change of %s', (attr, reference, other, tag) => {
+    svgCanvas.setSvgString(
+      `<svg xmlns="${NS.SVG}" width="100" height="100"><defs><${tag} id="d"/><symbol id="other"/></defs>` +
+      `<g class="layer"><title>Layer 1</title><use id="r" href="#other"/></g></svg>`
+    )
+    const shape = svgCanvas.getElement('r')!
+    const change = (value: string): void => {
+      const old = shape.getAttribute(attr)
+      if (attr === 'href') svgCanvas.setHref(shape, value)
+      else shape.setAttribute(attr, value)
+      svgCanvas.addCommandToHistory(new ChangeElementCommand(shape, { [attr === 'href' ? '#href' : attr]: old }))
+    }
+    const isThere = (): boolean => svgCanvas.getSvgContent().querySelector(`${tag}[id="d"]`) !== null
+    change(reference)
+    svgCanvas.getSvgString()
+    change(other)
+    svgCanvas.getSvgString()
+    expect(isThere()).toBe(false)
+    svgCanvas.undoMgr.undo()
+    expect(isThere(), 'after undo').toBe(true)
+
+    svgCanvas.undoMgr.undo()
+    svgCanvas.getSvgString()
+    expect(isThere()).toBe(false)
+    svgCanvas.undoMgr.redo()
+    expect(isThere(), 'after redo').toBe(true)
   })
 
   it.each(['gone', 'constructor'])('adds nothing for a reference to a missing def named %s', (id) => {

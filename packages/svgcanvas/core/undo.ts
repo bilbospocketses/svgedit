@@ -56,11 +56,12 @@ export const getUndoManager = (): InstanceType<typeof UndoManager> => {
             }
           }
         }
-        // instanceof, not cmdType: the build shortens class names.
         if (cmd instanceof hstry.ChangeElementCommand) {
-          // Saving drops unused gradients from <defs>, so a restored fill or stroke may have lost its own.
-          const { fill, stroke } = isApply ? cmd.newValues : cmd.oldValues
-          if (fill?.startsWith('url(') || stroke?.startsWith('url(')) svgCanvas.restoreRefElements(cmd.elem)
+          // Saving drops unused defs, so a value that refers to one may have lost it.
+          const values = Object.entries(isApply ? cmd.newValues : cmd.oldValues)
+          if (values.some(([attr, value]) => attr === '#href' || /url\(/i.test(String(value)))) {
+            svgCanvas.restoreRefElements(cmd.elem)
+          }
         }
         const elems = cmd.elements()
         svgCanvas.pathActions.clear()
