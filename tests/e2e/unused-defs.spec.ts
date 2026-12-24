@@ -1,5 +1,5 @@
 import { test, expect } from './fixtures.js'
-import { visitAndApproveStorage } from './helpers.js'
+import { setSvgSource, visitAndApproveStorage } from './helpers.js'
 
 const SOURCE = `<svg width="640" height="480" xmlns="http://www.w3.org/2000/svg" filter="url(#onRoot)">
   <defs>
@@ -16,6 +16,35 @@ const SOURCE = `<svg width="640" height="480" xmlns="http://www.w3.org/2000/svg"
     <rect x="10" y="10" width="50" height="50" fill="url(#used)" stroke="url(#held)"/>
   </g>
 </svg>`
+
+test('undoing a delete after viewing the source brings back everything the shape needs', async ({ page }) => {
+  await visitAndApproveStorage(page)
+  await setSvgSource(page, `<svg width="640" height="480" xmlns="http://www.w3.org/2000/svg">
+  <defs>
+    <linearGradient id="base"><stop offset="0" stop-color="#ff0000"/></linearGradient>
+    <linearGradient id="grad" href="#base"/>
+    <symbol id="sym"><rect width="50" height="50" fill="url(#grad)"/></symbol>
+  </defs>
+  <g class="layer">
+    <title>Layer 1</title>
+    <use id="shape" href="#sym"/>
+  </g>
+</svg>`)
+  await page.evaluate(() => {
+    const { svgCanvas } = window.svgEditor
+    svgCanvas.selectOnly([document.getElementById('shape')!], true)
+    svgCanvas.deleteSelectedElements()
+  })
+  await page.locator('#tool_source').click()
+  await expect(page.locator('#svg_source_textarea')).toBeVisible()
+  await page.locator('#tool_source_cancel').click()
+  await expect(page.locator('#svgcontent #sym')).toHaveCount(0)
+
+  await page.locator('#tool_undo').click()
+  for (const id of ['shape', 'sym', 'grad', 'base']) await expect(page.locator(`#svgcontent #${id}`)).toHaveCount(1)
+  const width = await page.locator('#shape').evaluate((use) => (use as unknown as SVGGraphicsElement).getBBox().width)
+  expect(width).toBe(50)
+})
 
 test('saving drops the defs nothing uses and keeps the rest', async ({ page }) => {
   await visitAndApproveStorage(page)

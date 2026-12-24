@@ -26,6 +26,7 @@ import {
   changeSelectedAttributeNoUndoMethod,
   changeSelectedAttributeMethod
 } from './core/undo.js'
+import { getUsedIds } from './core/unused-defs.js'
 import { init as selectionInit } from './core/selection.js'
 import { init as textActionsInit, textActionsMethod } from './core/text-actions.js'
 import { init as eventInit } from './core/event.js'
@@ -1187,29 +1188,22 @@ class SvgCanvas implements ISvgCanvas {
     this.undoMgr.addCommandToHistory(cmd)
   }
 
-  /** Re-append any defs elements referenced by elem (and its descendants) that were previously removed */
+  /**
+   * Re-append every removed def that elem or its descendants use, and what those defs use in turn.
+   * Saving removes unused defs, so this must find uses the way {@link findUnusedDefs} does.
+   */
   restoreRefElements (elem: Element): void {
-    const attrs: Record<string, string | null> = {}
-    refAttrs.forEach((item, _) => {
-      attrs[item] = elem.getAttribute(item)
-    })
-    Object.values(attrs).forEach(val => {
-      if (val?.startsWith('url(')) {
-        const urlRef = getUrlFromAttr(val)
-        if (!urlRef) return
-        const id = urlRef.slice(1)
-        const ref = getElement(id)
-        if (!ref) {
-          findDefs().append(this.removedElements[id] as Node)
-          delete this.removedElements[id]
-        }
-      }
-    })
-    const childs = elem.getElementsByTagName('*')
-
-    if (childs.length) {
-      for (let i = 0, l = childs.length; i < l; i++) {
-        this.restoreRefElements(childs[i] as Element)
+    const pending = [elem]
+    for (const root of pending) {
+      for (const id of [root, ...root.querySelectorAll('*')].flatMap(getUsedIds)) {
+        if (!id || getElement(id)) continue
+        const removed = Object.entries(this.removedElements)
+        const [key, def] = removed.find(([defId]) => defId === id) ??
+          removed.find(([, other]) => [...other.querySelectorAll('[id]')].some((inner) => inner.id === id)) ?? []
+        if (key === undefined || !def) continue
+        findDefs().append(def)
+        delete this.removedElements[key]
+        pending.push(def)
       }
     }
   }

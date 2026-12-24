@@ -23,7 +23,9 @@ interface Def {
   uses: string[]
 }
 
-const addUsedIds = (el: Element, ids: string[]): void => {
+/** Every id the element itself uses: its `href`, each `url(#id)` in an attribute, and `<style>` text. */
+export const getUsedIds = (el: Element): string[] => {
+  const ids: string[] = []
   const addUrls = (text: string): void => {
     if (!/url\(/i.test(text)) return
     for (const [, double, single, bare] of text.matchAll(LOCAL_URL)) {
@@ -36,6 +38,7 @@ const addUsedIds = (el: Element, ids: string[]): void => {
     const href = getHref(el)
     if (href?.startsWith('#')) ids.push(href.slice(1))
   }
+  return ids
 }
 
 const collectDefs = (root: Element): Map<Element, Def> => {
@@ -75,7 +78,8 @@ export const findUnusedDefs = (root: Element): Element[] => {
     const holder = def ?? outer
     if (holder) enclosing.set(el, holder)
     if (el.id && !holderOf.has(el.id)) holderOf.set(el.id, holder)
-    addUsedIds(el, holder?.uses ?? drawingUses)
+    const uses = holder?.uses ?? drawingUses
+    uses.push(...getUsedIds(el))
   }
 
   const allDefs = [...defs.values()]
