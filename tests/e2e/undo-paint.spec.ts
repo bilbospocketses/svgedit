@@ -1,5 +1,5 @@
 import { test, expect } from './fixtures.js'
-import { setSvgSource, visitAndApproveStorage } from './helpers.js'
+import { drawnColor, setSvgSource, visitAndApproveStorage } from './helpers.js'
 import type { Page } from '@playwright/test'
 
 // Viewing the source saves the drawing, and saving drops unused defs. Undo has to bring them back.
@@ -29,6 +29,53 @@ const pickSolid = async (page: Page, type: 'fill' | 'stroke'): Promise<void> => 
   await page.locator('se-gradient-editor .tabs li').first().click()
   await page.locator('se-gradient-editor se-color-picker .buttons button').first().click()
 }
+
+test.describe('Undo after a save repaints a shape whose gradient takes its stops from another', () => {
+  const RED = [255, 0, 0]
+  const GREEN = [0, 170, 0]
+
+  // Inkscape writes xlink:href. Only #S holds stops: red at the left edge, green in the middle.
+  for (const href of ['href', 'xlink:href']) {
+    const load = async (page: Page): Promise<void> => {
+      await visitAndApproveStorage(page)
+      await setSvgSource(page, `<svg width="640" height="480" xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink">
+  <defs>
+    <linearGradient id="S"><stop offset="0" stop-color="#ff0000"/><stop offset="0.2" stop-color="#00aa00"/><stop offset="1" stop-color="#00aa00"/></linearGradient>
+    <linearGradient id="A" ${href}="#S" x1="0" y1="0" x2="1" y2="0"/>
+  </defs>
+  <g class="layer"><title>Layer 1</title><rect id="r" x="100" y="100" width="100" height="100" fill="url(#A)"/></g>
+</svg>`)
+      expect(await drawnColor(page, '#r')).toEqual(GREEN)
+      await page.evaluate(() => {
+        window.svgEditor.svgCanvas.selectOnly([document.getElementById('r')!], true)
+      })
+    }
+    const expectRepainted = async (page: Page): Promise<void> => {
+      await page.locator('#tool_undo').click()
+      await expect(page.locator('#r')).toHaveAttribute('fill', 'url(#A)')
+      await expect(has(page, 'A')).toHaveCount(1)
+      await expect(has(page, 'S').locator('stop')).toHaveCount(3)
+      expect(await drawnColor(page, '#r')).toEqual(GREEN)
+    }
+
+    test(`plain color, save, undo, with ${href}`, async ({ page }) => {
+      await load(page)
+      await pickSolid(page, 'fill')
+      expect(await drawnColor(page, '#r')).toEqual(RED)
+      await viewSource(page)
+      for (const id of ['A', 'S']) await expect(has(page, id)).toHaveCount(0)
+      await expectRepainted(page)
+    })
+
+    test(`delete, save, undo, with ${href}`, async ({ page }) => {
+      await load(page)
+      await page.evaluate(() => { window.svgEditor.svgCanvas.deleteSelectedElements() })
+      await viewSource(page)
+      for (const id of ['r', 'A', 'S']) await expect(has(page, id)).toHaveCount(0)
+      await expectRepainted(page)
+    })
+  }
+})
 
 test.describe('Undo after a save', () => {
   test.beforeEach(async ({ page }) => {

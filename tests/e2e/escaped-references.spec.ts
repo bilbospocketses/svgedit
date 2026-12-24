@@ -1,6 +1,5 @@
 import { test, expect } from './fixtures.js'
-import { setSvgSource, visitAndApproveStorage } from './helpers.js'
-import type { Page } from '@playwright/test'
+import { drawnColor, setSvgSource, visitAndApproveStorage } from './helpers.js'
 
 // A def's id can hold characters that a reference has to escape or percent-encode.
 const FILLS: [id: string, fill: string][] = [
@@ -13,21 +12,6 @@ const defs = FILLS.map(([id], i) =>
   `<linearGradient id="${id}" x1="0.${i + 1}"><stop offset="0" stop-color="#00aa00"/><stop offset="1" stop-color="#00aa00"/></linearGradient>`).join('')
 const file = (shapes: string): string => '<svg width="640" height="480" xmlns="http://www.w3.org/2000/svg">' +
   `<defs>${defs}</defs><g class="layer"><title>Layer 1</title>${shapes}</g></svg>`
-
-/** The color drawn at the center of an element. */
-const drawnColor = async (page: Page, selector: string): Promise<number[]> => {
-  const box = (await page.locator(selector).boundingBox())!
-  const clip = { x: Math.round(box.x + box.width / 2), y: Math.round(box.y + box.height / 2), width: 1, height: 1 }
-  const png = (await page.screenshot({ clip })).toString('base64')
-  return page.evaluate(async (png) => {
-    const image = new Image()
-    image.src = 'data:image/png;base64,' + png
-    await image.decode()
-    const context = document.createElement('canvas').getContext('2d')!
-    context.drawImage(image, 0, 0)
-    return [...context.getImageData(0, 0, 1, 1).data].slice(0, 3)
-  }, png)
-}
 
 test.describe('Escaped and percent-encoded references', () => {
   test.beforeEach(async ({ page }) => { await visitAndApproveStorage(page) })
