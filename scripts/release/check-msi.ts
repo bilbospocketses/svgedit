@@ -1,5 +1,5 @@
-// Installs the MSI, starts the app once, and checks that only administrators can write to its
-// folder. Then it uninstalls the MSI.
+// Installs the MSI, starts the app once, and checks that it runs the Node that ships with it and
+// that only administrators can write to its folder. Then it uninstalls the MSI.
 //
 //   node scripts/release/check-msi.ts [--out <folder>]
 //
@@ -7,8 +7,8 @@
 // that is thrown away, such as a CI runner: the app opens the browser as it does for a user.
 import { execFileSync, spawn, spawnSync } from 'node:child_process'
 import { once } from 'node:events'
-import { existsSync, readFileSync, readdirSync, statSync } from 'node:fs'
-import { join } from 'node:path'
+import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { dirname, join } from 'node:path'
 import { setTimeout as sleep } from 'node:timers/promises'
 import { parseArgs } from 'node:util'
 import { PRODUCT, ROOT, appVersion, exeName, outFolders, packageFiles, runAsScript } from './product.ts'
@@ -77,12 +77,48 @@ export async function checkInstall ({ exe, install, start, files, readAcl, unins
   install()
   await attempt(async () => {
     const before = files()
-    await start()
+    await attempt(start)
     problems.push(...changedFiles(before, files()).map(path => `the app changed ${path}`))
-    problems.push(...whoElseCanWrite(readAcl(), exe))
   })
+  // On its own, so that nothing above can keep the permissions from being read.
+  await attempt(() => { problems.push(...whoElseCanWrite(readAcl(), exe)) })
   await attempt(uninstall)
   if (problems.length > 0) throw new Error(problems.join('\n  '))
+}
+
+/**
+ * Runs `run` with another node.exe in the app's data folder. It is not a program, so an app that
+ * chose it could not start its server.
+ */
+export async function withOtherNode (dataFolder: string, run: () => Promise<void>): Promise<void> {
+  const folder = join(dataFolder, 'dependencies')
+  if (existsSync(folder)) throw new Error(`${folder} is already there. Use a machine without svgedit`)
+  try {
+    for (const file of [join(folder, 'node', 'node.exe'), join(folder, 'node', 'bin', 'node.exe')]) {
+      mkdirSync(dirname(file), { recursive: true })
+      writeFileSync(file, 'not a program')
+    }
+    await run()
+  } finally {
+    rmSync(folder, { recursive: true, force: true })
+  }
+}
+
+/**
+ * Ends the app. `kill` returns taskkill's status, which is also an error when a program under the
+ * app, such as the browser, ends by itself at that moment. So only `gone` decides.
+ */
+export async function stopApp (kill: () => number | null, gone: () => Promise<boolean>, wait: () => Promise<unknown>): Promise<void> {
+  const TRIES = 10
+  let status: number | null = null
+  for (let tries = 0; tries < TRIES; tries++) {
+    status = kill()
+    do {
+      if (await gone()) return
+      await wait()
+    } while (status === 0) // It worked, so the app is on its way out, however long that takes.
+  }
+  if (!await gone()) throw new Error(`taskkill ended with ${status}, and the app still runs`)
 }
 
 const PORT = 18_100
@@ -94,16 +130,18 @@ async function answers (): Promise<boolean> {
 async function startOnce (exe: string): Promise<void> {
   const app = spawn(exe, { env: { ...process.env, SVGEDIT_WEB_PORT: String(PORT) }, stdio: 'ignore' })
   await once(app, 'spawn')
-  const ended = once(app, 'exit')
   // No time limit: stall-watch.ps1 stops this step when nothing moves any more.
   while (!await answers()) {
     if (app.exitCode !== null) throw new Error(`the app ended with code ${app.exitCode} before it answered`)
     await sleep(1000)
   }
   // The whole tree, or the server would still hold files that the uninstall removes.
-  execFileSync('taskkill.exe', ['/T', '/F', '/PID', String(app.pid)], { stdio: 'inherit' })
-  await ended
-  while (await answers()) await sleep(1000)
+  await stopApp(
+    // Once the app has ended, its process ID may belong to another program.
+    () => app.exitCode !== null ? 0 : spawnSync('taskkill.exe', ['/T', '/F', '/PID', String(app.pid)], { stdio: 'inherit' }).status,
+    async () => app.exitCode !== null && !await answers(),
+    () => sleep(1000)
+  )
 }
 
 function msiexec (action: '/i' | '/x', msi: string, log: string): void {
@@ -122,11 +160,12 @@ await runAsScript(import.meta.url, 'check-msi', async () => {
   const msi = join(packages, packageFiles('win32', appVersion())[0] ?? '')
   const folder = join(process.env['ProgramFiles'] ?? 'C:\\Program Files', PRODUCT.id)
   if (existsSync(folder)) throw new Error(`${folder} is already there. Use a machine without svgedit`)
+  const dataFolder = join(process.env['ProgramData'] ?? 'C:\\ProgramData', 'svgedit')
   const exe = join(folder, 'current', exeName('win32'))
   await checkInstall({
     exe,
     install: () => { msiexec('/i', msi, join(cache, 'msi-install.log')) },
-    start: () => startOnce(exe),
+    start: () => withOtherNode(dataFolder, () => startOnce(exe)),
     files: () => fileStates(folder),
     readAcl: () => {
       const script = join(ROOT, 'scripts', 'release', 'read-acl.ps1')
@@ -140,5 +179,5 @@ await runAsScript(import.meta.url, 'check-msi', async () => {
       if (existsSync(exe)) throw new Error(`${exe} is still there after the uninstall`)
     }
   })
-  console.log(`Only administrators can write to ${folder}`)
+  console.log(`The app ran its own Node, and only administrators can write to ${folder}`)
 })

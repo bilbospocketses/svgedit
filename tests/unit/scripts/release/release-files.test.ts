@@ -1,11 +1,12 @@
 // @vitest-environment node
 import { createHash } from 'node:crypto'
-import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { packageFiles } from '../../../../scripts/release/product.js'
-import { BODY_LIMIT, collect, releaseBody, writeSums } from '../../../../scripts/release/release-files.js'
+import { BODY_LIMIT, collect, isLatest, releaseBody, writeSums } from '../../../../scripts/release/release-files.js'
+import { zip } from './zip-fixture.js'
 
 const VERSION = '7.5.0-beta.1'
 let dir: string
@@ -33,6 +34,64 @@ describe('collect', () => {
     fill(from, ['releases.linux-beta.json', 'SvgEdit.AppImage'])
     expect(() => { collect('linux', VERSION, from, to) }).toThrow(
       /missing SvgEdit-linux-beta\.AppImage, SvgEdit-7\.5\.0-beta\.1-linux-beta-full\.nupkg.*found SvgEdit\.AppImage, releases\.linux-beta\.json/s)
+  })
+})
+
+describe('collecting the Linux update package', () => {
+  const [APP = '', NUPKG = '', FEED = ''] = packageFiles('linux', VERSION)
+  const image = Buffer.from('the AppImage, '.repeat(50))
+  const hash = (algorithm: string, bytes: Buffer): string => createHash(algorithm).update(bytes).digest('hex').toUpperCase()
+  const fillLinux = ({ inside = [image], stored = false, asset = {} }: { inside?: Buffer[]; stored?: boolean; asset?: object } = {}): void => {
+    const nupkg = zip([['SvgEdit.nuspec', Buffer.from('spec')], ...inside.map((bytes, i) => [`lib/app/${i}.AppImage`, bytes] as const)], stored)
+    writeFileSync(join(from, APP), image)
+    writeFileSync(join(from, NUPKG), nupkg)
+    const right = { FileName: NUPKG, Size: nupkg.length, SHA1: hash('sha1', nupkg), SHA256: hash('sha256', nupkg) }
+    writeFileSync(join(from, FEED), JSON.stringify({ Assets: [{ ...right, ...asset }] }))
+  }
+
+  it.each([['compressed', false], ['stored', true]])('takes a package that holds the released AppImage, %s', (_name, stored) => {
+    fillLinux({ stored })
+    collect('linux', VERSION, from, to)
+    expect(readdirSync(to).sort()).toEqual(packageFiles('linux', VERSION).sort())
+  })
+
+  it.each<[string, Parameters<typeof fillLinux>[0], string]>([
+    ['holds another AppImage', { inside: [Buffer.from('the AppImage before a change')] }, 'its AppImage is not the same as'],
+    ['holds no AppImage', { inside: [] }, 'expected one AppImage, found 0'],
+    ['holds two', { inside: [image, image] }, 'expected one AppImage, found 2'],
+    ['has another size in the feed', { asset: { Size: 1 } }, 'wrong Size for'],
+    ['has other hashes in the feed', { asset: { SHA1: 'AA', SHA256: 'BB' } }, 'wrong SHA1, SHA256 for'],
+    ['is not in the feed', { asset: { FileName: 'other.nupkg' } }, `does not name ${NUPKG}`]
+  ])('refuses a package that %s, and collects nothing', (_name, wrong, message) => {
+    fillLinux(wrong)
+    expect(() => { collect('linux', VERSION, from, to) }).toThrow(message)
+    expect(existsSync(to)).toBe(false)
+  })
+
+  it('refuses a package that is not a zip', () => {
+    fillLinux()
+    writeFileSync(join(from, NUPKG), 'not a zip')
+    expect(() => { collect('linux', VERSION, from, to) }).toThrow('not a zip file')
+  })
+})
+
+describe('GitHub\'s "Latest" mark', () => {
+  it.each<[string, string[]]>([
+    ['v8.0.0-beta.1', []],
+    ['v8.0.0-beta.10', ['v8.0.0-beta.2', 'v8.0.0-beta.9']],
+    ['v8.0.0', ['v8.0.0-beta.10', 'v7.10.0']],
+    ['v8.0.0', ['v8.0.0', 'v3.0-old-name', 'nightly']]
+  ])('goes to %s when %j are out', (tag, published) => { expect(isLatest(tag, published)).toBe(true) })
+
+  it.each<[string, string[]]>([
+    ['v8.0.0', ['v8.0.1']],
+    ['v8.0.0', ['v7.9.0', 'v8.0.1-beta.1']],
+    ['v8.0.0-beta.2', ['v8.0.0-beta.10']],
+    ['v8.0.0-beta.2', ['v8.0.0']]
+  ])('stays where it is for %s when %j are out', (tag, published) => { expect(isLatest(tag, published)).toBe(false) })
+
+  it('is refused for a tag that is no version', () => {
+    expect(() => isLatest('nightly', [])).toThrow('not a version')
   })
 })
 

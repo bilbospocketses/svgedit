@@ -3,15 +3,19 @@
 //   node scripts/release/release-files.ts collect [--out <folder>]      out/packages -> out/assets
 //   node scripts/release/release-files.ts sums <folder> <version>       writes SHA256SUMS there
 //   node scripts/release/release-files.ts body <version|Unreleased> <changelog URL>
+//   node scripts/release/release-files.ts latest <tag>                  prints true or false
 //
 // A file that is missing stops the release here. Without its feed or its .nupkg, a release looks
 // complete on GitHub and no installed app ever finds it.
+import { execFileSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { copyFileSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { parseArgs } from 'node:util'
-import { releaseNotes } from '../version.ts'
+import { checkSemver, releaseNotes } from '../version.ts'
+import { compareVersions } from './auto-release.ts'
 import { ROOT, appVersion, outFolders, packageFiles, platformOf, runAsScript, type Platform } from './product.ts'
+import { checkUpdatePackage } from './update-package.ts'
 
 const SUMS = 'SHA256SUMS'
 
@@ -26,6 +30,10 @@ function requireAll (folder: string, expected: string[]): string[] {
 export function collect (platform: Platform, version: string, from: string, to: string): void {
   const files = packageFiles(platform, version)
   requireAll(from, files)
+  if (platform === 'linux') {
+    const [appImage = '', nupkg = '', feed = ''] = files.map(file => join(from, file))
+    checkUpdatePackage(appImage, nupkg, feed)
+  }
   rmSync(to, { recursive: true, force: true })
   mkdirSync(to, { recursive: true })
   for (const file of files) copyFileSync(join(from, file), join(to, file))
@@ -55,6 +63,24 @@ export function releaseBody (notes: string, changelogUrl: string): string {
   return `${room.slice(0, end)}${footer}`
 }
 
+/**
+ * Whether GitHub should call this release "Latest": only when no newer one is out. An older release
+ * can come later, when its failed run is started again. A beta counts like any other version.
+ */
+export function isLatest (tag: string, published: string[]): boolean {
+  const version = (name: string): string => checkSemver(name.replace(/^v/, ''))
+  const own = version(tag)
+  const versions = published.flatMap(name => {
+    try { return [version(name)] } catch { return [] } // not a release of the app
+  })
+  return versions.every(other => compareVersions(other, own) <= 0)
+}
+
+function publishedTags (): string[] {
+  const json = execFileSync('gh', ['release', 'list', '--limit', '1000', '--json', 'tagName,isDraft'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'inherit'] })
+  return (JSON.parse(json) as Array<{ tagName: string; isDraft: boolean }>).filter(({ isDraft }) => !isDraft).map(({ tagName }) => tagName)
+}
+
 await runAsScript(import.meta.url, 'release-files', () => {
   const { positionals: [command, first, second], values } = parseArgs({ allowPositionals: true, options: { out: { type: 'string' } } })
   if (command === 'collect') {
@@ -66,7 +92,9 @@ await runAsScript(import.meta.url, 'release-files', () => {
     console.log(readFileSync(join(first, SUMS), 'utf8'))
   } else if (command === 'body' && first !== undefined && second !== undefined) {
     process.stdout.write(releaseBody(releaseNotes(readFileSync(join(ROOT, 'CHANGELOG.md'), 'utf8'), first), second))
+  } else if (command === 'latest' && first !== undefined) {
+    console.log(isLatest(first, publishedTags()))
   } else {
-    throw new Error('usage: release-files.ts collect | sums <folder> <version> | body <version|Unreleased> <changelog URL>')
+    throw new Error('usage: release-files.ts collect | sums <folder> <version> | body <version|Unreleased> <changelog URL> | latest <tag>')
   }
 })

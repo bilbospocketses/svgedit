@@ -2,8 +2,8 @@
 #
 #   bump  the merged PR has the label release:beta or release:stable. Opens a PR that sets the
 #         next version, which merges by itself when CI is green.
-#   tag   the commit is that bump PR's merge ("chore: bump to v..."). Tags it, and the tag starts
-#         release.yml.
+#   tag   the commit is that bump PR's merge: its title says so, and it comes from the bump's own
+#         branch. Tags it, and the tag starts release.yml.
 #   skip  anything else. Nothing is released.
 #
 # Run it by hand with a version to release exactly that one. It takes the bump path, and the
@@ -75,11 +75,12 @@ jobs:
     needs: plan
     if: needs.plan.outputs.mode == 'bump'
     runs-on: ubuntu-latest
-    # One at a time. A newer request replaces a waiting one and loses nothing: a bump is made from
-    # the newest master, so it holds both PRs.
+    # One at a time, and every request gets its turn. Without `queue: max` GitHub keeps only the
+    # newest waiting one. When a bump PR is still open, the newer of the two versions stays: see
+    # requestBump in auto-release.ts.
     concurrency:
       group: auto-release-bump
-      cancel-in-progress: false
+      queue: max
     steps:
       - uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
         id: app

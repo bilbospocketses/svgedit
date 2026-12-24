@@ -1,10 +1,10 @@
 // @vitest-environment node
-import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
-import { changedFiles, checkInstall, fileStates, whoElseCanWrite, type AclItem, type InstallSteps } from '../../../../scripts/release/check-msi.js'
+import { changedFiles, checkInstall, fileStates, stopApp, whoElseCanWrite, withOtherNode, type AclItem, type InstallSteps } from '../../../../scripts/release/check-msi.js'
 
 const SYSTEM = 'S-1-5-18'
 const ADMINISTRATORS = 'S-1-5-32-544'
@@ -128,6 +128,15 @@ describe('the check of an installed MSI', () => {
     expect(done.at(-1)).toBe('uninstall')
   })
 
+  it('reads and reports the permissions even when the app failed', async () => {
+    const { steps: all, done } = steps({
+      start: () => Promise.reject(new Error('taskkill ended with 128')),
+      readAcl: () => [withRule(allow(USERS, MODIFY))]
+    })
+    await expect(checkInstall(all)).rejects.toThrow(/taskkill ended with 128\n.*can write/)
+    expect(done).toEqual(['install', 'files', 'files', 'uninstall'])
+  })
+
   it('fails when the app changed a file in its folder', async () => {
     let read = 0
     const { steps: all } = steps({ files: () => new Map([[EXE, '1'], ...(read++ === 0 ? [] : [['C:\\new.log', '1'] as const])]) })
@@ -140,6 +149,55 @@ describe('the check of an installed MSI', () => {
       uninstall: () => { throw new Error('msiexec /x ended with 1603') }
     })
     await expect(checkInstall(all)).rejects.toThrow(/can write.*\n.*msiexec \/x ended with 1603/)
+  })
+})
+
+describe('the other Node in the data folder', () => {
+  let dir: string
+  beforeEach(() => { dir = mkdtempSync(join(tmpdir(), 'svgedit-node-')) })
+  afterEach(() => { rmSync(dir, { recursive: true, force: true }) })
+  const others = (): string[] => [join(dir, 'dependencies', 'node', 'node.exe'), join(dir, 'dependencies', 'node', 'bin', 'node.exe')]
+
+  it('is there while the app runs, and gone afterwards', async () => {
+    await withOtherNode(dir, () => {
+      expect(others().map(file => readFileSync(file, 'utf8'))).toEqual(['not a program', 'not a program'])
+      return Promise.resolve()
+    })
+    expect(readdirSync(dir)).toEqual([])
+  })
+
+  it('is gone when the app failed too, and the failure is passed on', async () => {
+    await expect(withOtherNode(dir, () => Promise.reject(new Error('the app ended')))).rejects.toThrow('the app ended')
+    expect(readdirSync(dir)).toEqual([])
+  })
+
+  it('never replaces a folder that is already there', async () => {
+    mkdirSync(join(dir, 'dependencies'))
+    await expect(withOtherNode(dir, () => Promise.resolve())).rejects.toThrow('is already there')
+    expect(existsSync(join(dir, 'dependencies'))).toBe(true)
+  })
+})
+
+describe('stopping the app', () => {
+  /** An app that is gone after `checks` looks at it. */
+  const run = async (status: number | null, checks: number): Promise<{ kills: number; waits: number }> => {
+    const count = { kills: 0, waits: 0 }
+    let looks = 0
+    await stopApp(() => { count.kills++; return status }, () => Promise.resolve(looks++ >= checks), () => { count.waits++; return Promise.resolve() })
+    return count
+  }
+
+  it.each([0, 1, 128, null])('is done when the app is gone, though taskkill ended with %s', async status => {
+    expect(await run(status, 0)).toEqual({ kills: 1, waits: 0 })
+  })
+  it('waits as long as it takes after taskkill worked', async () => {
+    expect(await run(0, 500)).toEqual({ kills: 1, waits: 500 })
+  })
+  it('tries again when taskkill failed and the app still runs', async () => {
+    expect(await run(128, 2)).toEqual({ kills: 3, waits: 2 })
+  })
+  it('fails when the app never ends', async () => {
+    await expect(run(128, Infinity)).rejects.toThrow('taskkill ended with 128, and the app still runs')
   })
 })
 

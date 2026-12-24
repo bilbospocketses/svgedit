@@ -5,9 +5,9 @@
 // Needs scripts/release/stage.ts first, the .NET SDK, and mksquashfs on Linux.
 import { execFileSync } from 'node:child_process'
 import { mkdirSync, readFileSync, rmSync } from 'node:fs'
-import { basename, join } from 'node:path'
+import { basename, dirname, join } from 'node:path'
 import { parseArgs } from 'node:util'
-import { RUNTIME, swapRuntime } from './appimage-runtime.ts'
+import { RUNTIME, checkRuntime, setRuntime } from './appimage-runtime.ts'
 import { fetchVerified } from './download.ts'
 import { PRODUCT, ROOT, appVersion, exeName, feedChannel, outFolders, packageFiles, platformOf, runAsScript, type Platform } from './product.ts'
 import { VPK_VERSION, checkVpkMatchesCrate, crateVersion, installVpk } from './vpk.ts'
@@ -46,6 +46,11 @@ await runAsScript(import.meta.url, 'pack', async () => {
   const version = appVersion()
   checkVpkMatchesCrate(VPK_VERSION, crateVersion(readFileSync(join(ROOT, 'launcher', 'Cargo.lock'), 'utf8')))
   const vpk = await installVpk({ cacheDir: cache, platform })
+  const runtimeFile = join(cache, `${basename(RUNTIME.url)}-${RUNTIME.sha256.slice(0, 12)}`)
+  if (platform === 'linux') {
+    await fetchVerified(RUNTIME.url, RUNTIME.sha256, runtimeFile)
+    setRuntime(dirname(vpk), readFileSync(runtimeFile))
+  }
 
   // vpk reads older packages it finds here, and would build an update from them.
   rmSync(packages, { recursive: true, force: true })
@@ -58,9 +63,7 @@ await runAsScript(import.meta.url, 'pack', async () => {
     const script = join(ROOT, 'scripts', 'release', 'msi-program-files.ps1')
     execFileSync('pwsh', ['-NoProfile', '-File', script, '-Msi', join(packages, installer), '-AppFolder', PRODUCT.id], { stdio: 'inherit' })
   } else {
-    const runtime = join(cache, `${basename(RUNTIME.url)}-${RUNTIME.sha256.slice(0, 12)}`)
-    await fetchVerified(RUNTIME.url, RUNTIME.sha256, runtime)
-    swapRuntime(join(packages, installer), readFileSync(runtime))
+    checkRuntime(join(packages, installer), readFileSync(runtimeFile))
   }
   console.log(`Packed ${join(packages, installer)}`)
 })

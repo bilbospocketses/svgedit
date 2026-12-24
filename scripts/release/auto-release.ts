@@ -27,10 +27,15 @@ export type Plan =
   | { mode: 'tag'; version: string }
 
 const bumpSubject = (version: string): string => `chore: bump to v${version}`
+const BUMP_BRANCHES = 'auto-release/v'
+const bumpBranch = (version: string): string => `${BUMP_BRANCHES}${version}`
 
-/** The version a bump commit set, or undefined for any other commit. GitHub adds the " (#12)". */
+/** What a subject that looks like a bump's calls its version, unchecked. GitHub adds the " (#12)". */
+const titledVersion = (subject: string): string | undefined => /^chore: bump to v(\d.*?)(?: \(#\d+\))?$/.exec(subject)?.[1]
+
+/** The version a bump commit set, or undefined for any other commit. */
 export function bumpedVersion (subject: string): string | undefined {
-  const version = /^chore: bump to v(\d.*?)(?: \(#\d+\))?$/.exec(subject)?.[1]
+  const version = titledVersion(subject)
   if (version !== undefined) channelOf(checkSemver(version))
   return version
 }
@@ -92,14 +97,39 @@ interface Pull {
   merged_at: string | null
   merge_commit_sha: string | null
   labels: Array<{ name: string }>
+  /** `repo` is null when a fork was deleted. */
+  head: { ref: string; repo: { full_name: string } | null }
+  base: { ref: string }
 }
 
-export function plan (api: Api, repo: string, sha: string): Plan {
+/** GitHub can list a merged PR a moment after its merge. A bump waits for it this many times. */
+const LISTED_TRIES = 30
+const tenSeconds = (): void => { Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 10_000) }
+
+/**
+ * A commit is a bump when it is the merge of the PR that createBump opens. The subject alone proves
+ * nothing: any PR can have that title, and a tag can never be taken back.
+ */
+export function plan (api: Api, repo: string, sha: string, wait: () => void = tenSeconds): Plan {
   const { commit } = api<{ commit: { message: string } }>('GET', `repos/${repo}/commits/${sha}`)
-  const version = bumpedVersion(commit.message.split('\n')[0] ?? '')
-  if (version !== undefined) return { mode: 'tag', version }
-  const pulls = api<Pull[]>('GET', `repos/${repo}/commits/${sha}/pulls`)
-  const merged = pulls.find(pull => pull.merged_at !== null && pull.merge_commit_sha === sha)
+  const [subject = ''] = commit.message.split('\n')
+  const titled = titledVersion(subject)
+  const find = (): Pull | undefined => api<Pull[]>('GET', `repos/${repo}/commits/${sha}/pulls`)
+    .find(pull => pull.merged_at !== null && pull.merge_commit_sha === sha)
+  let merged = find()
+  if (titled !== undefined) {
+    for (let tries = 1; merged === undefined && tries < LISTED_TRIES; tries++) {
+      console.log(`GitHub does not list the merged PR of ${sha} yet`)
+      wait()
+      merged = find()
+    }
+    if (merged === undefined) throw new Error(`"${subject}" looks like a version bump, but GitHub lists no merged PR for it. Run this job again`)
+    const { number, head, base } = merged
+    if (head.ref === bumpBranch(titled) && head.repo?.full_name === repo && base.ref === BASE) {
+      return { mode: 'tag', version: bumpedVersion(subject) ?? titled }
+    }
+    console.log(`PR #${number} is titled like a version bump but is not one: it merged ${head.repo?.full_name ?? 'a deleted fork'}:${head.ref} into ${base.ref}`)
+  }
   if (merged === undefined) return { mode: 'skip', reason: 'no merged PR made this commit' }
   const label = releaseLabel(merged.labels.map(({ name }) => name))
   if (label === undefined) return { mode: 'skip', reason: `PR #${merged.number} has no release label` }
@@ -132,7 +162,7 @@ export function createBump (api: Api, { repo, root, version, reason, parent, bas
     'POST', at('git/commits'), { message: bumpSubject(version), tree: treeSha, parents: [parent] })
   if (!commit.verification.verified) throw new Error(`GitHub did not sign the bump commit (${commit.verification.reason}), so master would refuse it`)
 
-  const branch = `auto-release/v${version}`
+  const branch = bumpBranch(version)
   const ref = `refs/heads/${branch}`
   const refs = api<Array<{ ref: string }>>('GET', at(`git/matching-refs/heads/${branch}`))
   if (refs.some(existing => existing.ref === ref)) api('PATCH', at(`git/${ref}`), { sha: commit.sha, force: true })
@@ -145,6 +175,54 @@ export function createBump (api: Api, { repo, root, version, reason, parent, bas
     '## Test plan\n\n- [ ] CI is green. The merge then tags the release.\n'
   const created = api<{ number: number }>('POST', at('pulls'), { title: bumpSubject(version), head: branch, base: BASE, body })
   return created.number
+}
+
+export interface OpenBump {
+  number: number
+  version: string
+}
+
+/** The bump PRs that have not merged yet. */
+export function openBumps (api: Api, repo: string): OpenBump[] {
+  const [owner = ''] = repo.split('/')
+  const refs = api<Array<{ ref: string }>>('GET', `repos/${repo}/git/matching-refs/heads/${BUMP_BRANCHES}`)
+  return refs.flatMap(({ ref }) => {
+    const branch = ref.slice('refs/heads/'.length)
+    const pulls = api<Array<{ number: number }>>('GET', `repos/${repo}/pulls?state=open&head=${owner}:${branch}`)
+    return pulls.map(({ number }) => ({ number, version: branch.slice(BUMP_BRANCHES.length) }))
+  })
+}
+
+export interface BumpRequest extends BumpOptions {
+  /** Whether a person asked for exactly this version. */
+  byHand: boolean
+}
+
+/**
+ * Answers one request for a release. Bump PRs all change the same lines, so only one of them can
+ * merge. The newest version wins, whichever was asked for first. Its PR is made again from the
+ * newest master, which holds what the others would have released, so no request is lost.
+ */
+export function requestBump (api: Api, gh: (...args: string[]) => void, { byHand, ...options }: BumpRequest): string {
+  const { repo, version: asked, parent } = options
+  const open = openBumps(api, repo)
+  const newest = open.reduce<OpenBump | undefined>((best, bump) => compareVersions(bump.version, best?.version ?? asked) > 0 ? bump : best, undefined)
+  if (newest !== undefined && byHand) {
+    throw new Error(`v${asked} is not released, because PR #${newest.number} already bumps to the newer v${newest.version}. To release v${asked}, close that PR and run this again`)
+  }
+  const version = newest?.version ?? asked
+  for (const older of open.filter(bump => compareVersions(bump.version, version) < 0)) {
+    gh('pr', 'close', String(older.number), '--repo', repo, '--delete-branch',
+      '--comment', `v${version} overtook this release. It holds everything this one would have held.`)
+    console.log(`Closed PR #${older.number}: v${version} overtook v${older.version}`)
+  }
+
+  const pr = createBump(api, { ...options, version })
+  const { object } = api<{ object: { sha: string } }>('GET', `repos/${repo}/git/ref/heads/${BASE}`)
+  if (object.sha !== parent) throw new Error(`${BASE} moved while PR #${pr} was made, so that PR may not merge. Run this job again`)
+  gh('pr', 'merge', String(pr), '--repo', repo, '--auto', '--squash')
+  const merges = `PR #${pr} bumps to v${version} and merges when CI is green`
+  return newest === undefined ? merges : `v${asked} is not released on its own: the newer v${version} overtook it and holds the same changes. ${merges}`
 }
 
 export interface TagOptions {
@@ -222,16 +300,16 @@ await runAsScript(import.meta.url, 'auto-release', () => {
     } else {
       throw new Error('neither RELEASE_VERSION nor a release label in RELEASE_LABEL')
     }
-    const pr = createBump(ghApi, {
+    const gh = (...args: string[]): void => { execFileSync('gh', args, { stdio: 'inherit' }) }
+    console.log(requestBump(ghApi, gh, {
       repo,
       root: ROOT,
       version,
       reason,
+      byHand: byHand !== undefined && byHand !== '',
       parent: git('rev-parse', 'HEAD'),
       baseTree: git('rev-parse', 'HEAD^{tree}')
-    })
-    execFileSync('gh', ['pr', 'merge', String(pr), '--repo', repo, '--auto', '--squash'], { stdio: 'inherit' })
-    console.log(`PR #${pr} bumps to v${version} and merges when CI is green`)
+    }))
   } else if (command === 'tag') {
     const version = env('RELEASE_VERSION')
     createTag(ghApi, { repo, root: ROOT, version, sha: git('rev-parse', 'HEAD') })

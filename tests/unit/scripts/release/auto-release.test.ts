@@ -1,10 +1,10 @@
 // @vitest-environment node
-import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs'
+import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
-import { bumpedVersion, compareVersions, createBump, createTag, nextVersion, plan, planRequest, releaseLabel, requestedVersion, type Api } from '../../../../scripts/release/auto-release.js'
+import { bumpedVersion, compareVersions, createBump, createTag, nextVersion, openBumps, plan, planRequest, releaseLabel, requestBump, requestedVersion, type Api } from '../../../../scripts/release/auto-release.js'
 import { BUMPED_FILES, bump, mismatches } from '../../../../scripts/version.js'
 
 const REPO_ROOT = fileURLToPath(new URL('../../../../', import.meta.url))
@@ -113,11 +113,47 @@ describe('plan', () => {
     [`GET commits/${SHA}`]: { commit: { message } },
     [`GET commits/${SHA}/pulls`]: pulls
   }).api
+  const from = (ref: string, repo: string | null = REPO, base = 'master'): object =>
+    ({ head: { ref, repo: repo === null ? null : { full_name: repo } }, base: { ref: base } })
   const pull = (labels: string[], extra: object = {}): object =>
-    ({ number: 12, merged_at: '2030-01-01T00:00:00Z', merge_commit_sha: SHA, labels: labels.map(name => ({ name })), ...extra })
+    ({ number: 12, merged_at: '2030-01-01T00:00:00Z', merge_commit_sha: SHA, labels: labels.map(name => ({ name })), ...from('feat/x'), ...extra })
+  const bumpPull = pull([], from('auto-release/v7.5.0'))
 
   it('tags after a bump commit, whatever the body says', () => {
-    expect(plan(push('chore: bump to v7.5.0 (#12)\n\nmore'), REPO, SHA)).toEqual({ mode: 'tag', version: '7.5.0' })
+    expect(plan(push('chore: bump to v7.5.0 (#12)\n\nmore', [bumpPull]), REPO, SHA)).toEqual({ mode: 'tag', version: '7.5.0' })
+  })
+
+  it.each<[string, object]>([
+    ['another branch', from('fix/x')],
+    ['the bump branch of another version', from('auto-release/v7.5.1')],
+    ['a fork', from('auto-release/v7.5.0', 'someone/app')],
+    ['a fork that is gone', from('auto-release/v7.5.0', null)],
+    ['a bump branch merged somewhere else', from('auto-release/v7.5.0', REPO, 'next')]
+  ])('does not tag a PR with a bump\'s title from %s, and treats it like any other', (_name, extra) => {
+    const subject = 'chore: bump to v7.5.0 (#12)'
+    expect(plan(push(subject, [pull([], extra)]), REPO, SHA)).toEqual({ mode: 'skip', reason: 'PR #12 has no release label' })
+    expect(plan(push(subject, [pull(['release:beta'], extra)]), REPO, SHA)).toEqual({ mode: 'bump', label: 'release:beta', pr: 12 })
+  })
+
+  it('takes a title that only starts like a bump\'s for what it is', () => {
+    expect(plan(push('chore: bump to v24 of Node (#12)', [pull(['release:beta'])]), REPO, SHA).mode).toBe('bump')
+  })
+
+  it('waits for GitHub to list the merged bump PR', () => {
+    const lists = [[], [pull([], { merged_at: null })], [bumpPull]]
+    const { api } = fakeApi({
+      [`GET commits/${SHA}`]: { commit: { message: 'chore: bump to v7.5.0 (#12)' } },
+      [`GET commits/${SHA}/pulls`]: () => lists.shift()
+    })
+    let waits = 0
+    expect(plan(api, REPO, SHA, () => { waits++ })).toEqual({ mode: 'tag', version: '7.5.0' })
+    expect(waits).toBe(2)
+  })
+
+  it('fails when GitHub never lists it, so no bump goes untagged unnoticed', () => {
+    let waits = 0
+    expect(() => plan(push('chore: bump to v7.5.0 (#12)'), REPO, SHA, () => { waits++ })).toThrow('looks like a version bump, but GitHub lists no merged PR')
+    expect(waits).toBeGreaterThan(5)
   })
   it('bumps after a labeled PR', () => {
     expect(plan(push('feat: x (#12)', [pull(['release:beta'])]), REPO, SHA)).toEqual({ mode: 'bump', label: 'release:beta', pr: 12 })
@@ -140,6 +176,9 @@ describe('with a copy of the repo\'s version files', () => {
       mkdirSync(dirname(join(root, file)), { recursive: true })
       cpSync(join(REPO_ROOT, file), join(root, file))
     }
+    // Not the repo's: a bump refuses a version that already has notes, so these tests would fail
+    // in the real bump PR of the versions they use.
+    writeFileSync(join(root, 'CHANGELOG.md'), '# Changelog\n\n## [Unreleased]\n\n- One.\n')
     bump(root, '9.0.0', '2030-01-01')
   })
   afterEach(() => { rmSync(root, { recursive: true, force: true }) })
@@ -201,6 +240,83 @@ describe('with a copy of the repo\'s version files', () => {
       const { api, calls } = fakeApi({ ...answers(), 'POST git/commits': { sha: 'commit', verification: { verified: false, reason: 'unsigned' } } })
       expect(() => createBump(api, { ...options, root })).toThrow('GitHub did not sign the bump commit (unsigned)')
       expect(sent(calls, 'POST', 'git/refs')).toEqual([])
+    })
+  })
+
+  describe('requestBump', () => {
+    const asked = { repo: REPO, version: '9.0.1-beta.1', reason: 'PR #12 asked for it.', parent: SHA, baseTree: 'base', byHand: false }
+    /** GitHub with these bump PRs open: a version and its PR number each. */
+    const github = (open: Record<string, number>, master = SHA) => {
+      const answers: Record<string, unknown> = {
+        'GET git/matching-refs/heads/auto-release/v': Object.keys(open).map(version => ({ ref: `refs/heads/auto-release/v${version}` })),
+        'POST git/blobs': { sha: 'blob' },
+        'POST git/trees': { sha: 'tree' },
+        'POST git/commits': { sha: 'commit', verification: { verified: true, reason: 'valid' } },
+        'POST git/refs': {},
+        'POST pulls': { number: 34 },
+        'GET git/ref/heads/master': { object: { sha: master } }
+      }
+      for (const version of new Set([...Object.keys(open), asked.version, '9.0.1'])) {
+        const branch = `auto-release/v${version}`
+        const number = open[version]
+        answers[`GET git/matching-refs/heads/${branch}`] = number === undefined ? [] : [{ ref: `refs/heads/${branch}` }]
+        answers[`GET pulls?state=open&head=owner:${branch}`] = number === undefined ? [] : [{ number }]
+        answers[`PATCH git/refs/heads/${branch}`] = {}
+      }
+      const ran: string[] = []
+      const { api, calls } = fakeApi(answers)
+      const commits = (): unknown[] => calls.filter(({ path }) => path.endsWith('/git/commits')).map(({ body }) => (body as { message: string }).message)
+      return { api, calls, commits, ran, gh: (...args: string[]): void => { ran.push(args.join(' ')) } }
+    }
+    const merge = (pr: number): string => `pr merge ${pr} --repo ${REPO} --auto --squash`
+    const close = (pr: number, by: string): string =>
+      `pr close ${pr} --repo ${REPO} --delete-branch --comment v${by} overtook this release. It holds everything this one would have held.`
+
+    it('lists the open bump PRs with their versions', () => {
+      expect(openBumps(github({ '9.0.1-beta.1': 30, '9.0.1': 31 }).api, REPO)).toEqual([{ number: 30, version: '9.0.1-beta.1' }, { number: 31, version: '9.0.1' }])
+      expect(openBumps(github({}).api, REPO)).toEqual([])
+    })
+
+    it('opens a bump PR that merges by itself', () => {
+      const { api, gh, ran, commits } = github({})
+      expect(requestBump(api, gh, { ...asked, root })).toBe('PR #34 bumps to v9.0.1-beta.1 and merges when CI is green')
+      expect(commits()).toEqual(['chore: bump to v9.0.1-beta.1'])
+      expect(ran).toEqual([merge(34)])
+    })
+
+    it('makes the PR again when the same version is asked for twice', () => {
+      const { api, gh, ran } = github({ '9.0.1-beta.1': 30 })
+      expect(requestBump(api, gh, { ...asked, root })).toContain('PR #30 bumps to v9.0.1-beta.1')
+      expect(ran).toEqual([merge(30)])
+    })
+
+    it('closes an older bump, which could no longer merge', () => {
+      const { api, gh, ran, commits } = github({ '9.0.1-beta.1': 30 })
+      expect(requestBump(api, gh, { ...asked, root, version: '9.0.1' })).toBe('PR #34 bumps to v9.0.1 and merges when CI is green')
+      expect(commits()).toEqual(['chore: bump to v9.0.1'])
+      expect(ran).toEqual([close(30, '9.0.1'), merge(34)])
+    })
+
+    it('never replaces a newer bump: it makes that one again, from the newest master', () => {
+      const { api, gh, ran, commits } = github({ '9.0.1': 31 })
+      const said = requestBump(api, gh, { ...asked, root })
+      expect(said).toContain('v9.0.1-beta.1 is not released on its own: the newer v9.0.1 overtook it')
+      expect(said).toContain('PR #31 bumps to v9.0.1')
+      expect(commits()).toEqual(['chore: bump to v9.0.1'])
+      expect(ran).toEqual([merge(31)])
+    })
+
+    it('refuses a version asked for by hand when a newer bump is open, and changes nothing', () => {
+      const { api, gh, ran, calls } = github({ '9.0.1': 31 })
+      expect(() => requestBump(api, gh, { ...asked, root, byHand: true })).toThrow('v9.0.1-beta.1 is not released, because PR #31 already bumps to the newer v9.0.1')
+      expect(ran).toEqual([])
+      expect(calls.every(({ method }) => method === 'GET')).toBe(true)
+    })
+
+    it('fails when master moved meanwhile, because the PR may then not merge', () => {
+      const { api, gh, ran } = github({}, 'newer')
+      expect(() => requestBump(api, gh, { ...asked, root })).toThrow('master moved while PR #34 was made')
+      expect(ran).toEqual([])
     })
   })
 

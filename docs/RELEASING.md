@@ -10,6 +10,9 @@ A release is a label on a pull request. Two workflows do the rest:
 
 A PR without either label releases nothing. Its notes wait under `## [Unreleased]`.
 
+Only the bump PR itself leads to a tag: it comes from the branch `auto-release/vX.Y.Z` of this
+repository. Another PR with the same title is treated like any other.
+
 Never bump a version or push a `v*` tag by hand. Tags are protected: nobody can move or delete
 one, so a bad tag uses up its version number.
 
@@ -29,6 +32,17 @@ gh workflow run auto-release.yml -f version=9.0.0-beta.1
 It opens the same bump PR for exactly that version, and steps 2 to 4 above follow. The labels then
 count on from it. It takes only `X.Y.Z` and `X.Y.Z-beta.N`, and only a version newer than the
 current one: `8.0.0-beta.2` comes before `8.0.0-beta.10`, which comes before `8.0.0`.
+
+## Two releases at once
+
+Every request gets its turn, one at a time. If a bump PR is still open when the next one starts, the
+newer version stays and the other one is not released on its own. Its changes are on `master`, so the
+newer release holds them:
+
+- **The new request is newer,** such as `7.4.2` after `7.4.2-beta.2`. The older bump PR is closed,
+  with a comment that names the newer version.
+- **The open bump PR is newer.** It is made again from the newest `master`, and the run says which
+  version overtook the request. If you asked for the older version by hand, the run fails instead.
 
 ## The first release
 
@@ -101,7 +115,9 @@ update.
 After it builds the MSI, `release.yml` runs `scripts/release/check-msi.ts`. That installs the MSI,
 starts the app once, reads the permissions of the whole folder and uninstalls it again. The build
 fails if any account other than SYSTEM, Administrators or TrustedInstaller can write there, or if
-the app changed a file there. Run it only on a machine you can throw away.
+the app changed a file there. While the app runs, its data folder holds another `node.exe` that
+cannot run, so the build also fails if the app does not use its own. Run it only on a machine you can
+throw away.
 
 ## Dry run
 
@@ -152,6 +168,9 @@ Nothing is published until every build has passed. `gh run list --workflow relea
 - **A build failed because of the code.** That version is used up. Fix it in a PR with a release
   label, and the next version goes out. The changelog section of the failed version stays.
 
+An older release can still be published this way after a newer one. GitHub's "Latest" mark then stays
+with the newer version, betas included.
+
 **A published release is bad.** Don't delete it, because some users already have it. Release a fix.
 To take the bad one out of the "Latest" spot until then:
 
@@ -189,6 +208,10 @@ SHA-256 in `vpk.ts`.
 The release scripts check every program they download against its pinned SHA-256 before it runs or
 goes into a package. A cached copy is checked again each time. vpk is also installed again for each
 build, from the checked package only, so an earlier install is never used.
+
+The pinned AppImage runtime replaces the one inside that vpk before it packs, so the AppImage and the
+copy of it in the Linux update package both start with it. The build fails if the two differ, or if
+the feed has another size or hash for the package.
 
 These are trusted without a pin of ours:
 

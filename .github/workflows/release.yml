@@ -98,9 +98,10 @@ jobs:
       - name: Pack the MSI
         shell: pwsh
         run: pwsh -NoProfile -File .github/scripts/stall-watch.ps1 "Pack" node scripts/release/pack.ts
-      - name: Check that only administrators can write to the install folder
+      - name: Check the installed app and its folder
         shell: pwsh
-        # Installs the MSI, starts the app once, reads the permissions and uninstalls it.
+        # Installs the MSI, starts the app once with another Node in its data folder, reads the
+        # permissions and uninstalls it.
         run: pwsh -NoProfile -File .github/scripts/stall-watch.ps1 "MSI check" node scripts/release/check-msi.ts
       - name: Collect the release files
         run: node scripts/release/release-files.ts collect
@@ -205,12 +206,23 @@ jobs:
     # A tag push only, so "Run workflow" never publishes, even when it is started on a tag.
     if: github.event_name == 'push' && github.ref_type == 'tag'
     runs-on: ubuntu-latest
+    # One at a time, so that no newer release comes out between the check for one and the publishing.
+    concurrency:
+      group: release-publish
+      queue: max
     # Only this job can write, and it runs no code from npm or cargo.
     permissions:
       contents: write        # create the release
       id-token: write        # sign the attestations
       attestations: write    # store them
     steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '24'
+          package-manager-cache: false
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: release
@@ -226,7 +238,10 @@ jobs:
         # gh uploads to a draft and publishes it last, so nobody sees a release without its files.
         # Not under stall-watch.sh: an upload prints nothing and receives nothing, so a slow one
         # would look stalled.
-        run: gh release create "$GITHUB_REF_NAME" --verify-tag --latest --title "$GITHUB_REF_NAME" --notes-file release/notes.md release/files/*
+        # An older release whose run is started again must not take "Latest" from a newer one.
+        run: |
+          latest=$(node scripts/release/release-files.ts latest "$GITHUB_REF_NAME")
+          gh release create "$GITHUB_REF_NAME" --verify-tag --latest="$latest" --title "$GITHUB_REF_NAME" --notes-file release/notes.md release/files/*
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
