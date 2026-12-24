@@ -19,6 +19,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   replies were still queued behind another one on the same connection.
 - The server stays up when its log cannot be written.
 - The embed client and server check that a dialog callback is a function before calling it.
+  `setDialogHandler` throws a `TypeError` for anything else.
 
 ### Fixed (tests -- two e2e tests that proved nothing -- 2026-11-04)
 

@@ -155,6 +155,8 @@ export class SvgEditEmbed {
   }
 
   setDialogHandler (kind: DialogKind, handler: DialogHandler): () => void {
+    // Said here, to the caller. Otherwise the dialog would hang until its timeout.
+    if (typeof handler !== 'function') throw new TypeError('setDialogHandler: the handler must be a function')
     this.dialogHandlers.set(kind, handler)
     void this.call('__registerDialogHandler', [kind])
     return () => {

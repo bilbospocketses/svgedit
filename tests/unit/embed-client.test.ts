@@ -247,6 +247,28 @@ describe('SvgEditEmbed — dialog handlers', () => {
     client.dispose()
   })
 
+  it('setDialogHandler refuses a handler that is not a function, and keeps the one before', async () => {
+    const client = new SvgEditEmbed(iframe, { allowedOrigins: ['https://editor.test'] })
+    fireReady(iframe)
+    await client.ready
+    client.setDialogHandler('confirm', async () => 'kept')
+    const post = iframe.contentWindow!.postMessage as unknown as Mock
+    post.mockClear()
+
+    for (const wrong of [{ handle () {} }, undefined, null]) {
+      expect(() => client.setDialogHandler('confirm', wrong as never)).toThrow(new TypeError('setDialogHandler: the handler must be a function'))
+    }
+    expect(post).not.toHaveBeenCalled()
+
+    const answer = new Promise(resolve => { post.mockImplementationOnce(resolve) })
+    window.dispatchEvent(new MessageEvent('message', {
+      data: { ns: 'svgedit', v: 1, kind: 'dialog-request', id: 98, dialog: 'confirm', args: ['sure?'] },
+      origin: 'https://editor.test', source: iframe.contentWindow
+    }))
+    expect(await answer).toMatchObject({ kind: 'dialog-response', id: 98, response: 'kept' })
+    client.dispose()
+  })
+
   it('setDialogHandler returns an unregister function', () => {
     const client = new SvgEditEmbed(iframe, { allowedOrigins: ['https://editor.test'] })
     const off = client.setDialogHandler('alert', async () => undefined)

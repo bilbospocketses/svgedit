@@ -314,7 +314,7 @@ describe('createServer', () => {
 })
 
 describe('the server process', () => {
-  it('stays up when its log can no longer be written', async () => {
+  const start = async () => {
     const probe = net.createServer()
     probe.listen(0, '127.0.0.1')
     await once(probe, 'listening')
@@ -330,7 +330,27 @@ describe('the server process', () => {
       env: { ...process.env, SVGEDIT_WEB_PORT: String(port), SVGEDIT_DATA_ROOT: dataRoot, SVGEDIT_BIND_HOST: '' },
       stdio: ['ignore', 'pipe', 'pipe']
     })
-    const exited = once(child, 'exit')
+    return { child, exited: once(child, 'exit'), port }
+  }
+
+  it('stays up when nobody reads its output from the start', async () => {
+    const { child, exited, port } = await start()
+    try {
+      child.stdout.destroy() // long before the server prints that it listens
+      let status: number | undefined
+      while (status === undefined && child.exitCode === null) {
+        status = await fetch(`http://127.0.0.1:${port}/healthz`).then(res => res.status, () => undefined)
+      }
+      expect(status).toBe(200)
+      expect(child.exitCode).toBeNull()
+    } finally {
+      child.kill('SIGKILL')
+      await exited
+    }
+  })
+
+  it('stays up when its log can no longer be written', async () => {
+    const { child, exited, port } = await start()
     try {
       let output = ''
       while (!output.includes('listening')) {
