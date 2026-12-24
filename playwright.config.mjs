@@ -35,7 +35,9 @@ export default defineConfig({
     {
       name: 'firefox',
       // The perf specs count browser calls, which are only deterministic in Chromium.
-      testIgnore: '**/perf/**',
+      // The pattern is matched against the whole path, so it names the test folder: a plain
+      // perf folder above the repo must not empty this project.
+      testIgnore: '**/tests/e2e/perf/**',
       use: { ...devices['Desktop Firefox'] }
     }
   ]
