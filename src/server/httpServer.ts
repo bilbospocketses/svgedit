@@ -66,15 +66,20 @@ export function createServer (options: CreateServerOptions = {}): http.Server {
       // The details go to the server's own log, never to the caller.
       console.error('svgedit server: request failed:', err)
       if (res.headersSent) {
-        res.destroy()
+        // The socket, not res: a reply waiting its turn on a shared connection has none yet.
+        req.socket.destroy()
         return
       }
       res.writeHead(500, { 'content-type': 'application/json' })
       res.end('{"error":"Internal server error"}')
     }
     // sirv streams a file into the response with no error listener of its own, so a file
-    // that has gone or cannot be read would end the process.
-    res.on('pipe', source => { source.on('error', fail) })
+    // that has gone or cannot be read would end the process. Nor does anything close the
+    // file when the client goes away before the end of it.
+    res.on('pipe', source => {
+      source.on('error', fail)
+      res.once('close', () => { source.destroy() })
+    })
     void (async () => {
       try {
         if (allowedHosts !== null && !hostAllowed(req, allowedHosts)) {

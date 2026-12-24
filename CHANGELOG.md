@@ -9,11 +9,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Security (launcher packages and scan alerts -- 2026-12-24)
 
-- The launcher uses velopack 1.3.39, which brings zip 9 and clears its five zip advisories.
+- The launcher uses velopack 1.3.39, a pre-release, because the stable 1.2.161 still needs
+  zip 8. It brings zip 9 and clears five zip advisories.
 - The launcher's other Rust packages are updated; none has a known advisory.
 - A failed server request gets a plain 500. The error's details go to the server log only.
 - A request that fails after its reply started has its connection closed. A file that could not
   be read, or a malformed range request, used to end the server.
+- A canceled download no longer leaves its file open in the server.
+- The server stays up when its log cannot be written.
 - The embed client and server check that a dialog callback is a function before calling it.
 
 ### Fixed (tests -- two e2e tests that proved nothing -- 2026-11-04)
