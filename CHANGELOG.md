@@ -19,6 +19,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Dragging a marker or a stop in the gradient editor redraws it at most once per frame. The
   position where the pointer is released is always the one applied.
+- The color picker no longer creates about 2 MB of temporary data each time it redraws its color
+  map in the hue, saturation, value and alpha modes. The colors it draws are unchanged.
 
 ### Added (version scripts -- 2026-12-24)
 
