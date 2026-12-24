@@ -6,7 +6,7 @@
 //
 // Node runs this file as it is, with no packages installed, so a release job needs only Node.
 // Bump and check share SITES: a new place that holds the version is added there once.
-import { readFileSync, writeFileSync } from 'node:fs'
+import { readFileSync, realpathSync, writeFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
@@ -109,11 +109,26 @@ function footer (lines: string[]): number {
   return start
 }
 
+/** The same lines with fenced code blanked, so a sample is never taken for a heading. */
+function withoutFences (lines: string[]): string[] {
+  let open = ''
+  return lines.map(line => {
+    const [, marks = '', rest = ''] = /^ {0,3}(`{3,}|~{3,})(.*)$/.exec(line) ?? []
+    if (open === '') {
+      open = marks
+      return marks === '' ? line : ''
+    }
+    if (marks.startsWith(open) && rest.trim() === '') open = ''
+    return ''
+  })
+}
+
 /** The lines of one changelog section, without blank lines at either end, and where it sits. */
 function section (lines: string[], heading: (line: string) => boolean): { start: number; end: number; body: string[] } | undefined {
-  const start = lines.findIndex(heading)
+  const headings = withoutFences(lines)
+  const start = headings.findIndex(heading)
   if (start === -1) return undefined
-  const next = lines.findIndex((line, i) => i > start && line.startsWith('## '))
+  const next = headings.findIndex((line, i) => i > start && line.startsWith('## '))
   const end = next === -1 ? footer(lines) : next
   const body = lines.slice(start + 1, end)
   while (body[0]?.trim() === '') body.shift()
@@ -126,7 +141,7 @@ const versionHeading = (version: string) => (line: string): boolean => line.star
 /** Moves the Unreleased notes under a dated heading and leaves Unreleased empty. */
 export function releaseChangelog (text: string, version: string, date: string): string {
   const lines = text.split('\n')
-  if (lines.some(versionHeading(version))) throw new Error(`${CHANGELOG}: already has a section for ${version}`)
+  if (withoutFences(lines).some(versionHeading(version))) throw new Error(`${CHANGELOG}: already has a section for ${version}`)
   const notes = section(lines, line => line.trim() === UNRELEASED)
   if (notes === undefined) throw new Error(`${CHANGELOG}: no "${UNRELEASED}" section`)
   const released = [UNRELEASED, '', `## [${version}] - ${date}`, '']
@@ -188,7 +203,8 @@ function main ([command, argument]: string[]): void {
   }
 }
 
-if (process.argv[1] !== undefined && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+// Node resolves symlinks in import.meta.url, so the path it was started with needs the same.
+if (process.argv[1] !== undefined && realpathSync(process.argv[1]) === fileURLToPath(import.meta.url)) {
   try {
     main(process.argv.slice(2))
   } catch (error) {
