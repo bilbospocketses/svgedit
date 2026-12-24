@@ -15,6 +15,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Saving scans the drawing once, however many unused defs refer to each other. One call to
   `removeUnusedDefElems()` now removes them all; it used to take one call per link in the chain.
 
+### Changed (gradient and color pickers -- 2026-12-24)
+
+- Dragging a marker or a stop in the gradient editor redraws it at most once per frame. The
+  position where the pointer is released is always the one applied.
+
 ### Added (version scripts -- 2026-12-24)
 
 - `npm run version:bump` sets the app's version everywhere and dates the Unreleased notes.

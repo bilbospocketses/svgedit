@@ -223,12 +223,25 @@ export class SeGradientEditor extends LitElement {
   @state() accessor _showFocus = false
 
   private _gradIdSuffix = String(Math.floor(Math.random() * 100000))
+  private _drawOnNextFrame = false
 
   override connectedCallback (): void {
     super.connectedCallback()
     if (this.paint) {
       this._initFromPaint(this.paint)
     }
+  }
+
+  /**
+   * Draws once per frame during a drag, which can deliver several pointer moves per frame.
+   * Only the drawing waits: each move stores its value at once, so OK always gets the last one.
+   */
+  protected override async scheduleUpdate (): Promise<void> {
+    if (this._drawOnNextFrame) {
+      await new Promise((resolve) => { requestAnimationFrame(resolve) })
+      this._drawOnNextFrame = false
+    }
+    await super.scheduleUpdate()
   }
 
   private _initFromPaint (p: Paint): void {
@@ -527,6 +540,7 @@ export class SeGradientEditor extends LitElement {
       const rect = container.getBoundingClientRect()
       const x = clamp((ev.clientX - rect.left) / 256, 0, 1)
       const y = clamp((ev.clientY - rect.top) / 256, 0, 1)
+      this._drawOnNextFrame = true
       this._coords = {
         ...this._coords,
         [xKey]: Math.round(x * 1000) / 1000,
@@ -751,6 +765,7 @@ export class SeGradientEditor extends LitElement {
       s.id === id ? { ...s, offset: clamp(offset, 0, 1) } : s
     )
     updated.sort((a, b) => a.offset - b.offset)
+    this._drawOnNextFrame = true
     this._stops = updated
   }
 
