@@ -942,12 +942,80 @@ WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 
 ## Code adapted in this repository
 
-The credits are those in the file headers. jPicker's comes from its original file, which this
-repository no longer holds.
+### path-data-polyfill
 
-- `packages/svgcanvas/core/path-data.ts` is forked from path-data-polyfill by Jaroslaw Foksa,
-  MIT License.
-- `src/editor/extensions/ext-overview_window/dragmove/dragmove.ts` is adapted from
-  [dragmove.js](https://github.com/knadh/dragmove.js), Kailash Nadh (c) 2020, MIT License.
-- `src/editor/components/jgraduate/ColorModel.ts` holds color conversions extracted from
-  jPicker 1.1.6, (c) 2010 Christopher T. Tillman, Digital Magic Productions, Inc., MIT License.
+`packages/svgcanvas/core/path-data.ts` is forked from
+[path-data-polyfill](https://github.com/jarek-foksa/path-data-polyfill).
+
+```
+The MIT License (MIT)
+
+Copyright (c) 2015 Jarosław Foksa
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+```
+
+### dragmove.js
+
+`src/editor/extensions/ext-overview_window/dragmove/dragmove.ts` is adapted from
+[dragmove.js](https://github.com/knadh/dragmove.js).
+
+```
+The MIT License
+
+Copyright (c) 2020 Kailash Nadh. https://nadh.in
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in
+all copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
+THE SOFTWARE.
+```
+
+### jPicker
+
+`src/editor/components/jgraduate/ColorModel.ts` holds color conversions extracted from jPicker
+1.1.6. This is the notice in its original file, which had no longer license text.
+
+```
+jPicker 1.1.6
+
+jQuery Plugin for Photoshop style color picker
+
+Copyright (c) 2010 Christopher T. Tillman
+Digital Magic Productions, Inc. (http://www.digitalmagicpro.com/)
+MIT style license, FREE to use, alter, copy, sell, and especially ENHANCE
+
+Painstakingly ported from John Dyers' excellent work on his own color picker based on the Prototype framework.
+
+John Dyers' website: (http://johndyer.name)
+Color Picker page:   (http://johndyer.name/post/2007/09/PhotoShop-like-JavaScript-Color-Picker.aspx)
+```
