@@ -65,8 +65,8 @@ class SVGMatrixPolyfill {
     return this.multiply(new SVGMatrixPolyfill(cos, sin, -sin, cos, 0, 0))
   }
 
-  flipX () { return this.scale(-1, 1) }
-  flipY () { return this.scale(1, -1) }
+  flipX () { return this.scaleNonUniform(-1, 1) }
+  flipY () { return this.scaleNonUniform(1, -1) }
   skewX (deg: number): SVGMatrixPolyfill {
     const rad = deg * Math.PI / 180
     return this.multiply(new SVGMatrixPolyfill(1, 0, Math.tan(rad), 1, 0, 0))

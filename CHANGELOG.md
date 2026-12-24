@@ -7,6 +7,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed (TypeScript 7 and dependency updates -- 2026-12-24)
+
+- Typechecks and builds run on TypeScript 7.1, installed as `@typescript/native` and
+  called through `npm run tsc`.
+- `typescript` stays on 6.0 for typescript-eslint, which does not accept 7 yet.
+- svg2pdf.js 2.7.0 -> 2.10.0, browser-fs-access 0.38.0 -> 0.39.0, and minor updates to
+  the development tools.
+
+### Security (development dependencies -- 2026-12-24)
+
+- Every open `npm audit` finding is cleared, including minimatch, `@vitest/mocker`,
+  nanoid, parse5 and semver. A katex override covers the one its parent still pins.
+
+### Fixed (tests -- SVGMatrix stand-in flips -- 2026-12-24)
+
+- The unit suite's `flipX()` and `flipY()` each flip one axis; both used to flip two.
+
 ### Fixed (tests -- two e2e tests that proved nothing -- 2026-11-04)
 
 - The "issue 391" e2e test now checks the fix it is named for. It used to
