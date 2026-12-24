@@ -3,7 +3,7 @@ import { spawnSync } from 'node:child_process'
 import { mkdtempSync, rmSync, symlinkSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { fileURLToPath } from 'node:url'
+import { fileURLToPath, pathToFileURL } from 'node:url'
 import { describe, expect, it } from 'vitest'
 import { channelOf, exeName, feedChannel, packageFiles, platformOf } from '../../../../scripts/release/product.js'
 
@@ -55,6 +55,14 @@ describe('starting a script', () => {
       expect(start(join(dir, 'repo')).status).toBe(1)
     } finally {
       rmSync(dir, { recursive: true, force: true })
+    }
+  })
+
+  it('only loads it when another program imports it, whatever that program\'s arguments are', () => {
+    const load = `await import(${JSON.stringify(pathToFileURL(join(REPO, 'scripts/release/release-files.ts')).href)})`
+    for (const args of [[], ['no-such-file']]) {
+      const { status, stdout, stderr } = spawnSync(process.execPath, ['--input-type=module', '-e', load, ...args], { encoding: 'utf8' })
+      expect({ status, stdout, stderr }).toEqual({ status: 0, stdout: '', stderr: '' })
     }
   })
 })

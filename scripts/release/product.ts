@@ -58,12 +58,19 @@ export function appVersion (root: string = ROOT): string {
   return expected
 }
 
-/**
- * Runs `main` when `url` is the file Node was started with, and reports an error in one line. Node
- * resolves symlinks in `url`, so the path it was started with needs the same.
- */
+/** Whether Node was started with the file at `url`, and not with a program that imports it. */
+function isMain (url: string): boolean {
+  try {
+    // Node resolves symlinks in `url`, so the path it was started with needs the same.
+    return realpathSync(process.argv[1] ?? '') === fileURLToPath(url)
+  } catch {
+    return false // Not a file: an argument of the program that imports this one.
+  }
+}
+
+/** Runs `main` when `url` is the file Node was started with, and reports an error in one line. */
 export async function runAsScript (url: string, name: string, main: () => void | Promise<void>): Promise<void> {
-  if (process.argv[1] === undefined || realpathSync(process.argv[1]) !== fileURLToPath(url)) return
+  if (!isMain(url)) return
   try {
     await main()
   } catch (error) {
