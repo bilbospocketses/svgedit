@@ -1,12 +1,13 @@
 // @vitest-environment node
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { dirname, join } from 'node:path'
+import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { RUNTIME, swapRuntime } from '../../../../scripts/release/appimage-runtime.js'
 import { packArguments } from '../../../../scripts/release/pack.js'
-import { VPK_VERSION, checkVpkMatchesCrate, crateVersion, ensureVpk } from '../../../../scripts/release/vpk.js'
+import { VPK_VERSION, checkVpkMatchesCrate, crateVersion } from '../../../../scripts/release/vpk.js'
+import { elf } from './elf-fixture.js'
 
 const REPO = fileURLToPath(new URL('../../../../', import.meta.url))
 let dir: string
@@ -64,41 +65,11 @@ describe('vpk version', () => {
   })
 })
 
-describe('ensureVpk', () => {
-  const install = (creates: boolean) => {
-    const calls: string[][] = []
-    return {
-      calls,
-      run: (file: string, args: string[]): void => {
-        calls.push([file, ...args])
-        const folder = args[args.indexOf('--tool-path') + 1] ?? ''
-        if (!creates) return
-        mkdirSync(folder, { recursive: true })
-        writeFileSync(join(folder, 'vpk'), '')
-      }
-    }
-  }
-
-  it('installs the pinned version once, in a folder of its own', () => {
-    const { calls, run } = install(true)
-    const path = ensureVpk({ cacheDir: dir, platform: 'linux', run })
-    expect(path).toBe(join(dir, 'vpk', VPK_VERSION, 'vpk'))
-    expect(ensureVpk({ cacheDir: dir, platform: 'linux', run })).toBe(path)
-    expect(calls).toEqual([['dotnet', 'tool', 'install', 'vpk', '--version', VPK_VERSION, '--tool-path', dirname(path)]])
-  })
-
-  it('never falls back to another vpk', () => {
-    const { run } = install(false)
-    expect(() => ensureVpk({ cacheDir: dir, platform: 'linux', run })).toThrow('dotnet installed no vpk at')
-  })
-})
-
 describe('AppImage runtime swap', () => {
   const PAYLOAD = 'hsqs and the rest of the filesystem'
-  /** A stand-in AppImage: a script that answers --appimage-offset, padding, then the filesystem. */
-  const appImage = (offset: number, says = String(offset)): string => {
+  const appImage = (...parts: Array<string | Buffer>): string => {
     const file = join(dir, 'app.AppImage')
-    writeFileSync(file, `#!/bin/sh\necho ${says}\nexit 0\n`.padEnd(offset, '#') + PAYLOAD)
+    writeFileSync(file, Buffer.concat(parts.map(part => Buffer.from(part))))
     chmodSync(file, 0o755)
     return file
   }
@@ -108,18 +79,43 @@ describe('AppImage runtime swap', () => {
     expect(RUNTIME.sha256).toMatch(/^[0-9a-f]{64}$/)
   })
 
-  it('replaces the runtime, keeps the filesystem and stays executable', () => {
-    const file = appImage(512)
+  it.each([
+    ['the section table', elf({ sectionEnd: 500 })],
+    ['a section', elf({ sectionEnd: 900, tableStart: 600 })]
+  ])('replaces a runtime that ends with %s, keeps the filesystem and stays executable', (_name, runtime) => {
+    const file = appImage(runtime, PAYLOAD)
     swapRuntime(file, Buffer.from('NEW RUNTIME'))
     expect(readFileSync(file, 'utf8')).toBe(`NEW RUNTIME${PAYLOAD}`)
     expect(statSync(file).mode & 0o777).toBe(0o755)
     expect(readdirSync(dir)).toEqual(['app.AppImage'])
   })
 
-  it.each([['a wrong offset', '100'], ['no number', 'usage']])('changes nothing when the old runtime gives %s', (_name, says) => {
-    const file = appImage(512, says)
+  const whole = elf({ sectionEnd: 500 })
+  const with32Bit = Buffer.from(whole)
+  with32Bit[4] = 1
+  const withoutSections = Buffer.from(whole)
+  withoutSections.writeUInt16LE(0, 0x3c)
+  it.each<[string, Array<string | Buffer>, string]>([
+    ['is empty', [], 'not a 64-bit ELF program'],
+    ['ends inside the header', [whole.subarray(0, 40)], 'not a 64-bit ELF program'],
+    ['is a 32-bit program', [with32Bit, PAYLOAD], 'not a 64-bit ELF program'],
+    ['has no section table', [withoutSections, PAYLOAD], 'no section table'],
+    ['ends inside the section table', [whole.subarray(0, whole.length - 1)], 'ends too early'],
+    ['ends inside a section', [elf({ sectionEnd: 900, tableStart: 600 }).subarray(0, 899)], 'ends too early'],
+    ['has nothing after the runtime', [whole], `no squashfs filesystem at offset ${whole.length}`],
+    ['has something else after the runtime', [whole, 'x', PAYLOAD], `no squashfs filesystem at offset ${whole.length}`]
+  ])('changes nothing when the AppImage %s', (_name, parts, message) => {
+    const file = appImage(...parts)
     const before = readFileSync(file)
-    expect(() => { swapRuntime(file, Buffer.from('NEW RUNTIME')) }).toThrow('no squashfs filesystem at offset')
+    expect(() => { swapRuntime(file, Buffer.from('NEW RUNTIME')) }).toThrow(message)
     expect(readFileSync(file).equals(before)).toBe(true)
+    expect(readdirSync(dir)).toEqual(['app.AppImage'])
+  })
+
+  it('never runs the AppImage', () => {
+    const ran = join(dir, 'ran')
+    const file = appImage(`#!/bin/sh\ntouch '${ran}'\necho 512\nexit 0\n`.padEnd(512, '#'), PAYLOAD)
+    expect(() => { swapRuntime(file, Buffer.from('NEW RUNTIME')) }).toThrow('not a 64-bit ELF program')
+    expect(existsSync(ran)).toBe(false)
   })
 })

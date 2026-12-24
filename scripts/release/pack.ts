@@ -10,7 +10,7 @@ import { parseArgs } from 'node:util'
 import { RUNTIME, swapRuntime } from './appimage-runtime.ts'
 import { fetchVerified } from './download.ts'
 import { PRODUCT, ROOT, appVersion, exeName, feedChannel, outFolders, packageFiles, platformOf, runAsScript, type Platform } from './product.ts'
-import { VPK_VERSION, checkVpkMatchesCrate, crateVersion, ensureVpk } from './vpk.ts'
+import { VPK_VERSION, checkVpkMatchesCrate, crateVersion, installVpk } from './vpk.ts'
 
 export interface PackOptions {
   platform: Platform
@@ -45,7 +45,7 @@ await runAsScript(import.meta.url, 'pack', async () => {
   const { cache, stage, packages } = outFolders(values.out)
   const version = appVersion()
   checkVpkMatchesCrate(VPK_VERSION, crateVersion(readFileSync(join(ROOT, 'launcher', 'Cargo.lock'), 'utf8')))
-  const vpk = ensureVpk({ cacheDir: cache, platform })
+  const vpk = await installVpk({ cacheDir: cache, platform })
 
   // vpk reads older packages it finds here, and would build an update from them.
   rmSync(packages, { recursive: true, force: true })

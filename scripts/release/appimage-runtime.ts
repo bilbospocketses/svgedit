@@ -3,7 +3,6 @@
 // Older runtimes need libfuse2 on the machine, which current Ubuntu, Fedora and Arch no longer
 // install. vpk now brings one that does not, but it is an unversioned build. This one is a dated,
 // signed release, so we know what starts first, and a vpk update cannot change it.
-import { execFileSync } from 'node:child_process'
 import { chmodSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
 
 /**
@@ -17,13 +16,33 @@ export const RUNTIME = {
 
 const SQUASHFS_MAGIC = 'hsqs'
 
-/** Where the filesystem starts, which is also the old runtime's size. The old runtime says so itself. */
-function filesystemOffset (appImage: string, bytes: Buffer): number {
-  const answer = execFileSync(appImage, ['--appimage-offset'], { encoding: 'utf8' }).trim()
-  const offset = Number(answer)
-  if (!Number.isInteger(offset) || bytes.toString('latin1', offset, offset + SQUASHFS_MAGIC.length) !== SQUASHFS_MAGIC) {
-    throw new Error(`${appImage}: no squashfs filesystem at offset "${answer}"`)
+/**
+ * How long an ELF program is, read from its header and section table. The runtime finds the
+ * filesystem behind itself the same way.
+ */
+function elfLength (name: string, bytes: Buffer): number {
+  const HEADER = 64
+  const ENTRY = 64
+  const CLASS_64_LITTLE_ENDIAN = '\x7fELF\x02\x01'
+  const NOBITS = 8 // a section that takes no room in the file
+  if (bytes.length < HEADER || !bytes.toString('latin1', 0, HEADER).startsWith(CLASS_64_LITTLE_ENDIAN)) throw new Error(`${name}: not a 64-bit ELF program`)
+  const number = (at: number): number => Number(bytes.readBigUInt64LE(at))
+  const table = number(0x28)
+  const count = bytes.readUInt16LE(0x3c)
+  if (count === 0 || bytes.readUInt16LE(0x3a) !== ENTRY) throw new Error(`${name}: no section table`)
+  let end = table + count * ENTRY
+  if (end > bytes.length) throw new Error(`${name}: the file ends too early`)
+  for (let at = table; at < table + count * ENTRY; at += ENTRY) {
+    if (bytes.readUInt32LE(at + 4) !== NOBITS) end = Math.max(end, number(at + 0x18) + number(at + 0x20))
   }
+  if (end > bytes.length) throw new Error(`${name}: the file ends too early`)
+  return end
+}
+
+/** Where the filesystem starts. The AppImage is only read: running it would run a runtime nobody pinned. */
+function filesystemOffset (name: string, bytes: Buffer): number {
+  const offset = elfLength(name, bytes)
+  if (bytes.toString('latin1', offset, offset + SQUASHFS_MAGIC.length) !== SQUASHFS_MAGIC) throw new Error(`${name}: no squashfs filesystem at offset ${offset}`)
   return offset
 }
 

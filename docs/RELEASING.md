@@ -164,11 +164,38 @@ Dependabot does not see these. Each is written in one place:
 
 | What | Where | How to update |
 | --- | --- | --- |
-| vpk, Velopack's packaging tool | `scripts/release/vpk.ts` | Match the `velopack` crate in `launcher/Cargo.lock`. A unit test fails when vpk is older than the crate |
+| vpk, Velopack's packaging tool | `scripts/release/vpk.ts` | Match the `velopack` crate in `launcher/Cargo.lock`. A unit test fails when vpk is older than the crate. Take the hash as shown below |
 | Node | `scripts/release/seed-node.ts` | Take both hashes from `SHASUMS256.txt.asc` in `https://nodejs.org/dist/<version>/`, after checking its signature against [the release keys](https://github.com/nodejs/release-keys) |
 | AppImage runtime | `scripts/release/appimage-runtime.ts` | Use a dated release of [type2-runtime](https://github.com/AppImage/type2-runtime/releases), never `continuous`. Check `runtime-x86_64.sig` |
 
-A new vpk can change the MSI. Read its release notes, and do a dry run.
+A new vpk can change the MSI. Read its release notes, and do a dry run. To get its hash:
+
+```bash
+version=1.3.39-g8d2844f
+curl -fsSO https://api.nuget.org/v3-flatcontainer/vpk/$version/vpk.$version.nupkg
+dotnet nuget verify --all vpk.$version.nupkg
+openssl dgst -sha512 -binary vpk.$version.nupkg | base64 -w0
+curl -fsS --compressed https://api.nuget.org/v3/registration5-gz-semver2/vpk/$version.json
+sha256sum vpk.$version.nupkg
+```
+
+The second `curl` prints a `catalogEntry` address. Open it: its `packageHash` must equal the SHA-512
+above, and it must list no dependencies. A dependency would need a pin of its own. Then put the
+SHA-256 in `vpk.ts`.
+
+### What a build checks
+
+The release scripts check every program they download against its pinned SHA-256 before it runs or
+goes into a package. A cached copy is checked again each time. vpk is also installed again for each
+build, from the checked package only, so an earlier install is never used.
+
+These are trusted without a pin of ours:
+
+- the tools on GitHub's runners, and what they install: Rust through `rustup`, and apt packages
+- the actions, which are pinned by commit, and the Node and .NET SDK that two of them install
+
+npm and Cargo check their packages against the hashes in `package-lock.json` and
+`launcher/Cargo.lock`.
 
 ## App icon
 
