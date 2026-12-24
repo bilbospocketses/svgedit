@@ -67,6 +67,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Flip Horizontal mirrors left to right only. It used to flip top to bottom as well.
 - Flip Vertical mirrors top to bottom. It used to do nothing.
+- Dragged, rotated, scaled and grouped shapes flip in place, as seen on screen. They used
+  to jump sideways, distort or flip along the wrong axis.
+- Flipping a rotated shape reverses the sign of its angle, and the angle field shows it.
+  Flipping the same way twice restores the original.
+- Text, images and groups hold a flip in a `matrix()` transform. So do shapes with a clip
+  path, a mask, or a fill or stroke that cannot be mirrored by itself.
+- Undoing a flip, or a resize that turned a shape over, brings back its gradient fill and
+  stroke, also after a save. Redo brings back the mirrored ones.
+
+### Fixed (moving and editing paths -- 2026-12-24)
+
+- Each arrow-key press moves a path by the full step. After the first press, the next ones
+  used to start again from the original position.
+- A reopened drawing's paths can be edited point by point again. The editor saves paths
+  with relative commands, and opening one left them relative, which put the grips in the
+  wrong places. Opening a drawing makes them absolute.
+- Undoing an arrow-key move keeps the rotation or flip a shape had before the move.
+- A path with relative, horizontal, vertical or arc segments keeps its shape when a
+  rotation or skew is written into its points.
 
 ### Changed (TypeScript 7 and dependency updates -- 2026-12-24)
 
