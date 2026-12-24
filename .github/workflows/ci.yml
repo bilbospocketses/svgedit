@@ -1,7 +1,7 @@
 # CI: build + unit on every push/PR, then e2e shards in parallel.
 #
 # Three jobs:
-#   build-and-unit  -- American spelling, lint, typecheck, build, vitest, upload dist/editor artifact
+#   build-and-unit  -- American spelling, version check, lint, typecheck, build, vitest, upload dist/editor artifact
 #   e2e-chromium    -- download artifact, run e2e --project chromium (in Playwright container)
 #   e2e-firefox     -- download artifact, run e2e --project firefox (in Playwright container)
 #
