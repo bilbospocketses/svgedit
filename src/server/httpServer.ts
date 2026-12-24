@@ -62,6 +62,35 @@ export function createServer (options: CreateServerOptions = {}): http.Server {
     options.allowedHosts === null ? null : new Set(options.allowedHosts ?? DEFAULT_ALLOWED_HOSTS)
 
   return http.createServer((req, res) => {
+    const fail = (err: unknown): void => {
+      // The details go to the server's own log, never to the caller.
+      console.error('svgedit server: request failed:', err)
+      if (res.headersSent) {
+        // The socket, not res: a reply waiting its turn on a shared connection has none yet.
+        req.socket.destroy()
+        return
+      }
+      res.writeHead(500, { 'content-type': 'application/json' })
+      res.end('{"error":"Internal server error"}')
+    }
+    // sirv streams a file into the response with no error listener of its own, so a file
+    // that has gone or cannot be read would end the process. Nor does anything close the
+    // file when the client goes away before the end of it. The connection is watched as well
+    // as the reply, because Node 22 never closes a reply still queued behind another one.
+    res.on('pipe', source => {
+      source.on('error', fail)
+      const { socket } = req
+      const close = (): void => {
+        socket.off('close', close)
+        source.destroy()
+      }
+      if (socket.destroyed) {
+        close()
+        return
+      }
+      socket.setMaxListeners(0) // one per unfinished file, and a client may queue many
+      for (const emitter of [socket, res, source]) emitter.once('close', close)
+    })
     void (async () => {
       try {
         if (allowedHosts !== null && !hostAllowed(req, allowedHosts)) {
@@ -78,8 +107,7 @@ export function createServer (options: CreateServerOptions = {}): http.Server {
           res.end('Not Found')
         })
       } catch (err) {
-        res.writeHead(500, { 'content-type': 'application/json' })
-        res.end(JSON.stringify({ error: err instanceof Error ? err.message : String(err) }))
+        fail(err)
       }
     })()
   })
