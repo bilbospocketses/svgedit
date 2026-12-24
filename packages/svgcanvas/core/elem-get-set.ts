@@ -17,6 +17,7 @@ import {
 } from './units.js'
 import { getParents } from '../common/util.js'
 import { isSafeImageHref } from './sanitize.js'
+import { findSameGradient } from './same-gradient.js'
 import { warn } from '../common/logger.js'
 
 import type { ISvgCanvas } from './svgcanvas-types.js'
@@ -439,8 +440,11 @@ const setGradientMethod = (type: 'fill' | 'stroke'): void => {
   const canvas = svgCanvas
   let grad = canvas[type + 'Grad']
   if (!grad) { return }
-  const duplicateGrad = findDuplicateGradient(grad as SVGGradientElement)
   const defs = findDefs()
+  const duplicateGrad = findSameGradient(
+    grad as SVGGradientElement,
+    defs.querySelectorAll<SVGGradientElement>('linearGradient, radialGradient')
+  )
   if (!duplicateGrad) {
     grad = svgCanvas.getDOMDocument().importNode(grad, true)
     defs.append(grad)
@@ -449,86 +453,6 @@ const setGradientMethod = (type: 'fill' | 'stroke'): void => {
     grad = duplicateGrad
   }
   svgCanvas.setColor(type, `url(#${grad.id})`)
-}
-
-/**
-* Check if exact gradient already exists.
-*/
-const findDuplicateGradient = (grad: SVGGradientElement | null): SVGGradientElement | null => {
-  if (!grad) {
-    return null
-  }
-  if (!['linearGradient', 'radialGradient'].includes(grad.tagName)) {
-    return null
-  }
-  const defs = findDefs()
-  const existingGrads = defs.querySelectorAll('linearGradient, radialGradient')
-  let i = existingGrads.length
-  const radAttrs = ['r', 'cx', 'cy', 'fx', 'fy'] as const
-  while (i--) {
-    const og = existingGrads[i]
-    if (!og) { continue }
-    if (og.tagName !== grad.tagName) {
-      continue
-    }
-    if (grad.tagName === 'linearGradient') {
-      if (grad.getAttribute('x1') !== og.getAttribute('x1') ||
-        grad.getAttribute('y1') !== og.getAttribute('y1') ||
-        grad.getAttribute('x2') !== og.getAttribute('x2') ||
-        grad.getAttribute('y2') !== og.getAttribute('y2')
-      ) {
-        continue
-      }
-    } else {
-      const gradAttrs: Record<string, number> = {
-        r: Number(grad.getAttribute('r')),
-        cx: Number(grad.getAttribute('cx')),
-        cy: Number(grad.getAttribute('cy')),
-        fx: Number(grad.getAttribute('fx')),
-        fy: Number(grad.getAttribute('fy'))
-      }
-      const ogAttrs: Record<string, number> = {
-        r: Number(og.getAttribute('r')),
-        cx: Number(og.getAttribute('cx')),
-        cy: Number(og.getAttribute('cy')),
-        fx: Number(og.getAttribute('fx')),
-        fy: Number(og.getAttribute('fy'))
-      }
-
-      let diff = false
-      radAttrs.forEach((attr) => {
-        if (gradAttrs[attr] !== ogAttrs[attr]) { diff = true }
-      })
-
-      if (diff) { continue }
-    }
-
-    const stops = grad.getElementsByTagNameNS(NS.SVG, 'stop')
-    const ostops = og.getElementsByTagNameNS(NS.SVG, 'stop')
-
-    if (stops.length !== ostops.length) {
-      continue
-    }
-
-    let j = stops.length
-    while (j--) {
-      const stop = stops[j]
-      const ostop = ostops[j]
-      if (!stop || !ostop) { break }
-
-      if (stop.getAttribute('offset') !== ostop.getAttribute('offset') ||
-        stop.getAttribute('stop-opacity') !== ostop.getAttribute('stop-opacity') ||
-        stop.getAttribute('stop-color') !== ostop.getAttribute('stop-color')) {
-        break
-      }
-    }
-
-    if (j === -1) {
-      return og as SVGGradientElement
-    }
-  }
-
-  return null
 }
 
 /**

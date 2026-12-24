@@ -15,6 +15,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Saving scans the drawing once, however many unused defs refer to each other. One call to
   `removeUnusedDefElems()` now removes them all; it used to take one call per link in the chain.
 
+### Fixed (lost gradient edits -- 2026-12-24)
+
+- Changing only a gradient's spread method, angle or ellipticity now applies. The editor used to
+  reuse the old gradient, because it compared only the coordinates and stops.
+- OK in the gradient editor keeps a loaded gradient exactly as it was, unless the gradient itself
+  was edited. That includes what the editor cannot show, such as a transform on a linear gradient.
+
 ### Changed (gradient and color pickers -- 2026-12-24)
 
 - Dragging a marker or a stop in the gradient editor redraws it at most once per frame. The

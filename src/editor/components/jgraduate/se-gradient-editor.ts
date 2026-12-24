@@ -224,11 +224,14 @@ export class SeGradientEditor extends LitElement {
 
   private _gradIdSuffix = String(Math.floor(Math.random() * 100000))
   private _drawOnNextFrame = false
+  /** The gradient the editor would build from the opened paint, before any edit. */
+  private _unedited = ''
 
   override connectedCallback (): void {
     super.connectedCallback()
     if (this.paint) {
       this._initFromPaint(this.paint)
+      if (this._type !== 'solidColor') this._unedited = this._buildGradient().outerHTML
     }
   }
 
@@ -888,6 +891,17 @@ export class SeGradientEditor extends LitElement {
       return paint
     }
 
+    const built = this._buildGradient()
+    // The original can hold what this editor cannot show, such as a transform on a linear
+    // gradient, so hand it back unless the gradient was edited.
+    const original = this.paint?.[this._type]
+    const gradient = original && built.outerHTML === this._unedited ? original : built
+    const paint = new SvgCanvas.Paint({ [this._type]: gradient })
+    paint.alpha = this._opacity
+    return paint
+  }
+
+  private _buildGradient (): SVGElement {
     const gradTag = this._type === 'linearGradient' ? 'linearGradient' : 'radialGradient'
     const gradEl = document.createElementNS(SVG_NS, gradTag)
 
@@ -920,10 +934,6 @@ export class SeGradientEditor extends LitElement {
       gradEl.appendChild(stopEl)
     }
 
-    const paint = gradTag === 'linearGradient'
-      ? new SvgCanvas.Paint({ linearGradient: gradEl as SVGLinearGradientElement })
-      : new SvgCanvas.Paint({ radialGradient: gradEl as SVGRadialGradientElement })
-    paint.alpha = this._opacity
-    return paint
+    return gradEl
   }
 }
