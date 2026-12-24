@@ -15,7 +15,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A failed server request gets a plain 500. The error's details go to the server log only.
 - A request that fails after its reply started has its connection closed. A file that could not
   be read, or a malformed range request, used to end the server.
-- A canceled download no longer leaves its file open in the server.
+- A canceled download no longer leaves its file open in the server. That includes files whose
+  replies were still queued behind another one on the same connection.
 - The server stays up when its log cannot be written.
 - The embed client and server check that a dialog callback is a function before calling it.
 

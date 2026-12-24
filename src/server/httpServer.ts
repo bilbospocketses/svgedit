@@ -75,10 +75,21 @@ export function createServer (options: CreateServerOptions = {}): http.Server {
     }
     // sirv streams a file into the response with no error listener of its own, so a file
     // that has gone or cannot be read would end the process. Nor does anything close the
-    // file when the client goes away before the end of it.
+    // file when the client goes away before the end of it. The connection is watched as well
+    // as the reply, because Node 22 never closes a reply still queued behind another one.
     res.on('pipe', source => {
       source.on('error', fail)
-      res.once('close', () => { source.destroy() })
+      const { socket } = req
+      const close = (): void => {
+        socket.off('close', close)
+        source.destroy()
+      }
+      if (socket.destroyed) {
+        close()
+        return
+      }
+      socket.setMaxListeners(0) // one per unfinished file, and a client may queue many
+      for (const emitter of [socket, res, source]) emitter.once('close', close)
     })
     void (async () => {
       try {

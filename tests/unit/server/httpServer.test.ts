@@ -23,6 +23,60 @@ function listen (server: ReturnType<typeof createServer>): Promise<number> {
     server.listen(0, '127.0.0.1', () => { resolve((server.address() as AddressInfo).port) })
   })
 }
+const get = (url: string): string => `GET ${url} HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n`
+
+/**
+ * Requests a large file `count` times at once on one connection, which queues every reply but
+ * the first, and closes the connection when all of them are stuck partway. Returns the file
+ * streams as they are once the server has seen the connection close.
+ */
+async function leaveMidDownload (count: number, afterPipe?: (res: ServerResponse) => void): Promise<fs.ReadStream[]> {
+  const staticDir = staticFixture()
+  const file = path.join(staticDir, 'big.bin')
+  fs.writeFileSync(file, Buffer.alloc(16 * 1024 * 1024))
+  const sources: fs.ReadStream[] = []
+  let allStuck = (): void => {}
+  const stuck = new Promise<void>(resolve => { allStuck = resolve })
+  const server = createServer({
+    staticDir,
+    apiHandlers: [(_req: IncomingMessage, res: ServerResponse) => {
+      const source = fs.createReadStream(file)
+      sources.push(source)
+      source.on('pause', () => {
+        if (sources.length === count && sources.every(each => each.isPaused())) allStuck()
+      })
+      source.pipe(res)
+      afterPipe?.(res)
+      return Promise.resolve(true)
+    }]
+  })
+  const port = await listen(server)
+  try {
+    const connected = once(server, 'connection') as Promise<[net.Socket]>
+    const client = net.connect(port, '127.0.0.1') // never reads, so no reply can finish
+    client.write(get('/big.bin').repeat(count))
+    const [socket] = await connected
+    const socketClosed = new Promise(resolve => { socket.once('close', resolve) })
+    await stuck
+    client.destroy()
+    await socketClosed
+    return sources
+  } finally {
+    closeServer(server)
+  }
+}
+
+/** Fails at once on a stream nobody closed, then waits for the files themselves to close. */
+async function expectClosedEarly (sources: fs.ReadStream[]): Promise<void> {
+  try {
+    expect(sources.map(source => source.destroyed)).toEqual(sources.map(() => true))
+    await Promise.all(sources.map(source => source.closed || once(source, 'close')))
+    expect(sources.map(source => source.readableEnded)).toEqual(sources.map(() => false))
+  } finally {
+    for (const source of sources) source.destroy()
+  }
+}
+
 afterEach(() => {
   while (tmpDirs.length > 0) {
     const dir = tmpDirs.pop()
@@ -151,6 +205,88 @@ describe('createServer', () => {
       await closed
       expect(source.readableEnded).toBe(false) // closed early, not read to the end
     } finally {
+      closeServer(server)
+    }
+  })
+
+  it('closes the files of queued replies too when the client leaves', async () => {
+    const sources = await leaveMidDownload(2)
+    expect(sources).toHaveLength(2)
+    await expectClosedEarly(sources)
+  })
+
+  it('closes the file with the connection when the reply never reports its end', async () => {
+    // Node 22 never closes a queued reply. Newer versions do, so that is staged here.
+    await expectClosedEarly(await leaveMidDownload(1, res => { res.removeAllListeners('close') }))
+  })
+
+  it('closes a file that is sent only after the client has left', async () => {
+    const staticDir = staticFixture()
+    let arrived = (): void => {}
+    const requested = new Promise<void>(resolve => { arrived = resolve })
+    let piped = (_source: fs.ReadStream): void => {}
+    const late = new Promise<fs.ReadStream>(resolve => { piped = resolve })
+    const server = createServer({
+      staticDir,
+      apiHandlers: [async (req: IncomingMessage, res: ServerResponse) => {
+        const left = new Promise(resolve => { req.socket.once('close', resolve) })
+        arrived()
+        await left
+        const source = fs.createReadStream(path.join(staticDir, 'index.html'))
+        source.pipe(res)
+        piped(source)
+        return true
+      }]
+    })
+    const port = await listen(server)
+    try {
+      const client = net.connect(port, '127.0.0.1')
+      client.write(get('/'))
+      await requested
+      client.destroy()
+      await expectClosedEarly([await late])
+    } finally {
+      closeServer(server)
+    }
+  })
+
+  // Twenty is past the ten listeners at which Node warns of a leak.
+  it.each([
+    { order: 'one after another', batches: 20, perBatch: 1 },
+    { order: 'all at once', batches: 1, perBatch: 20 }
+  ])('leaves no listeners on a connection that asks for many files, $order', async ({ batches, perBatch }) => {
+    const warnings: Error[] = []
+    const onWarning = (warning: Error): void => { warnings.push(warning) }
+    process.on('warning', onWarning)
+    let replies: Array<Promise<unknown>> = []
+    let batchArrived = (): void => {}
+    const server = createServer({
+      staticDir: staticFixture(),
+      apiHandlers: [(_req: IncomingMessage, res: ServerResponse) => {
+        replies.push(once(res, 'close'))
+        if (replies.length === perBatch) batchArrived()
+        return Promise.resolve(false)
+      }]
+    })
+    const port = await listen(server)
+    const client = net.connect(port, '127.0.0.1')
+    try {
+      const [socket] = await once(server, 'connection') as [net.Socket]
+      const before = socket.listenerCount('close')
+      client.resume()
+      for (let i = 0; i < batches; i++) {
+        replies = []
+        const arrived = new Promise<void>(resolve => { batchArrived = resolve })
+        client.write(get('/').repeat(perBatch))
+        await arrived
+        await Promise.all(replies)
+      }
+      expect(socket.destroyed).toBe(false)
+      expect(socket.listenerCount('close')).toBe(before)
+      expect(warnings).toEqual([])
+    } finally {
+      process.off('warning', onWarning)
+      client.destroy()
       closeServer(server)
     }
   })
