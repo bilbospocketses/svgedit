@@ -13,8 +13,6 @@ import { installPerfCounters, measure } from './perf-instrument.js'
  * no canvas `getContext`/`toDataURL`, so the encode never runs there.
  */
 test.describe('perf #81: grid memoizes the canvas redraw for an unchanged zoom', () => {
-  test.skip(({ browserName }) => browserName !== 'chromium', 'deterministic call counts; chromium only')
-
   test.beforeEach(async ({ page }) => {
     await installPerfCounters(page)
     await visitAndApproveStorage(page)

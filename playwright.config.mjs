@@ -34,6 +34,8 @@ export default defineConfig({
     },
     {
       name: 'firefox',
+      // The perf specs count browser calls, which are only deterministic in Chromium.
+      testIgnore: '**/perf/**',
       use: { ...devices['Desktop Firefox'] }
     }
   ]

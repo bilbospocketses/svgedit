@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed (tests -- perf specs run on Chromium only -- 2026-12-24)
+
+- The three perf specs belong to the Chromium e2e run alone, so the Firefox run lists no skips.
+
 ### Fixed (tests -- two e2e tests that proved nothing -- 2026-11-04)
 
 - The "issue 391" e2e test now checks the fix it is named for. It used to
