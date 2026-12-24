@@ -1,0 +1,144 @@
+# Releasing svgedit
+
+A release is a label on a pull request. Two workflows do the rest:
+
+1. Merge a PR with the label `release:beta` or `release:stable`.
+2. `auto-release.yml` opens a PR titled `chore: bump to vX.Y.Z`. It sets the version everywhere,
+   dates the changelog's Unreleased notes, and merges by itself when CI is green.
+3. That merge makes `auto-release.yml` tag the commit `vX.Y.Z`.
+4. The tag starts `release.yml`, which builds the packages and publishes the GitHub release.
+
+A PR without either label releases nothing. Its notes wait under `## [Unreleased]`.
+
+Never bump a version or push a `v*` tag by hand. Tags are protected: nobody can move or delete
+one, so a bad tag uses up its version number.
+
+## Which version comes next
+
+| Now | `release:beta` | `release:stable` |
+| --- | --- | --- |
+| `7.4.1` | `7.4.2-beta.1` | `7.4.2` |
+| `7.4.2-beta.1` | `7.4.2-beta.2` | `7.4.2` |
+
+For any other number, such as `7.5.0`, open the bump PR yourself:
+
+```bash
+npm run version:bump 7.5.0
+```
+
+Commit every file it changed with the subject `chore: bump to v7.5.0`, and open the PR with the
+same title. The merge is tagged like any other bump. Only `X.Y.Z` and `X.Y.Z-beta.N` are accepted.
+
+## One-time setup
+
+The repository owner does this once, before the first release.
+
+1. **Create a GitHub App** (Settings > Developer settings > GitHub Apps). It needs no webhook, and
+   two repository permissions: **Contents: read and write** and **Pull requests: read and write**.
+   Install it on this repository only.
+2. **Add two secrets** (repository Settings > Secrets and variables > Actions):
+   - `RELEASE_APP_ID`: the app's ID.
+   - `RELEASE_APP_PRIVATE_KEY`: a private key made on the app's page, the whole `.pem` text.
+3. **Create the two labels:**
+
+   ```bash
+   gh label create release:beta --color FBCA04 --description "Merging this PR releases a beta"
+   gh label create release:stable --color 0E8A16 --description "Merging this PR releases a stable version"
+   ```
+
+The app is needed because GitHub starts no workflow for what the built-in `GITHUB_TOKEN` does: the
+bump PR would get no CI, and the tag no build. GitHub also signs the commits an app makes through
+its API, and `master` takes only signed commits.
+
+Without the secrets, ordinary merges still pass. A merge that asks for a release fails, and the
+error names the missing secret.
+
+## What a release contains
+
+| File | For |
+| --- | --- |
+| `SvgEdit-stable.msi` | Windows. Installs for all users, in `C:\Program Files\SvgEdit` |
+| `SvgEdit-stable-Portable.zip` | Windows, without installing |
+| `SvgEdit-linux-stable.AppImage` | Linux |
+| `SvgEdit-<version>-*-full.nupkg`, `releases.*.json` | Velopack's update files, one set per system |
+| `SHA256SUMS` | Checksums of all of the above |
+
+A beta has `beta` in place of `stable`. Every package carries its own Node, so users install
+nothing else. The packages are not code-signed, so Windows SmartScreen warns about the MSI.
+
+Each file has a build attestation, which proves that this repository's workflow made it:
+
+```bash
+gh attestation verify SvgEdit-stable.msi --repo bilbospocketses/svgedit
+```
+
+No release is marked as a pre-release, not even a beta. Velopack's GitHub source skips releases
+with that mark, so beta users would never be offered one.
+
+## Dry run
+
+A dry run builds the same files from any branch and publishes nothing:
+
+```bash
+gh workflow run release.yml --ref <branch>
+gh run watch
+gh run download --name release
+```
+
+GitHub offers this only once `release.yml` is on `master`. Do one before the first release, and
+after any change to `scripts/release/`, `launcher/` or the workflow. CI builds no package, so a dry
+run is the only check of the MSI. Install the MSI on a clean Windows machine and start the
+AppImage on a clean Linux one.
+
+## Build a package by hand
+
+On the system the package is for, with Rust, the .NET SDK and, on Linux, `mksquashfs`:
+
+```bash
+npm ci
+npm run build
+npm run build:launcher -- --locked --target x86_64-unknown-linux-musl
+node scripts/release/stage.ts
+node scripts/release/pack.ts
+```
+
+On Windows the target is `x86_64-pc-windows-msvc`. The packages land in `out/packages/`. On Linux
+without a musl linker, `--target x86_64-unknown-linux-gnu` on both commands makes a package that is
+good enough to test, but it needs this machine's glibc or newer, so don't ship it.
+
+## When a release fails
+
+Nothing is published until every build has passed. `gh run list --workflow release.yml` and
+`gh run list --workflow auto-release.yml` show what stopped.
+
+- **The PR was merged without its label.** Add the label to the merged PR, then re-run the
+  `Auto Release` run of its merge.
+- **The secrets are missing.** Add them, then re-run the failed `Auto Release` run.
+- **The bump PR does not merge.** If CI failed, fix the cause on `master` first. Then re-run the
+  `Auto Release` run that opened the PR. It moves the same PR to a fresh commit on the newest
+  `master`, which also clears a changelog conflict.
+- **The tag job failed.** Re-run it. It makes the tag only if it is missing, and only if every
+  file holds that version.
+- **A build failed for a temporary reason,** such as a download that stopped. Re-run the failed jobs
+  of the `Release` run. Finished builds are kept.
+- **A build failed because of the code.** That version is used up. Fix it in a PR with a release
+  label, and the next version goes out. The changelog section of the failed version stays.
+
+**A published release is bad.** Don't delete it, because some users already have it. Release a fix.
+To take the bad one out of the "Latest" spot until then:
+
+```bash
+gh release edit vX.Y.Z --prerelease
+```
+
+## Pinned versions
+
+Dependabot does not see these. Each is written in one place:
+
+| What | Where | How to update |
+| --- | --- | --- |
+| vpk, Velopack's packaging tool | `scripts/release/vpk.ts` | Match the `velopack` crate in `launcher/Cargo.lock`. A unit test fails when vpk is older than the crate |
+| Node | `scripts/release/seed-node.ts` | Take both hashes from `SHASUMS256.txt.asc` in `https://nodejs.org/dist/<version>/`, after checking its signature against [the release keys](https://github.com/nodejs/release-keys) |
+| AppImage runtime | `scripts/release/appimage-runtime.ts` | Use a dated release of [type2-runtime](https://github.com/AppImage/type2-runtime/releases), never `continuous`. Check `runtime-x86_64.sig` |
+
+A new vpk can change the MSI. Read its release notes, and do a dry run.

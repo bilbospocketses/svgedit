@@ -7,6 +7,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added (Windows and Linux packages -- 2026-12-24)
+
+- svgedit now builds as a Windows MSI, a Windows portable ZIP and a Linux AppImage. Each one
+  carries its own Node, so nothing else needs to be installed.
+- The MSI installs for all users, in `C:\Program Files\SvgEdit`. The AppImage starts on systems
+  without libfuse2, such as current Ubuntu, Fedora and Arch.
+
+### Added (release pipeline -- 2026-12-24)
+
+- Merging a PR labeled `release:beta` or `release:stable` opens the version bump PR, tags its
+  merge, builds the packages and publishes the GitHub release.
+- A release has `SHA256SUMS` and build attestations. The packages are not code-signed.
+- `release.yml` can also be run by hand from any branch. It then builds everything and publishes
+  nothing.
+- `docs/RELEASING.md` covers the flow, the one-time setup and what to do when a release fails.
+
 ### Added (version scripts -- 2026-12-24)
 
 - `npm run version:bump` sets the app's version everywhere and dates the Unreleased notes.
