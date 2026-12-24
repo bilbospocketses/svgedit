@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed (vite 8, vitest 5, jsdom 31 -- 2026-12-24)
+
+- The editor builds with vite 8. `Editor.js` is about a third smaller, `iife-Editor.js` about half.
+- The unit suite runs on vitest 5 and jsdom 31.2. jsdom 31.3 waits for the next vitest release.
+- Undo commands name their own type. The undo handler read class names, which vite 8 shortens,
+  so undo would have stopped restoring the canvas size and the layer list.
+
 ### Fixed (flip buttons -- 2026-12-24)
 
 - Flip Horizontal mirrors left to right only. It used to flip top to bottom as well.
@@ -16,7 +23,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Typechecks and builds run on TypeScript 7.1, installed as `@typescript/native` and
   called through `npm run tsc`.
-- Development needs Node 22.18 or newer. The built server still runs on Node 20.
+- Development needs Node 22.22.2+, 24.15+ or 26+. The built server still runs on Node 20.
 - `typescript` stays on 6.0 for typescript-eslint, which does not accept 7 yet.
 - svg2pdf.js 2.7.0 -> 2.10.0, browser-fs-access 0.38.0 -> 0.39.0, and minor updates to
   the development tools.
