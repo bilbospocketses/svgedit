@@ -127,6 +127,34 @@ export const updateClipPath = (attr: string, tx: number, ty: number, elem?: Elem
   return attr
 }
 
+const GEOMETRY_ATTRS: Record<string, string[]> = {
+  line: ['x1', 'y1', 'x2', 'y2'],
+  circle: ['cx', 'cy', 'r'],
+  ellipse: ['cx', 'cy', 'rx', 'ry'],
+  foreignObject: ['width', 'height', 'x', 'y'],
+  rect: ['width', 'height', 'x', 'y'],
+  image: ['width', 'height', 'x', 'y'],
+  text: ['x', 'y'],
+  tspan: ['x', 'y']
+}
+
+/** An element's geometry by attribute name, in the form `remapElement` takes. */
+export const readGeometry = (elem: Element): Record<string, unknown> => {
+  if (elem.tagName === 'path') return { d: elem.getAttribute('d') }
+  if (elem.tagName === 'polygon' || elem.tagName === 'polyline') {
+    const list = (elem as SVGPolygonElement | SVGPolylineElement).points
+    return {
+      points: Array.from({ length: list.numberOfItems }, (_, i) => {
+        const { x, y } = list.getItem(i)
+        return { x, y }
+      })
+    }
+  }
+  return Object.fromEntries((GEOMETRY_ATTRS[elem.tagName] ?? []).map(attr =>
+    [attr, convertToNum(attr, elem.getAttribute(attr) ?? '')]
+  ))
+}
+
 /**
  * Recalculates the dimensions and transformations of a selected element.
  * @function module:recalculate.recalculateDimensions
@@ -230,56 +258,14 @@ export const recalculateDimensions = (selected: Element): InstanceType<typeof Ba
     : undefined
 
   // Store initial values affected by reducing the transform list
-  let changes: Record<string, unknown> = {}
+  let changes: Record<string, unknown> = readGeometry(selected)
   let initial: Record<string, unknown> | null = null
-  let attrs: string[] = []
 
-  // Determine which attributes to adjust based on element type
-  switch (selected.tagName) {
-    case 'line':
-      attrs = ['x1', 'y1', 'x2', 'y2']
-      break
-    case 'circle':
-      attrs = ['cx', 'cy', 'r']
-      break
-    case 'ellipse':
-      attrs = ['cx', 'cy', 'rx', 'ry']
-      break
-    case 'foreignObject':
-    case 'rect':
-    case 'image':
-      attrs = ['width', 'height', 'x', 'y']
-      break
-    case 'text':
-    case 'tspan':
-      attrs = ['x', 'y']
-      break
-    case 'polygon':
-    case 'polyline': {
-      initial = {}
-      initial.points = selected.getAttribute('points')
-      const list = (selected as SVGPolygonElement | SVGPolylineElement).points
-      const len = list.numberOfItems
-      changes.points = new Array(len) as Array<{ x: number; y: number }>
-      for (let i = 0; i < len; ++i) {
-        const pt = list.getItem(i)
-        ;(changes.points as Array<{ x: number; y: number }>)[i] = { x: pt.x, y: pt.y }
-      }
-      break
-    }
-    case 'path':
-      initial = {}
-      initial.d = selected.getAttribute('d')
-      changes.d = selected.getAttribute('d')
-      break
-  }
-
-  // Collect initial attribute values
-  if (attrs.length) {
-    attrs.forEach(attr => {
-      changes[attr] = convertToNum(attr, selected.getAttribute(attr) ?? '')
-    })
-  } else if (gsvg) {
+  if ('points' in changes) {
+    initial = { points: selected.getAttribute('points') }
+  } else if ('d' in changes) {
+    initial = { d: selected.getAttribute('d') }
+  } else if (gsvg && !Object.keys(changes).length) {
     // Special case for GSVG elements
     changes = {
       x: Number(gsvg.getAttribute('x')) || 0,
@@ -296,6 +282,7 @@ export const recalculateDimensions = (selected: Element): InstanceType<typeof Ba
   }
   // Save the start transform value
   initial.transform = svgCanvas.getStartTransform() || ''
+  const paint = { fill: selected.getAttribute('fill'), stroke: selected.getAttribute('stroke') }
 
   let oldcenter: { x: number; y: number } | undefined
   let newcenter: { x: number; y: number } | undefined
@@ -468,6 +455,11 @@ export const recalculateDimensions = (selected: Element): InstanceType<typeof Ba
   // Remove the 'transform' attribute if no transforms remain
   if (tlist.numberOfItems === 0) {
     selected.removeAttribute('transform')
+  }
+
+  // A mirroring matrix makes remapElement point fill or stroke at a mirrored gradient
+  for (const [attr, value] of Object.entries(paint)) {
+    if (selected.getAttribute(attr) !== value) initial[attr] = value
   }
 
   // Record the changes for undo functionality

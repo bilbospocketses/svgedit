@@ -1,6 +1,7 @@
 import { NS } from '../../packages/svgcanvas/core/namespaces.js'
 import * as utilities from '../../packages/svgcanvas/core/utilities.js'
 import * as coords from '../../packages/svgcanvas/core/coords.js'
+import { getPathData } from '../../packages/svgcanvas/core/path-data.js'
 import type { ISvgCanvas } from '../../packages/svgcanvas/core/svgcanvas-types.js'
 
 type RemapChanges = Parameters<typeof coords.remapElement>[1]
@@ -1098,5 +1099,98 @@ describe('coords', function () {
 
     assert.equal(style.textContent, '.cls { fill: red; }')
     assert.equal(style.getAttribute('transform'), null)
+  })
+
+  describe('a path under a matrix that rotates or skews', function () {
+    const EVERY_SEGMENT = 'm10,20 l30,5 h20 v10 c5,5 10,-5 15,0 s5,8 10,2 q4,-6 8,0 t6,3 a12,7 25 0 1 10,9 z ' +
+      'l5,5 M80,20 L95,25 H120 V40 C125,45 130,35 135,40 S140,48 145,42 Q149,36 153,42 T159,45 A12,7 25 0 0 169,54 Z'
+    const matrixOf = (...values: [number, number, number, number, number, number]): SVGMatrix => {
+      const [a, b, c, d, e, f] = values
+      return Object.assign(svg.createSVGMatrix(), { a, b, c, d, e, f })
+    }
+
+    for (const [name, values] of Object.entries({
+      'rotated 90 degrees': [0, 1, -1, 0, 200, 10],
+      'rotated 30 degrees': [Math.cos(Math.PI / 6), 0.5, -0.5, Math.cos(Math.PI / 6), 0, 0],
+      skewed: [1.2, 0.4, -0.3, 0.8, 15, -10],
+      'rotated and mirrored': [-0.8, 0.6, 0.6, 0.8, 0, 0]
+    } satisfies Record<string, Parameters<typeof matrixOf>>)) {
+      it(`every segment type lands where the matrix sends it: ${name}`, function () {
+        const m = matrixOf(...values as Parameters<typeof matrixOf>)
+        const path = document.createElementNS(NS.SVG, 'path')
+        path.setAttribute('d', EVERY_SEGMENT)
+        svg.append(path)
+        const expected = getPathData(path, { normalize: true }).map(({ type, values }) => ({
+          type,
+          values: values.map((value, i) => i % 2
+            ? m.b * values[i - 1]! + m.d * value + m.f
+            : m.a * value + m.c * values[i + 1]! + m.e)
+        }))
+
+        coords.remapElement(path, {}, m)
+
+        const actual = getPathData(path, { normalize: true })
+        assert.deepEqual(actual.map(({ type }) => type), expected.map(({ type }) => type))
+        actual.forEach(({ type, values }, i) => values.forEach((value, j) => {
+          assert.closeTo(value, expected[i]!.values[j]!, 1e-6, `segment ${i} (${type}), value ${j}`)
+        }))
+      })
+    }
+
+    it('horizontal and vertical lines stay H and V when only scaled', function () {
+      const path = document.createElementNS(NS.SVG, 'path')
+      path.setAttribute('d', 'M10,20 H30 v5 h-4 V50')
+      svg.append(path)
+      coords.remapElement(path, {}, matrixOf(-1, 0, 0, 2, 40, 0))
+      assert.equal(path.getAttribute('d'), 'M30,40 H10 v10 h4 V100')
+    })
+  })
+
+  it('mirrors a linear gradient that relies on the default ends', function () {
+    const defs = document.createElementNS(NS.SVG, 'defs')
+    const grad = document.createElementNS(NS.SVG, 'linearGradient')
+    grad.id = 'defaults'
+    defs.append(grad)
+    const rect = document.createElementNS(NS.SVG, 'rect')
+    rect.setAttribute('fill', 'url(#defaults)')
+    svg.append(defs, rect)
+
+    const m = svg.createSVGMatrix()
+    m.a = -1
+    coords.remapElement(rect, { x: 0, y: 0, width: 10, height: 10 }, m)
+
+    const mirrored = [...defs.children].find(({ id }) => id !== 'defaults')
+    assert.equal(rect.getAttribute('fill'), `url(#${mirrored!.id})`)
+    assert.equal(mirrored!.getAttribute('x1'), '100%')
+    assert.equal(mirrored!.getAttribute('x2'), '0%')
+  })
+
+  it('canMirrorPaint() accepts only what remapElement can mirror', function () {
+    const defs = document.createElementNS(NS.SVG, 'defs')
+    const add = (tag: string, id: string, attrs: Record<string, string> = {}) => {
+      const paint = document.createElementNS(NS.SVG, tag)
+      paint.id = id
+      for (const [name, value] of Object.entries(attrs)) paint.setAttribute(name, value)
+      defs.append(paint)
+    }
+    add('linearGradient', 'linear')
+    add('radialGradient', 'radial')
+    add('linearGradient', 'user-space', { gradientUnits: 'userSpaceOnUse' })
+    add('linearGradient', 'transformed', { gradientTransform: 'rotate(45)' })
+    add('linearGradient', 'inheriting', { href: '#linear' })
+    add('pattern', 'pattern')
+    const rect = document.createElementNS(NS.SVG, 'rect')
+    svg.append(defs, rect)
+    const accepts = (fill: string, stroke = 'none') => {
+      rect.setAttribute('fill', fill)
+      rect.setAttribute('stroke', stroke)
+      return coords.canMirrorPaint(rect)
+    }
+    assert.equal(accepts('#ff0000'), true)
+    assert.equal(accepts('url(#linear)', 'url(#radial)'), true)
+    for (const id of ['user-space', 'transformed', 'inheriting', 'pattern']) {
+      assert.equal(accepts(`url(#${id})`), false, `fill ${id}`)
+      assert.equal(accepts('#ff0000', `url(#${id})`), false, `stroke ${id}`)
+    }
   })
 })

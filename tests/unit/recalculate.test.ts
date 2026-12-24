@@ -69,6 +69,7 @@ describe('recalculate', function () {
       */
       {
         getSvgRoot () { return svg },
+        getSvgContent () { return svg },
         getDOMDocument () { return null },
         getDOMContainer () { return null },
         getDataStorage () { return dataStorage }
@@ -2152,6 +2153,26 @@ describe('recalculate', function () {
     assert.equal(circle.getAttribute('cx'), '50')
     assert.equal(circle.getAttribute('cy'), '50')
     assert.equal(circle.getAttribute('transform'), 'translate(3,4)')
+  })
+
+  it('undo restores the fill that a mirroring scale replaced', () => {
+    setUpRect()
+    const defs = document.createElementNS(NS.SVG, 'defs')
+    const grad = document.createElementNS(NS.SVG, 'linearGradient')
+    grad.id = 'lg'
+    defs.append(grad)
+    svg.append(defs)
+    elem.setAttribute('fill', 'url(#lg)')
+    elem.setAttribute('transform', 'translate(650,0) scale(-1,1) translate(-10,0)')
+
+    const cmd = recalculate.recalculateDimensions(elem)
+    const mirrored = elem.getAttribute('fill')
+    assert.notEqual(mirrored, 'url(#lg)')
+
+    cmd!.unapply(null)
+    assert.equal(elem.getAttribute('fill'), 'url(#lg)')
+    cmd!.apply(null)
+    assert.equal(elem.getAttribute('fill'), mirrored)
   })
 
   it('recalculateDimensions() never flattens an <a> transform into its children', () => {
