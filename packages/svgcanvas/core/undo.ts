@@ -62,7 +62,10 @@ export const getUndoManager = (): InstanceType<typeof UndoManager> => {
           const { fill, stroke } = isApply ? cmd.newValues : cmd.oldValues
           if (fill?.startsWith('url(') || stroke?.startsWith('url(')) svgCanvas.restoreRefElements(cmd.elem)
         }
-        const elems = cmd.elements()
+        // A text's tspans have commands of their own, but the text is what the user sees change.
+        const elems = [...new Set(cmd.elements().map(elem =>
+          elem?.tagName === 'tspan' ? elem.closest('text') ?? elem : elem
+        ))]
         svgCanvas.pathActions.clear()
         svgCanvas.call('changed', elems)
         if (cmdType === 'MoveElementCommand') {
@@ -95,26 +98,6 @@ export const getUndoManager = (): InstanceType<typeof UndoManager> => {
           // If stdDeviation was changed, update the blur.
           if (values.stdDeviation) {
             svgCanvas.setBlurOffsets(cmd.elem.parentNode as Element, Number(values.stdDeviation))
-          }
-          if (cmd.elem.tagName === 'text' && 'x' in values && 'y' in values) {
-            const dx = Number(values.x) - Number((cmd as hstry.ChangeElementCommand).oldValues.x)
-            const dy = Number(values.y) - Number((cmd as hstry.ChangeElementCommand).oldValues.y)
-
-            const tspans = cmd.elem.children
-
-            for (let i = 0; i < tspans.length; i++) {
-              const tspan = tspans[i]
-              if (!tspan) continue
-              let x = Number(tspan.getAttribute('x'))
-              let y = Number(tspan.getAttribute('y'))
-
-              const unapply = (eventType === EventTypes.AFTER_UNAPPLY)
-              x = unapply ? x - dx : x + dx
-              y = unapply ? y - dy : y + dy
-
-              tspan.setAttribute('x', String(x))
-              tspan.setAttribute('y', String(y))
-            }
           }
         }
       }

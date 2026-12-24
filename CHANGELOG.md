@@ -16,6 +16,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Undo restores the canvas size, the layer list and blur positions again. The undo handler
   compared class names, which the build shortens, so those steps never ran.
+- Undoing and redoing a move or an alignment puts every line and styled part of a text back
+  exactly. Parts with their own position used to stay where the move had put them.
 
 ### Fixed (flip buttons -- 2026-12-24)
 

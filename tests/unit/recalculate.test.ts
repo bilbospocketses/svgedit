@@ -2175,6 +2175,39 @@ describe('recalculate', function () {
     assert.equal(elem.getAttribute('fill'), mirrored)
   })
 
+  for (const [name, transform] of [
+    ['a move', 'translate(50 30)'],
+    ['a move of a rotated text', 'translate(50 30) rotate(30 200 150)'],
+    ['a resize', 'translate(200 150) scale(2) translate(-200 -150)']
+  ] as const) {
+    it(`undo restores what ${name} changed in a text and its tspans`, () => {
+      setUp()
+      const text = document.createElementNS(NS.SVG, 'text')
+      text.innerHTML = '<title>Tip</title>zero<tspan fill="red">one</tspan>' +
+        '<tspan x="200" y="180" font-size="12">two</tspan><tspan x="200">three</tspan><tspan y="210">four</tspan>'
+      for (const [attr, value] of Object.entries({ x: '200', y: '150', 'font-size': '24', transform })) {
+        text.setAttribute(attr, value)
+      }
+      svg.append(text)
+      const read = () => [text, ...text.children].map(elem =>
+        ['x', 'y', 'font-size'].map(attr => elem.getAttribute(attr)))
+      const before = read()
+
+      const cmd = recalculate.recalculateDimensions(text)
+      assert.ok(cmd)
+      const after = read()
+      assert.notDeepEqual(after, before)
+      assert.deepEqual(after[1], [null, null, null], 'the title has no position')
+
+      for (let cycle = 1; cycle <= 2; cycle++) {
+        cmd.unapply(null)
+        assert.deepEqual(read(), before, `undo ${cycle}`)
+        cmd.apply(null)
+        assert.deepEqual(read(), after, `redo ${cycle}`)
+      }
+    })
+  }
+
   it('recalculateDimensions() never flattens an <a> transform into its children', () => {
     setUp()
 
