@@ -67,16 +67,7 @@ export default {
     /**
     * @param elem - A graphic element will have an attribute like marker-start
     */
-    const getLinked = (elem: Element, attr: string) => {
-      const str = elem.getAttribute(attr)
-      if (!str) { return null }
-      const m = str.match(/\(#(.*)\)/)
-      // "url(#mkr_end_svg_1)" would give m[1] = "mkr_end_svg_1"
-      if (!m || m.length !== 2) {
-        return null
-      }
-      return svgCanvas.getElement(m[1]!)
-    }
+    const getLinked = (elem: Element, attr: string) => svgCanvas.getRefElem(elem.getAttribute(attr))
 
     /**
      * Toggles context tool panel off/on.
@@ -246,17 +237,12 @@ export default {
         const markerName = 'marker-' + pos
         const marker = getLinked(el, markerName)
         if (!marker || !marker.getAttribute('se_type')) { return } // not created by this extension
-        const url = el.getAttribute(markerName)
-        if (url) {
-          const len = el.id.length
-          const linkid = url.slice(-len - 1, -1)
-          if (el.id !== linkid) {
-            if (el.id && !isSafeDomId(el.id)) { return }
-            const newMarkerId = 'mkr_' + pos + '_' + el.id
-            addMarker(newMarkerId, marker.getAttribute('se_type')!)
-            svgCanvas.changeSelectedAttribute(markerName, 'url(#' + newMarkerId + ')')
-            svgCanvas.call('changed', selElems)
-          }
+        if (!marker.id.endsWith(el.id)) {
+          if (el.id && !isSafeDomId(el.id)) { return }
+          const newMarkerId = 'mkr_' + pos + '_' + el.id
+          addMarker(newMarkerId, marker.getAttribute('se_type')!)
+          svgCanvas.changeSelectedAttribute(markerName, 'url(#' + newMarkerId + ')')
+          svgCanvas.call('changed', selElems)
         }
       })
     }

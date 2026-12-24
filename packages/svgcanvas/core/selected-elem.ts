@@ -19,12 +19,14 @@ import {
   getVisibleElements,
   findDefs,
   getRotationAngle,
+  getHrefElem,
   getRefElem,
   getBBox as utilsGetBBox,
   walkTreePost,
   assignAttributes,
   getFeGaussianBlur
 } from './utilities.js'
+import { readHrefIds } from './used-ids.js'
 import {
   transformPoint,
   matrixMultiply,
@@ -1052,13 +1054,8 @@ const convertToGroup = (elem: Element): void => {
     $elem.remove()
 
     const svgContent: Element = svgCanvas.getSvgContent()
-    // Count other <use>s still referencing this id WITHOUT interpolating the
-    // (untrusted) id into a CSS selector — a crafted id like `a"]b` breaks out of
-    // the attribute selector and throws a SyntaxError, aborting the ungroup (#50).
-    const uses = svgContent.querySelectorAll('use')
-    const hasMore = elem.id
-      ? Array.prototype.filter.call(uses, (u: Element) => getHref(u) === `#${elem.id}`).length
-      : 0
+    // Whether another <use> still draws it, however that one writes the reference.
+    const hasMore = [...svgContent.querySelectorAll('use')].some((use) => getHrefElem(use) === elem)
 
     const g = svgCanvas.getDOMDocument().createElementNS(NS.SVG, 'g') as Element
     const childs = elem.childNodes
@@ -1167,12 +1164,11 @@ const ungroupSelectedElement = (): void => {
     return
   }
   if (g.tagName === 'use') {
-    const href = getHref(g)
-    if (!href || !href.startsWith('#')) {
+    if (!readHrefIds(getHref(g)).length) {
       warn('Unexpected <use> without local reference:', g, 'selected-elem')
       return
     }
-    const symbol = getElement(href.slice(1))
+    const symbol = getHrefElem(g)
     if (!symbol) {
       warn('Unexpected <use> without resolved reference:', g, 'selected-elem')
       return

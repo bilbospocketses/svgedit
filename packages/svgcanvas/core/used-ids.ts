@@ -1,10 +1,12 @@
 /**
- * Finds the ids an element refers to.
+ * Reads the ids that references name, the way browsers read them.
+ *
+ * One spelling can mean several ids: browsers decode CSS escapes and percent-encoding, and differ
+ * on encoded non-ASCII text. Each reading comes back, the one browsers prefer first.
  * @module used-ids
  * @license MIT
  */
 import { NS } from './namespaces.js'
-import { getHref } from './utilities.js'
 
 // Quotes, escapes and a missing `)` follow CSS; the `g` flag finds every value in a list.
 const CSS_URL = /url\(\s*(?:"((?:[^"\\]|\\[\s\S])*)|'((?:[^'\\]|\\[\s\S])*)|((?:[^)\\]|\\[\s\S])*))/gi
@@ -31,32 +33,58 @@ const decodeUtf8 = (run: string): string => {
   }
 }
 
-/** The ids `#fragment` can mean. Browsers differ on encoded non-ASCII text, so each reading counts. */
-const readFragment = (reference: string): string[] => {
-  const text = reference.trim()
+/** The ids an `href` can mean. Empty for anything but a `#fragment`. */
+export const readHrefIds = (href: string | null | undefined): string[] => {
+  // URLs drop ASCII spaces and control characters at both ends, and no other space.
+  const text = (href ?? '').replace(/^[\0- ]+|[\0- ]+$/g, '')
   if (!text.startsWith('#')) return []
   const id = text.slice(1)
-  if (!id.includes('%')) return [id]
-  return [id, id.replace(PERCENT_RUN, decodeUtf8), id.replace(PERCENT_RUN, decodeLatin1)]
+  return [...new Set([id.replace(PERCENT_RUN, decodeUtf8), id.replace(PERCENT_RUN, decodeLatin1), id])]
 }
 
-const readUrls = (text: string): string[] => {
-  if (!/url\(/i.test(text)) return []
-  return [...text.matchAll(CSS_URL)].flatMap(([, double, single, bare]) => {
+const readWritten = (written: string): string[] =>
+  [...new Set([...readHrefIds(decodeCss(written)), ...readHrefIds(written)])]
+
+/** For each `url(...)` in the text, the ids it can mean. Empty for a url that is not local. */
+export const readUrlIds = (text: string | null | undefined): string[][] => {
+  if (!text || !/url\(/i.test(text)) return []
+  return [...text.matchAll(CSS_URL)].map(([, double, single, bare]) => readWritten(double ?? single ?? bare ?? ''))
+}
+
+/** Rewrites each local `url(...)` in the text to the id `rename` returns, and keeps the rest as written. */
+export const renameUrlIds = (text: string, rename: (ids: string[]) => string | undefined): string =>
+  text.replace(CSS_URL, (all, double?: string, single?: string, bare?: string) => {
     const written = double ?? single ?? bare ?? ''
-    return [...readFragment(written), ...(written.includes('\\') ? readFragment(decodeCss(written)) : [])]
+    const id = rename(readWritten(written))
+    return id === undefined ? all : `${all.slice(0, all.length - written.length)}#${id}`
   })
+
+/** Writes a `url(...)` that every browser reads as `id`, whatever characters the id holds. */
+export const writeUrl = (id: string): string => {
+  const encoded = id.replace(/[^\w.:\-\u0080-\uFFFF]/g, (char) =>
+    '%' + char.charCodeAt(0).toString(16).toUpperCase().padStart(2, '0'))
+  return `url(#${encoded})`
+}
+
+/** The result for the first id that has one. */
+export const findById = <T>(ids: string[], find: (id: string) => T | null | undefined): T | null => {
+  for (const id of ids) {
+    const found = find(id)
+    if (found !== null && found !== undefined) return found
+  }
+  return null
 }
 
 /**
  * Every id the element itself uses: its `href`, each `url(#id)` in an attribute, and `<style>` text.
- *
- * References are decoded as browsers do. One that can be read in several ways gives several ids:
- * a caller that keeps a def too many does no harm, but one that drops a def in use does.
+ * All readings count: a caller that keeps a def too many does no harm, but one that drops a def in
+ * use does.
  */
 export const getUsedIds = (el: Element): string[] => {
-  const ids = [...el.attributes].flatMap(({ value }) => readUrls(value))
-  if (el.localName === 'style') ids.push(...readUrls(el.textContent ?? ''))
-  if (el.namespaceURI === NS.SVG) ids.push(...readFragment(getHref(el) ?? ''))
+  const ids = [...el.attributes].flatMap(({ value }) => readUrlIds(value).flat())
+  if (el.localName === 'style') ids.push(...readUrlIds(el.textContent).flat())
+  if (el.namespaceURI === NS.SVG) {
+    ids.push(...readHrefIds(el.getAttribute('href') ?? el.getAttributeNS(NS.XLINK, 'href')))
+  }
   return [...new Set(ids)]
 }

@@ -3,6 +3,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 import SvgCanvas from '../../packages/svgcanvas/svgcanvas.js'
 import { NS } from '../../packages/svgcanvas/core/namespaces.js'
 import { createSvgCanvasFixture } from './helpers/createSvgCanvasFixture.js'
+import { inUrl } from './helpers/referenceSpellings.js'
 
 let svgCanvas: SvgCanvas
 let rect: Element
@@ -103,6 +104,17 @@ describe('applying a gradient looks for a matching one', () => {
   ])('reuses a gradient with %s', (_name, stored, applied) => {
     expect(applyOver(stored(), applied()).id).toBe('stored')
     expect(inDefs()).toHaveLength(1)
+  })
+
+  it.each([...new Set(inUrl.map(([id]) => id))])('writes a reference browsers can read when it reuses id %j', (id) => {
+    applyOver(gradient(line), gradient({ ...line, x1: '0.5' }))
+    const stored = inDefs()[0]!
+    stored.id = id
+    apply(gradient(line))
+    const fill = rect.getAttribute('fill')!
+    expect(svgCanvas.getRefElem(fill)).toBe(stored)
+    // An unquoted url() cannot hold these as they are, and a bare % could start an encoding.
+    expect(fill.slice('url(#'.length, -1).replace(/%[\dA-F]{2}/g, '')).not.toMatch(/[\s"'()\\%#]/)
   })
 
   // The search is linear on purpose. An index keyed on a gradient's content would read every

@@ -14,6 +14,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Saving also keeps an unused symbol that holds a gradient or shape used elsewhere in the drawing.
 - Saving keeps a def whose reference is escaped or percent-encoded, such as `url(#a\:b)` or
   `url(#a%20b)`. References are now read the way browsers read them.
+- Import, paste, ungroup, clip paths, blur, markers and the gradient editor read them the same way.
+  An imported shape kept the old reference and lost its fill, and the editor showed white.
+- Importing a drawing with an id or a reference named `constructor` no longer fails.
 - Saving scans the drawing once, however many unused defs refer to each other. One call to
   `removeUnusedDefElems()` now removes them all; it used to take one call per link in the chain.
 

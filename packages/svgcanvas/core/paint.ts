@@ -1,3 +1,5 @@
+import { findById, readHrefIds, readUrlIds } from './used-ids.js'
+
 /** Options accepted by the Paint constructor. */
 interface PaintOptions {
   alpha?: unknown
@@ -36,35 +38,22 @@ export default class Paint {
     return str.startsWith('#') ? str.slice(1) : str
   }
 
-  static #extractHrefId (hrefAttr: string | null): string | null {
-    if (!hrefAttr) return null
-    const href = String(hrefAttr).trim()
-    if (!href) return null
-    if (href.startsWith('#')) return href.slice(1)
-    const urlMatch = href.match(/url\(\s*['"]?#([^'")\s]+)['"]?\s*\)/)
-    if (urlMatch?.[1]) return urlMatch[1]
-    const hashIndex = href.lastIndexOf('#')
-    if (hashIndex >= 0 && hashIndex < href.length - 1) {
-      return href.slice(hashIndex + 1)
-    }
-    return null
+  static #findTemplate (gradient: Element, doc: Document): Element | null {
+    const href = gradient.getAttribute('href') ?? gradient.getAttribute('xlink:href') ?? ''
+    const ids = [readHrefIds(href), readUrlIds(href)[0] ?? [], readHrefIds(href.slice(href.lastIndexOf('#')))]
+    return findById(ids.flat(), (id) => doc.getElementById(id))
   }
 
   static #resolveGradient (gradient: Element | null | undefined): SVGLinearGradientElement | SVGRadialGradientElement | null {
     if (!gradient?.cloneNode) return null
     const doc = (gradient as Element & { ownerDocument?: Document }).ownerDocument ?? document
-    const visited = new Set<string>()
+    const visited = new Set<Element>()
     const clone = gradient.cloneNode(true) as Element
 
-    let refId = Paint.#extractHrefId(
-      clone.getAttribute('href') ?? clone.getAttribute('xlink:href')
-    )
+    let referenced = Paint.#findTemplate(clone, doc)
 
-    while (refId && !visited.has(refId)) {
-      visited.add(refId)
-
-      const referenced = doc.getElementById(refId)
-      if (!referenced?.getAttribute) break
+    while (referenced && !visited.has(referenced)) {
+      visited.add(referenced)
 
       const cloneTag = String(clone.tagName ?? '').toLowerCase()
       const referencedTag = String(referenced.tagName ?? '').toLowerCase()
@@ -93,9 +82,7 @@ export default class Paint {
       }
 
       // Prepare to continue resolving deeper links if present.
-      refId = Paint.#extractHrefId(
-        referenced.getAttribute('href') ?? referenced.getAttribute('xlink:href')
-      )
+      referenced = Paint.#findTemplate(referenced, doc)
     }
 
     // The clone is now self-contained; remove any href.

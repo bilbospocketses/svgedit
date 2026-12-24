@@ -6,7 +6,8 @@
  */
 
 import { getReverseNS, NS } from './namespaces.js'
-import { getHref, getRefElem, setHref, getUrlFromAttr } from './utilities.js'
+import { getHref, getRefElem, setHref } from './utilities.js'
+import { readHrefIds, readUrlIds } from './used-ids.js'
 import { warn } from '../common/logger.js'
 
 const REVERSE_NS = getReverseNS()
@@ -287,7 +288,7 @@ export const sanitizeSvg = (node: Node): void => {
     const href = getHref(elem)
     if (href &&
       ['filter', 'linearGradient', 'pattern',
-        'radialGradient', 'textPath', 'use'].includes(elem.nodeName) && href[0] !== '#') {
+        'radialGradient', 'textPath', 'use'].includes(elem.nodeName) && !readHrefIds(href).length) {
       // remove the attribute (but keep the element)
       setHref(elem, '')
       warn(`attribute href in element ${elem.nodeName} pointing to a non-local reference (${href}) is removed: ${elem.outerHTML}`, null, 'sanitize')
@@ -322,15 +323,11 @@ export const sanitizeSvg = (node: Node): void => {
     // if the element has attributes pointing to a non-local reference,
     // need to remove the attribute
     ;['clip-path', 'fill', 'filter', 'marker-end', 'marker-mid', 'marker-start', 'mask', 'stroke'].forEach((attr) => {
-      let val = elem.getAttribute(attr)
-      if (val) {
-        val = getUrlFromAttr(val)
-        // simply check for first character being a '#'
-        if (val && val[0] !== '#') {
-          elem.setAttribute(attr, '')
-          warn(`attribute ${attr} in element ${elem.nodeName} pointing to a non-local reference (${val}) is removed: ${elem.outerHTML}`, null, 'sanitize')
-          elem.removeAttribute(attr)
-        }
+      const val = elem.getAttribute(attr)
+      if (readUrlIds(val).some((ids) => !ids.length)) {
+        elem.setAttribute(attr, '')
+        warn(`attribute ${attr} in element ${elem.nodeName} pointing to a non-local reference (${val}) is removed: ${elem.outerHTML}`, null, 'sanitize')
+        elem.removeAttribute(attr)
       }
     })
 

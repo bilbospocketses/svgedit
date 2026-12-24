@@ -4,6 +4,7 @@ import type SvgCanvas from '../../packages/svgcanvas/svgcanvas.js'
 import { NS } from '../../packages/svgcanvas/core/namespaces.js'
 import { getHref, getUrlFromAttr } from '../../packages/svgcanvas/core/utilities.js'
 import { createSvgCanvasFixture } from './helpers/createSvgCanvasFixture.js'
+import { inHref, inUrl } from './helpers/referenceSpellings.js'
 
 const REMOVABLE = 'linearGradient, radialGradient, filter, marker, svg, symbol'
 
@@ -160,25 +161,6 @@ describe('removeUnusedDefElems keeps defs the multi-pass scan lost', () => {
 })
 
 describe('removeUnusedDefElems reads references the way browsers do', () => {
-  // Measured in Chromium and Firefox. Each spelling reaches the id in at least one of them.
-  const inUrl: [id: string, ref: string][] = [
-    ['a:b', '#a\\:b'], ['a:b', '"#a\\:b"'], ['a:b', "'#a\\:b'"], ['a:b', '#a\\3a b'], ['a:b', '#a\\00003ab'],
-    ['a:b', '#a%3Ab'], ['a:b', '#a%3ab'],
-    ['a b', '#a%20b'], ['a b', '"#a%20b"'], ['a b', "'#a%20b'"], ['a b', '"#a b"'], ['a b', '#a\\ b'], ['a b', '#a\\20 b'],
-    ['a%20b', '#a%2520b'], ['a%b', '#a%b'], ['a%b', '#a%25b'], ['a%zz', '#a%zz'], ['a%zz', '#a%25zz'],
-    ['é', '#é'], ['é', '#%C3%A9'], ['é', '#%E9'], ['é', '#\\e9 '], ['a%C3%A9', '#a%C3%A9'],
-    ['a)b', '#a\\)b'], ['a)b', '"#a)b"'], ['a)b', '#a%29b'],
-    ['a"b', "'#a\"b'"], ['a"b', '"#a\\"b"'], ['a"b', '#a%22b'],
-    ['a\\:b', '#a\\\\:b'], ['a\\:b', '#a%5C:b'],
-    ['ab', '"#a\\\nb"'], ['ab', '\\#ab'], ['ab', '#%61b'], ['a#b', '#a#b'], ['a#b', '#a%23b']
-  ]
-  const inHref: [id: string, ref: string][] = [
-    ['a:b', '#a:b'], ['a:b', '#a%3Ab'], ['a b', '#a%20b'], ['a b', '#a b'], ['a%20b', '#a%2520b'],
-    ['a%b', '#a%b'], ['a%b', '#a%25b'], ['a%zz', '#a%25zz'], ['é', '#%C3%A9'], ['é', '#%E9'], ['a%C3%A9', '#a%C3%A9'],
-    ['a\\:b', '#a\\:b'], ['a\\:b', '#a%5C:b'], ['a)b', '#a)b'], ['a"b', '#a%22b'], ['ab', '#%61b'], ['a#b', '#a%23b'],
-    ['ab', ' #ab ']
-  ]
-
   /** Load a def with the id, its only user, and a def nothing uses. Return the ids left after a save. */
   const keptWith = (id: string, use: (shape: Element) => void): string[] => {
     load(`<defs>${lin('')}${lin('unused')}</defs><rect/><style/>`)

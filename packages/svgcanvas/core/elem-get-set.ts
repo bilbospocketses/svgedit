@@ -18,6 +18,7 @@ import {
 import { getParents } from '../common/util.js'
 import { isSafeImageHref } from './sanitize.js'
 import { findSameGradient } from './same-gradient.js'
+import { writeUrl } from './used-ids.js'
 import { warn } from '../common/logger.js'
 
 import type { ISvgCanvas } from './svgcanvas-types.js'
@@ -452,7 +453,7 @@ const setGradientMethod = (type: 'fill' | 'stroke'): void => {
   } else {
     grad = duplicateGrad
   }
-  svgCanvas.setColor(type, `url(#${grad.id})`)
+  svgCanvas.setColor(type, writeUrl(grad.id))
 }
 
 /**
