@@ -1,0 +1,199 @@
+# The Docker image: built, tested and scanned on amd64 and arm64, then published.
+#
+#   a v* tag        builds, tests, scans, and publishes to GHCR and Docker Hub
+#   run by hand     the same without publishing: a dry run, tagged from package.json's version
+#   a pull request  builds and tests amd64 only, when it touches what the image is made from
+#
+# The tag starts it rather than the published release: a release made with a workflow's own
+# token starts no other workflow. It is separate from the installers' release, so neither
+# holds up the other.
+#
+# This is not a required check, and must not become one: GitHub would leave every pull
+# request that does not touch these paths waiting for it.
+#
+# Nothing reaches a registry until both platforms have passed, and only the publish job can
+# write to one. Each platform runs on its own kind of runner, so nothing is emulated. Plain
+# docker commands stand in for Docker's actions, which this repository does not allow.
+#
+# No job has a time limit; see the note at the top of ci.yml.
+
+name: Docker image
+
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - Dockerfile
+      - .dockerignore
+      - docker-images.json
+      - package.json
+      - package-lock.json
+      - src/server/**
+      - scripts/docker-tags.ts
+      - .github/scripts/docker-*.sh
+      - .github/workflows/docker-publish.yml
+
+permissions:
+  contents: read
+
+# Only a pull request's superseded run is canceled, never one that publishes.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  plan:
+    runs-on: ubuntu-latest
+    outputs:
+      tags: ${{ steps.tags.outputs.tags }}
+    steps:
+      - name: Check the Docker Hub secrets are set
+        if: github.event_name == 'push'
+        run: |
+          missing=()
+          if [ -z "$DOCKER_USERNAME" ]; then missing+=(DOCKER_USERNAME); fi
+          if [ -z "$DOCKER_PAT" ]; then missing+=(DOCKER_PAT); fi
+          if [ "${#missing[@]}" -gt 0 ]; then
+            echo "::error title=Missing secret::Not set: ${missing[*]}. Add it under Settings > Secrets and variables > Actions, then re-run this workflow. Nothing was published."
+            exit 1
+          fi
+        env:
+          DOCKER_USERNAME: ${{ secrets.DOCKER_USERNAME }}
+          DOCKER_PAT: ${{ secrets.DOCKER_PAT }}
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '24'
+
+      - name: Check the tag is the app's version
+        if: github.event_name == 'push'
+        run: node scripts/version.ts check "$GITHUB_REF_NAME"
+
+      - name: Work out the Docker tags
+        id: tags
+        run: |
+          tag=$RELEASE_TAG
+          if [ -z "$tag" ]; then tag="v$(jq --raw-output .version package.json)"; fi
+          node scripts/docker-tags.ts "$tag" | tee "$RUNNER_TEMP/tags"
+          cat "$RUNNER_TEMP/tags" >> "$GITHUB_OUTPUT"
+        shell: bash
+        env:
+          RELEASE_TAG: ${{ github.event_name == 'push' && github.ref_name || '' }}
+
+  image:
+    needs: plan
+    strategy:
+      fail-fast: false
+      matrix:
+        include: >-
+          ${{ fromJSON(github.event_name == 'pull_request'
+          && '[{"arch":"amd64","runner":"ubuntu-latest"}]'
+          || '[{"arch":"amd64","runner":"ubuntu-latest"},{"arch":"arm64","runner":"ubuntu-24.04-arm"}]') }}
+    name: image (${{ matrix.arch }})
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # Docker's built-in builder cannot attach the provenance and package list exported below.
+      - name: Start a builder
+        run: bash .github/scripts/stall-watch.sh --name "Start a builder" -- docker buildx create --use --bootstrap --driver docker-container
+
+      - name: Build the image
+        run: bash .github/scripts/stall-watch.sh --name "Build the image" -- docker buildx build --progress plain --load --tag svgedit:ci .
+
+      - name: Test the image
+        run: bash .github/scripts/stall-watch.sh --name "Test the image" -- bash .github/scripts/docker-smoke.sh svgedit:ci
+
+      - name: Scan the image
+        if: github.event_name != 'pull_request'
+        run: bash .github/scripts/stall-watch.sh --name "Scan the image" -- bash .github/scripts/docker-scan.sh svgedit:ci
+
+      # The same build from the same builder's cache, so these are the layers just tested.
+      - name: Export the image with its provenance and package list
+        if: github.event_name != 'pull_request'
+        run: >-
+          bash .github/scripts/stall-watch.sh --name "Export the image" --
+          docker buildx build --progress plain --provenance=mode=max --sbom=true
+          --output "type=oci,tar=false,dest=$RUNNER_TEMP/image" .
+
+      - name: Hand the image to the publish job
+        if: github.event_name != 'pull_request'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: image-${{ matrix.arch }}
+          path: ${{ runner.temp }}/image
+          if-no-files-found: error
+          retention-days: 7
+
+  publish:
+    needs: [plan, image]
+    if: github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write # to push to GHCR
+    env:
+      TAGS: ${{ needs.plan.outputs.tags }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Fetch both platforms' images
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: image-*
+          path: images
+
+      # Both logins come before the first push, so a bad one publishes nothing.
+      - name: Log in to GHCR
+        if: github.event_name == 'push'
+        run: printf '%s' "$GITHUB_TOKEN" | docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Log in to Docker Hub
+        if: github.event_name == 'push'
+        run: printf '%s' "$DOCKER_PAT" | docker login --username "$DOCKER_USERNAME" --password-stdin
+        env:
+          DOCKER_USERNAME: ${{ secrets.DOCKER_USERNAME }}
+          DOCKER_PAT: ${{ secrets.DOCKER_PAT }}
+
+      - name: ${{ github.event_name == 'push' && 'Publish every tag' || 'Show what would be published' }}
+        run: |
+          read -r -a tags <<< "$TAGS"
+          options=()
+          for tag in "${tags[@]}"; do options+=(--tag "$tag"); done
+          if [ "$GITHUB_EVENT_NAME" != push ]; then
+            echo "Dry run, nothing is pushed. A release would publish: $TAGS"
+            options+=(--dry-run)
+          fi
+          # By digest: without one, buildx looks for an image named "latest" in each folder
+          sources=()
+          for arch in amd64 arm64; do
+            digest=$(jq --raw-output --exit-status '.manifests | if length == 1 then .[0].digest else error("expected one image") end' "images/image-$arch/index.json")
+            sources+=("oci-layout://$PWD/images/image-$arch@$digest")
+          done
+          bash .github/scripts/stall-watch.sh --name Publish -- docker buildx imagetools create "${options[@]}" "${sources[@]}"
+
+      - name: Check every tag serves the same image
+        if: github.event_name == 'push'
+        run: |
+          read -r -a tags <<< "$TAGS"
+          first=
+          for tag in "${tags[@]}"; do
+            digest=$(docker buildx imagetools inspect --format '{{.Manifest.Digest}}' "$tag")
+            echo "$tag $digest"
+            if [ -z "$digest" ] || [ "$digest" != "${first:=$digest}" ]; then
+              echo "::error title=Docker tags differ::$tag is at '$digest', ${tags[0]} is at '$first'"
+              exit 1
+            fi
+          done

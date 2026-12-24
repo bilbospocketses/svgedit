@@ -4,7 +4,7 @@
 # via repo Settings -> Code security and analysis). This file covers routine
 # non-security version bumps.
 #
-# Two ecosystems wired:
+# Three ecosystems wired:
 #   - npm: covers the dep graph in package.json (Vite, Vitest, Playwright,
 #     jspdf, dompurify, lit, etc.) plus the packages/svgcanvas workspace.
 #     Dependabot auto-discovers all package.json files under the root.
@@ -12,6 +12,7 @@
 #     workflows under .github/workflows/. Upstream actions tag new versions periodically;
 #     without this Dependabot would never bump our pins and we would drift on
 #     security fixes shipped in the actions themselves.
+#   - docker: maintains the Dockerfile's digest-pinned Node base image.
 #
 # Weekly cadence keeps PR noise manageable for a solo-owned repo.
 
@@ -55,3 +56,15 @@ updates:
       actions:
         patterns:
           - "*"
+
+  # A bump here fails CI until docker-images.json holds the new reference too.
+  - package-ecosystem: docker
+    directory: /
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 2
+    # The image stays on Node 24; moving to another major is a decision, not an update.
+    ignore:
+      - dependency-name: "node"
+        update-types:
+          - "version-update:semver-major"
