@@ -16,7 +16,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Flipping a rotated shape reverses the sign of its angle, and the angle field shows it.
   Flipping the same way twice restores the original.
 - Text, images and groups hold a flip in a `matrix()` transform. So do shapes with a clip
-  path, a mask, or a fill or stroke that cannot be mirrored by itself.
+  path, a mask, a filter, markers, a dashed stroke, or a fill or stroke that cannot be
+  mirrored by itself, also when these come from a style or a group.
 - Undoing a flip, or a resize that turned a shape over, brings back its gradient fill and
   stroke, also after a save. Redo brings back the mirrored ones.
 

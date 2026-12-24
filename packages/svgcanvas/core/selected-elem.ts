@@ -20,6 +20,7 @@ import {
   findDefs,
   getRotationAngle,
   getRefElem,
+  getShownValue,
   getBBox as utilsGetBBox,
   walkTreePost,
   assignAttributes,
@@ -604,6 +605,21 @@ const getParentMatrix = (elem: Element): SVGMatrix => {
 /** Shapes whose own attributes can hold their mirror image. */
 const MIRRORABLE_SHAPES = new Set(['path', 'rect', 'circle', 'ellipse', 'line', 'polygon', 'polyline'])
 
+/** Shapes that draw markers. */
+const MARKER_SHAPES = new Set(['path', 'line', 'polygon', 'polyline'])
+
+/**
+ * Whether new geometry alone gives the element's mirror image. A clip path, a mask, a filter, markers
+ * and the start of a dash pattern would keep the side they are on.
+ */
+const canMirrorGeometry = (elem: Element): boolean => {
+  const shows = (name: string): boolean => !['', 'none'].includes(getShownValue(elem, name))
+  return MIRRORABLE_SHAPES.has(elem.tagName) && canMirrorPaint(elem) &&
+    !['clip-path', 'mask', 'filter'].some(shows) &&
+    !(MARKER_SHAPES.has(elem.tagName) && ['marker-start', 'marker-mid', 'marker-end'].some(shows)) &&
+    !(shows('stroke-dasharray') && shows('stroke'))
+}
+
 /**
  * `matrix` with its offset replaced so that it sends `from` to `to`. Browsers may store matrix
  * values as 32-bit floats, so scale factors and offsets that close to a whole number are rounded.
@@ -629,8 +645,8 @@ const anchorMatrix = (matrix: SVGMatrix, from: XYObject, to: XYObject): SVGMatri
  *
  * The mirror image of a shape rotated by A is the mirrored shape rotated by -A. So a shape that can
  * hold its mirror image gets new geometry and the opposite rotation, which the angle field still
- * shows. Text, images, groups and shapes whose paint, clip path or mask would stay behind keep the
- * mirroring in a matrix after the rotation.
+ * shows. Text, images, groups and shapes with a part that would stay behind keep the mirroring in a
+ * matrix after the rotation.
  * @returns The undo command, or null if the element has no box or no transform list
  */
 const flipElement = (elem: Element, scaleX: number, scaleY: number): hstry.Command | null => {
@@ -639,9 +655,8 @@ const flipElement = (elem: Element, scaleX: number, scaleY: number): hstry.Comma
   if (!bbox || !tlist) { return null }
 
   const svgRoot = svgCanvas.getSvgRoot()
-  const canMirrorGeometry = MIRRORABLE_SHAPES.has(elem.tagName) && canMirrorPaint(elem) &&
-    !elem.hasAttribute('clip-path') && !elem.hasAttribute('mask')
-  const geometry = canMirrorGeometry ? readGeometry(elem) : {}
+  const inGeometry = canMirrorGeometry(elem)
+  const geometry = inGeometry ? readGeometry(elem) : {}
   const before: CommandAttributes = {}
   for (const attr of [...Object.keys(geometry), 'fill', 'stroke', 'transform']) {
     before[attr] = elem.getAttribute(attr)
@@ -664,11 +679,11 @@ const flipElement = (elem: Element, scaleX: number, scaleY: number): hstry.Comma
   const mirror = svgRoot.createSVGMatrix().scaleNonUniform(scaleX, scaleY)
   const mirrored = matrixMultiply(rotation.matrix.inverse(), parent.inverse(), mirror, parent, current)
   let rest = anchorMatrix(
-    canMirrorGeometry ? matrixMultiply(mirrored, mirror) : mirrored,
+    inGeometry ? matrixMultiply(mirrored, mirror) : mirrored,
     center,
     anchor
   )
-  if (canMirrorGeometry) {
+  if (inGeometry) {
     const isTranslation = rest.a === 1 && rest.b === 0 && rest.c === 0 && rest.d === 1
     remapElement(elem, geometry, anchorMatrix(mirror, center, isTranslation ? anchor : center), false)
     if (isTranslation) { rest = svgRoot.createSVGMatrix() }
