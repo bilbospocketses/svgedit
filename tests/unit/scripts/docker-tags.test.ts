@@ -3,7 +3,7 @@ import { spawnSync } from 'node:child_process'
 import { mkdtempSync, rmSync, symlinkSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
-import { fileURLToPath } from 'node:url'
+import { fileURLToPath, pathToFileURL } from 'node:url'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { IMAGES, dockerTags } from '../../../scripts/docker-tags.js'
 
@@ -73,5 +73,10 @@ describe('the command line', () => {
       expect(result).toMatchObject({ status: 1, stdout: '' })
       expect(result.stderr).toContain('not a release tag')
     })
+  })
+
+  it('only loads when another program imports it, whatever that program\'s arguments are', () => {
+    const load = `await import(${JSON.stringify(pathToFileURL(SCRIPT).href)})`
+    expect(run('--input-type=module', '-e', load, 'no-such-file')).toEqual({ status: 0, stdout: '', stderr: '' })
   })
 })

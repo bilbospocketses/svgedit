@@ -3,8 +3,7 @@
 //   node scripts/docker-tags.ts <tag>    print them as a `tags=` line for $GITHUB_OUTPUT
 //
 // Node runs this file as it is, with no packages installed.
-import { realpathSync } from 'node:fs'
-import { fileURLToPath } from 'node:url'
+import { runAsScript } from './release/product.ts'
 
 export const IMAGES: readonly string[] = [
   'ghcr.io/bilbospocketses/svgedit',
@@ -26,12 +25,6 @@ export function dockerTags (releaseTag: string): string[] {
   return IMAGES.flatMap(image => names.map(name => `${image}:${name}`))
 }
 
-// Node resolves symlinks in import.meta.url, so the path it was started with needs the same.
-if (process.argv[1] !== undefined && realpathSync(process.argv[1]) === fileURLToPath(import.meta.url)) {
-  try {
-    process.stdout.write(`tags=${dockerTags(process.argv[2] ?? '').join(' ')}\n`)
-  } catch (error) {
-    console.error(`docker-tags: ${error instanceof Error ? error.message : String(error)}`)
-    process.exitCode = 1
-  }
-}
+await runAsScript(import.meta.url, 'docker-tags', () => {
+  process.stdout.write(`tags=${dockerTags(process.argv[2] ?? '').join(' ')}\n`)
+})
