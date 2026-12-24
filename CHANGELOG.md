@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed (defs lost on save -- 2026-12-24)
+
+- Saving keeps a gradient, filter, marker or symbol that only the drawing's root element, a `<style>`
+  rule or an inline style uses. It used to delete them from the open drawing too.
+- Saving also keeps an unused symbol that holds a gradient or shape used elsewhere in the drawing.
+- Saving scans the drawing once, however many unused defs refer to each other. One call to
+  `removeUnusedDefElems()` now removes them all; it used to take one call per link in the chain.
+
 ### Added (version scripts -- 2026-12-24)
 
 - `npm run version:bump` sets the app's version everywhere and dates the Unreleased notes.

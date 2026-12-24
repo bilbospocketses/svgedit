@@ -17,7 +17,6 @@ import {
   cleanupElement,
   findDefs,
   setHref,
-  getHref,
   preventClickDefault,
   toXml,
   getStrokedBBoxDefaultVisible,
@@ -37,6 +36,7 @@ import * as pathModule from './path.js'
 import { NS } from './namespaces.js'
 import * as draw from './draw.js'
 import { recalculateDimensions } from './recalculate.js'
+import { findUnusedDefs } from './unused-defs.js'
 import { getParents, getClosest } from '../common/util.js'
 
 const {
@@ -74,8 +74,7 @@ export const init = (canvas: ISvgCanvas): void => {
  * @function module:svgcanvas.SvgCanvas#svgCanvasToString
  */
 const svgCanvasToString = (): string => {
-  // keep calling it until there are none to remove
-  while (svgCanvas.removeUnusedDefElems() > 0) {}
+  svgCanvas.removeUnusedDefElems()
 
   svgCanvas.pathActions.clear(true)
 
@@ -1099,70 +1098,19 @@ const setUseDataMethod = (parent: Element): void => {
 }
 
 /**
- * Looks at DOM elements inside the `<defs>` to see if they are referred to,
- * removes them from the DOM if they are not.
+ * Removes every element inside `<defs>` that nothing refers to, including those that only
+ * other removed elements referred to.
  * @function module:svgcanvas.SvgCanvas#removeUnusedDefElems
  * @returns The number of elements that were removed
  */
 const removeUnusedDefElemsMethod = (): number => {
-  const defs = svgCanvas.getSvgContent().getElementsByTagNameNS(NS.SVG, 'defs') as HTMLCollectionOf<Element>
-  if (!defs || !defs.length) {
-    return 0
+  const unused = findUnusedDefs(svgCanvas.getSvgContent())
+  for (const elem of unused) {
+    // Undo puts a removed def back when it restores an element that uses it.
+    svgCanvas.setRemovedElements(elem.id, elem)
+    elem.remove()
   }
-
-  const defelemUses: string[] = []
-  let numRemoved = 0
-  const attrs = [
-    'fill',
-    'stroke',
-    'filter',
-    'marker-start',
-    'marker-mid',
-    'marker-end'
-  ]
-  const alen = attrs.length
-
-  const allEls = svgCanvas.getSvgContent().getElementsByTagNameNS(NS.SVG, '*') as HTMLCollectionOf<Element>
-  const allLen = allEls.length
-
-  let i: number
-  let j: number
-  for (i = 0; i < allLen; i++) {
-    const el = allEls[i]
-    if (!el) continue
-    for (j = 0; j < alen; j++) {
-      const ref = svgCanvas.getUrlFromAttr(el.getAttribute(attrs[j] ?? ''))
-      if (ref) {
-        defelemUses.push(ref.slice(1))
-      }
-    }
-
-    // gradients can refer to other gradients
-    const href = getHref(el)
-    if (href && href.startsWith('#')) {
-      defelemUses.push(href.slice(1))
-    }
-  }
-
-  Array.prototype.forEach.call(defs, (def: Element, _i: number) => {
-    const defelems = def.querySelectorAll(
-      'linearGradient, radialGradient, filter, marker, svg, symbol'
-    )
-    let idx = defelems.length
-    while (idx--) {
-      const defelem = defelems[idx]
-      if (!defelem) continue
-      const { id } = defelem
-      if (!defelemUses.includes(id)) {
-        // Not found, so remove (but remember)
-        svgCanvas.setRemovedElements(id, defelem)
-        defelem.remove()
-        numRemoved++
-      }
-    }
-  })
-
-  return numRemoved
+  return unused.length
 }
 
 /**
