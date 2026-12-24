@@ -79,6 +79,12 @@ describe('release body', () => {
     expect(footer).toContain(url)
   })
 
+  it('never cuts inside fenced code, where the link would not be a link', () => {
+    const start = `### Changed\n\n- One.\n\n`
+    const sample = `### Added\n\n\`\`\`text\n${'### Not a heading\n'.repeat(10_000)}\`\`\`\n`
+    expect(releaseBody(start + sample, url).split('\n\n---\n\n')[0]).toBe('### Changed\n\n- One.\n')
+  })
+
   it('cuts at a line when there is no heading to cut at', () => {
     const body = releaseBody(`${'y'.repeat(99)}\n`.repeat(2000), url)
     expect(body.length).toBeLessThanOrEqual(BODY_LIMIT)

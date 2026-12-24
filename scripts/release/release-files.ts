@@ -48,7 +48,9 @@ export function releaseBody (notes: string, changelogUrl: string): string {
   if (notes.length <= BODY_LIMIT) return notes
   const footer = `\n\n---\n\nThese notes are cut short. [Read the whole list](${changelogUrl}).\n`
   const room = notes.slice(0, BODY_LIMIT - footer.length)
-  const heading = room.lastIndexOf('\n### ')
+  // Fenced code is blanked, one still open at the cut included, so a sample heading does not count.
+  const text = room.replace(/^(`{3,}|~{3,})[^\n]*\n[\s\S]*?(?:^\1[^\n]*$|(?![\s\S]))/gm, code => ' '.repeat(code.length))
+  const heading = text.lastIndexOf('\n### ')
   const end = heading > 0 ? heading : room.lastIndexOf('\n')
   return `${room.slice(0, end)}${footer}`
 }

@@ -1,4 +1,5 @@
 // The names every release script shares: the product, its channels, its files and its folders.
+import { realpathSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { mismatches } from '../version.ts'
@@ -57,9 +58,12 @@ export function appVersion (root: string = ROOT): string {
   return expected
 }
 
-/** Runs `main` when `url` is the file Node was started with, and reports an error in one line. */
+/**
+ * Runs `main` when `url` is the file Node was started with, and reports an error in one line. Node
+ * resolves symlinks in `url`, so the path it was started with needs the same.
+ */
 export async function runAsScript (url: string, name: string, main: () => void | Promise<void>): Promise<void> {
-  if (process.argv[1] === undefined || resolve(process.argv[1]) !== fileURLToPath(url)) return
+  if (process.argv[1] === undefined || realpathSync(process.argv[1]) !== fileURLToPath(url)) return
   try {
     await main()
   } catch (error) {

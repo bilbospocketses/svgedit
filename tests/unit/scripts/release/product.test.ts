@@ -1,4 +1,9 @@
 // @vitest-environment node
+import { spawnSync } from 'node:child_process'
+import { mkdtempSync, rmSync, symlinkSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { fileURLToPath } from 'node:url'
 import { describe, expect, it } from 'vitest'
 import { channelOf, exeName, feedChannel, packageFiles, platformOf } from '../../../../scripts/release/product.js'
 
@@ -29,6 +34,28 @@ describe('platforms', () => {
     expect(platformOf('linux')).toBe('linux')
     expect(platformOf('win32')).toBe('win32')
     expect(() => platformOf('darwin')).toThrow('no package for darwin')
+  })
+})
+
+describe('starting a script', () => {
+  const REPO = fileURLToPath(new URL('../../../../', import.meta.url))
+  const start = (root: string): { status: number | null; stderr: string } =>
+    spawnSync(process.execPath, [join(root, 'scripts/release/release-files.ts'), 'no-such-command'], { encoding: 'utf8' })
+
+  it('runs it, and reports an error in one line', () => {
+    const { status, stderr } = start(REPO)
+    expect(status).toBe(1)
+    expect(stderr).toMatch(/^release-files: usage: .*\n$/)
+  })
+
+  it('runs it through a symlinked folder too, instead of doing nothing', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'svgedit-link-'))
+    try {
+      symlinkSync(REPO, join(dir, 'repo'), 'junction')
+      expect(start(join(dir, 'repo')).status).toBe(1)
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
   })
 })
 
