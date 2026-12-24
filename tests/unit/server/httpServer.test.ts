@@ -106,4 +106,22 @@ describe('createServer', () => {
       log.mockRestore()
     }
   })
+
+  it('survives a static file that disappears after the server started', async () => {
+    const log = vi.spyOn(console, 'error').mockImplementation(() => {})
+    const staticDir = staticFixture()
+    fs.writeFileSync(path.join(staticDir, 'gone.js'), 'export {}', 'utf8')
+    const server = createServer({ staticDir })
+    fs.rmSync(path.join(staticDir, 'gone.js'))
+    const port = await listen(server)
+    try {
+      await expect(fetch(`http://127.0.0.1:${port}/gone.js`).then(res => res.text())).rejects.toThrow()
+      expect(log).toHaveBeenCalledWith(expect.any(String), expect.objectContaining({ code: 'ENOENT' }))
+      const root = await fetch(`http://127.0.0.1:${port}/`)
+      expect(root.status).toBe(200)
+    } finally {
+      closeServer(server)
+      log.mockRestore()
+    }
+  })
 })

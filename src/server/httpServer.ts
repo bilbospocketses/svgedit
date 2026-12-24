@@ -62,6 +62,19 @@ export function createServer (options: CreateServerOptions = {}): http.Server {
     options.allowedHosts === null ? null : new Set(options.allowedHosts ?? DEFAULT_ALLOWED_HOSTS)
 
   return http.createServer((req, res) => {
+    const fail = (err: unknown): void => {
+      // The details go to the server's own log, never to the caller.
+      console.error('svgedit server: request failed:', err)
+      if (res.headersSent) {
+        res.destroy()
+        return
+      }
+      res.writeHead(500, { 'content-type': 'application/json' })
+      res.end('{"error":"Internal server error"}')
+    }
+    // sirv streams a file into the response with no error listener of its own, so a file
+    // that has gone or cannot be read would end the process.
+    res.on('pipe', source => { source.on('error', fail) })
     void (async () => {
       try {
         if (allowedHosts !== null && !hostAllowed(req, allowedHosts)) {
@@ -78,14 +91,7 @@ export function createServer (options: CreateServerOptions = {}): http.Server {
           res.end('Not Found')
         })
       } catch (err) {
-        // The details go to the server's own log, never to the caller.
-        console.error('svgedit server: request failed:', err)
-        if (res.headersSent) {
-          res.destroy()
-          return
-        }
-        res.writeHead(500, { 'content-type': 'application/json' })
-        res.end('{"error":"Internal server error"}')
+        fail(err)
       }
     })()
   })

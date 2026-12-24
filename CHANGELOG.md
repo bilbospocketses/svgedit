@@ -12,8 +12,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The launcher uses velopack 1.3.39, which brings zip 9 and clears its five zip advisories.
 - The launcher's other Rust packages are updated; none has a known advisory.
 - A failed server request gets a plain 500. The error's details go to the server log only.
-- A request that fails after its reply started has its connection closed. It used to raise an
-  unhandled error in the server process.
+- A request that fails after its reply started has its connection closed. A file that could not
+  be read, or a malformed range request, used to end the server.
 - The embed client and server check that a dialog callback is a function before calling it.
 
 ### Fixed (tests -- two e2e tests that proved nothing -- 2026-11-04)
