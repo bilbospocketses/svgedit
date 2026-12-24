@@ -1,5 +1,5 @@
 import { test, expect } from './fixtures.js'
-import { setSvgSource, visitAndApproveStorage } from './helpers.js'
+import { dragOnCanvas, setSvgSource, visitAndApproveStorage } from './helpers.js'
 import type { Page } from '@playwright/test'
 
 // The undo handler picks its refresh by command type. These run against the built
@@ -38,6 +38,33 @@ test.describe('Undo refreshes editor state', () => {
     })
     expect(counts.added).toBe(counts.before + 1)
     expect(counts.undone).toBe(counts.before)
+  })
+
+  test('undoing a layer rename keeps drawing in that layer, not in a hidden top one', async ({ page }) => {
+    await setSvgSource(page, `<svg width="640" height="480" xmlns="http://www.w3.org/2000/svg">
+      <g class="layer"><title>Bottom</title></g>
+      <g class="layer" display="none"><title>Top</title></g></svg>`)
+    await page.locator('div#sidepanel_handle').first().click()
+    await page.locator('#layerlist td.layername', { hasText: 'Bottom' }).click()
+    await page.locator('#layer_rename').click()
+    const prompt = page.locator('se-prompt-dialog input')
+    await prompt.fill('Renamed')
+    await prompt.press('Enter')
+    const current = page.locator('#layerlist tr.layersel td.layername')
+    await expect(current).toHaveText('Renamed')
+
+    await page.locator('#tool_undo').click()
+    await expect(current).toHaveText('Bottom')
+    await page.locator('#tool_redo').click()
+    await expect(current).toHaveText('Renamed')
+    await page.locator('#tool_undo').click()
+
+    await page.locator('#tools_rect').click()
+    // The canvas is larger than the window; its middle is in view.
+    await dragOnCanvas(page, { x: 900, y: 700 }, { x: 1000, y: 760 })
+    const layerOfShape = await page.evaluate(() =>
+      window.svgEditor.svgCanvas.getSvgContent().querySelector('g.layer > rect')?.parentElement?.querySelector('title')?.textContent)
+    expect(layerOfShape).toBe('Bottom')
   })
 })
 

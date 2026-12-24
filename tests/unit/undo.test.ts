@@ -135,3 +135,90 @@ describe('undoing a move of a text with children', () => {
     expect(new Set(changed)).toEqual(new Set([text]))
   })
 })
+
+describe('undo and redo keep the current layer', () => {
+  let svgCanvas: ReturnType<typeof createSvgCanvasFixture>
+
+  beforeEach(() => {
+    svgCanvas = createSvgCanvasFixture()
+    svgCanvas.setSvgString(`<svg xmlns="${NS.SVG}" width="640" height="480">${['Bottom', 'Middle', 'Top'].map(name =>
+      `<g class="layer"><title>${name}</title><rect id="in-${name}" width="10" height="10"/></g>`
+    ).join('')}</svg>`)
+  })
+
+  afterEach(() => {
+    document.body.textContent = ''
+  })
+
+  const drawing = () => svgCanvas.getCurrentDrawing()
+  const layerNames = () => drawing().all_layers.map(layer => layer.getName())
+
+  /** Checks that `group` is the layer that gets the next shape, and the only one that takes the pointer. */
+  const expectCurrent = (group: Element, label: string) => {
+    expect(drawing().getCurrentLayer(), label).toBe(group)
+    const active = drawing().all_layers.filter(layer => layer.getGroup().style.pointerEvents === 'all')
+    expect(active.map(layer => layer.getGroup()), label).toEqual([group])
+    const shape = svgCanvas.addSVGElementsFromJson({ element: 'rect', attr: { id: 'next', width: 5, height: 5 } })
+    expect(shape.parentNode, label).toBe(group)
+    shape.remove()
+  }
+
+  /** Each change starts in `from` and ends in `to`, the layer the user then works in. */
+  const CHANGES: Array<{ name: string, from: string, to: string, change: () => void }> = [
+    { name: 'adding a document title', from: 'Bottom', to: 'Bottom', change: () => { svgCanvas.setDocumentTitle('Drawing') } },
+    { name: 'a rename', from: 'Bottom', to: 'Renamed', change: () => { svgCanvas.renameCurrentLayer('Renamed') } },
+    { name: 'a create', from: 'Top', to: 'Bottom', change: () => { svgCanvas.createLayer('New') } },
+    { name: 'a delete', from: 'Middle', to: 'Bottom', change: () => { svgCanvas.deleteCurrentLayer() } },
+    { name: 'a reorder', from: 'Bottom', to: 'Bottom', change: () => { svgCanvas.setCurrentLayerPosition(1) } },
+    { name: 'a clone', from: 'Bottom', to: 'Bottom', change: () => { svgCanvas.cloneLayer('Copy') } },
+    { name: 'a merge', from: 'Middle', to: 'Bottom', change: () => { svgCanvas.mergeLayer() } },
+    { name: 'a merge of all layers', from: 'Middle', to: 'Bottom', change: () => { svgCanvas.mergeAllLayers() } }
+  ]
+
+  for (const hidden of [false, true]) {
+    it.each(CHANGES)(`of $name${hidden ? ', with the top layer hidden' : ''}`, ({ from, to, change }) => {
+      if (hidden) svgCanvas.setLayerVisibility('Top', false)
+      svgCanvas.setCurrentLayer(from)
+      const before = layerNames()
+      const undoSize = svgCanvas.undoMgr.getUndoStackSize()
+      change()
+      expect(svgCanvas.undoMgr.getUndoStackSize()).toBe(undoSize + 1)
+      const after = layerNames()
+      svgCanvas.setCurrentLayer(to)
+      const group = drawing().getCurrentLayer()!
+
+      for (let cycle = 1; cycle <= 2; cycle++) {
+        svgCanvas.undoMgr.undo()
+        expect(layerNames(), `undo ${cycle}`).toEqual(before)
+        expectCurrent(group, `undo ${cycle}`)
+        svgCanvas.undoMgr.redo()
+        expect(layerNames(), `redo ${cycle}`).toEqual(after)
+        expectCurrent(group, `redo ${cycle}`)
+      }
+    })
+  }
+
+  it('finds the layer by its group when two layers share a name', () => {
+    drawing().getLayerByName('Top')!.querySelector('title')!.textContent = 'Bottom'
+    svgCanvas.setCurrentLayer('Bottom')
+    const group = drawing().getCurrentLayer()!
+    svgCanvas.setDocumentTitle('Drawing')
+    svgCanvas.undoMgr.undo()
+    expectCurrent(group, 'undo')
+  })
+
+  it('picks the top layer when undoing a create or redoing a delete removes the current one', () => {
+    const top = drawing().getLayerByName('Top')!
+    svgCanvas.setCurrentLayer('Bottom')
+    svgCanvas.createLayer('New')
+    svgCanvas.undoMgr.undo()
+    expectCurrent(top, 'undo create')
+
+    svgCanvas.setCurrentLayer('Bottom')
+    svgCanvas.deleteCurrentLayer()
+    svgCanvas.undoMgr.undo()
+    svgCanvas.setCurrentLayer('Bottom')
+    svgCanvas.undoMgr.redo()
+    expectCurrent(top, 'redo delete')
+  })
+})

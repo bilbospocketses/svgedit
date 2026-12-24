@@ -25,6 +25,22 @@ export const init = (canvas: ISvgCanvas): void => {
   svgCanvas.undoMgr = getUndoManager()
 }
 
+/**
+ * Re-reads the layers after undo or redo changed them. identifyLayers() makes the top layer
+ * current; the layer that was current before stays so, unless it left the drawing.
+ */
+const refreshLayers = (): void => {
+  const drawing = svgCanvas.getCurrentDrawing()
+  const group = drawing.getCurrentLayer()
+  draw.identifyLayers()
+  // By group, not by name: undoing a rename changes the name, and two layers may share one.
+  const layer = drawing.all_layers.find(layer => layer.getGroup() === group)
+  if (!layer) return
+  drawing.current_layer?.deactivate()
+  drawing.current_layer = layer
+  layer.activate()
+}
+
 /** Create and return an UndoManager wired to the current canvas, using configured maxUndoHistory. */
 export const getUndoManager = (): InstanceType<typeof UndoManager> => {
   const maxHistory: number = svgCanvas?.configObj?.curConfig?.maxUndoHistory ?? 100
@@ -71,11 +87,11 @@ export const getUndoManager = (): InstanceType<typeof UndoManager> => {
         if (cmdType === 'MoveElementCommand') {
           const parent = isApply ? (cmd as hstry.MoveElementCommand).newParent : (cmd as hstry.MoveElementCommand).oldParent
           if (parent === svgCanvas.getSvgContent()) {
-            draw.identifyLayers()
+            refreshLayers()
           }
         } else if (cmdType === 'InsertElementCommand' || cmdType === 'RemoveElementCommand') {
           if ((cmd as hstry.InsertElementCommand | hstry.RemoveElementCommand).parent === svgCanvas.getSvgContent()) {
-            draw.identifyLayers()
+            refreshLayers()
           }
           if (cmdType === 'InsertElementCommand') {
             if (isApply) {
@@ -92,7 +108,7 @@ export const getUndoManager = (): InstanceType<typeof UndoManager> => {
           if (cmd.elem.tagName === 'title' &&
             cmd.elem.parentNode?.parentNode === svgCanvas.getSvgContent()
           ) {
-            draw.identifyLayers()
+            refreshLayers()
           }
           const values = isApply ? (cmd as hstry.ChangeElementCommand).newValues : (cmd as hstry.ChangeElementCommand).oldValues
           // If stdDeviation was changed, update the blur.

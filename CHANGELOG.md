@@ -20,6 +20,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   compared class names, which the build shortens, so those steps never ran.
 - Undoing and redoing a move or an alignment puts every line and styled part of a text back
   exactly. Parts with their own position used to stay where the move had put them.
+- Undo and redo of a layer or document title change keep the current layer, so the next shape
+  does not land in the top one. If the step removes the current layer, the top one takes over.
 
 ### Fixed (flip buttons -- 2026-12-24)
 
