@@ -2,7 +2,9 @@
 //
 // Prevents double-launching the svgedit launcher. A Windows named mutex in
 // the Local namespace (suffixed with the process token elevation) is used on
-// Windows; an exclusive flock on a lock file is used on unix.
+// Windows; an exclusive flock on a lock file is used on unix. The unix lock
+// file sits in a folder of its own per level and user, so nothing another
+// user (root included) creates can get in the way.
 //
 // Two names exist on both, one per privilege level, so ONE non-elevated and ONE elevated instance can
 // legitimately coexist (e.g. admin instance for service work while normal
@@ -21,9 +23,8 @@ pub use imp::acquire;
 pub use imp::is_elevated;
 #[allow(unused_imports)]
 pub use imp::InstanceGuard;
-#[cfg(unix)]
-#[allow(unused_imports)] // used by the unix tests; not by the bin
-pub use imp::{acquire_at, lock_path};
+#[cfg(all(test, unix))]
+use imp::{acquire_first, acquire_in, lock_dirs, LOCK_FILE};
 
 #[cfg(windows)]
 mod imp {
@@ -90,58 +91,116 @@ mod imp {
 
 #[cfg(not(windows))]
 mod imp {
-    use anyhow::Result;
-    use rustix::fs::{flock, FlockOperation};
-    use std::fs::{File, OpenOptions};
+    use anyhow::{bail, Context, Result};
+    use rustix::fs::{fchmod, flock, fstat, mkdir, open, openat, FlockOperation, Mode, OFlags};
+    use rustix::io::Errno;
+    use rustix::process::{geteuid, Uid};
+    use std::os::fd::OwnedFd;
     use std::path::{Path, PathBuf};
 
+    pub const LOCK_FILE: &str = "instance.lock";
+
     pub struct InstanceGuard {
-        _file: File,
+        pub(super) _file: OwnedFd,
     }
 
+    // The effective id, because it decides who owns the files this process creates
     pub fn is_elevated() -> bool {
-        rustix::process::getuid().is_root()
+        geteuid().is_root()
     }
 
-    /// The lock file for one privilege level. root and the user each get their own: a file
-    /// root created is not writable by the user, whose guard would then fail to open it.
-    pub fn lock_path(runtime_dir: Option<&str>, data_root: &Path, elevated: bool) -> PathBuf {
-        let level = if elevated { "admin" } else { "user" };
-        match runtime_dir {
-            Some(dir) if !dir.is_empty() => {
-                PathBuf::from(dir).join(format!("svgedit-{level}.lock"))
+    /// The folders that can hold this user's lock, best first. The name carries the level and the
+    /// user id, so no two users ever need the same folder, wherever they share the one above it.
+    pub fn lock_dirs(
+        runtime_dir: Option<&str>,
+        data_root: Option<&Path>,
+        tmp: &Path,
+        uid: Uid,
+    ) -> Vec<PathBuf> {
+        let level = if uid.is_root() { "admin" } else { "user" };
+        let name = format!("svgedit-{level}-{}", uid.as_raw());
+        let runtime_dir = runtime_dir.filter(|dir| !dir.is_empty()).map(Path::new);
+        [runtime_dir, data_root, Some(tmp)]
+            .into_iter()
+            .flatten()
+            .map(|base| base.join(&name))
+            .collect()
+    }
+
+    /// Opens `dir`, created for `uid` alone if it is missing. Refuses a link, and a folder of
+    /// someone else's, who could swap the files in it.
+    fn open_lock_dir(dir: &Path, uid: Uid) -> Result<OwnedFd> {
+        if let Some(parent) = dir.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+        match mkdir(dir, Mode::RWXU) {
+            Ok(()) | Err(Errno::EXIST) => {}
+            Err(e) => return Err(e.into()),
+        }
+        let folder = open(
+            dir,
+            OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+            Mode::empty(),
+        )?;
+        // Everything from here on uses the opened folder, not its path, which could change
+        let stat = fstat(&folder)?;
+        if stat.st_uid != uid.as_raw() {
+            bail!("it belongs to user {}, not {}", stat.st_uid, uid.as_raw());
+        }
+        if Mode::from_raw_mode(stat.st_mode).intersects(Mode::RWXG | Mode::RWXO) {
+            fchmod(&folder, Mode::RWXU)?;
+        }
+        Ok(folder)
+    }
+
+    /// Takes the lock in `dir`. `None` means another instance holds it.
+    pub fn acquire_in(dir: &Path, uid: Uid) -> Result<Option<InstanceGuard>> {
+        let lock = || -> Result<Option<InstanceGuard>> {
+            // CLOEXEC, or the server would inherit the lock and outlive the launcher with it
+            let file = openat(
+                open_lock_dir(dir, uid)?,
+                LOCK_FILE,
+                OFlags::WRONLY | OFlags::CREATE | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+                Mode::RUSR | Mode::WUSR,
+            )?;
+            match flock(&file, FlockOperation::NonBlockingLockExclusive) {
+                Ok(()) => Ok(Some(InstanceGuard { _file: file })),
+                Err(Errno::WOULDBLOCK) => Ok(None),
+                Err(e) => Err(e.into()),
             }
-            _ => data_root
-                .join("control")
-                .join(format!("instance-{level}.lock")),
-        }
+        };
+        lock().with_context(|| format!("no instance lock in {}", dir.display()))
     }
 
-    pub fn acquire_at(path: &Path) -> Result<Option<InstanceGuard>> {
-        if let Some(parent) = path.parent() {
-            let _ = std::fs::create_dir_all(parent);
+    /// Takes the lock in the first of `dirs` that can hold one. A folder that cannot (root created
+    /// the one above it, say) is logged and passed over, since running without a guard is worse.
+    pub fn acquire_first(dirs: &[PathBuf], uid: Uid) -> Result<Option<InstanceGuard>> {
+        let mut failures = Vec::new();
+        for dir in dirs {
+            match acquire_in(dir, uid) {
+                Ok(outcome) => {
+                    for failure in &failures {
+                        crate::log::warn(&format!("{failure}; used {}", dir.display()));
+                    }
+                    return Ok(outcome);
+                }
+                Err(e) => failures.push(format!("{e:#}")),
+            }
         }
-        let file = OpenOptions::new()
-            .create(true)
-            .write(true)
-            .truncate(false)
-            .open(path)?;
-        match flock(&file, FlockOperation::NonBlockingLockExclusive) {
-            Ok(()) => Ok(Some(InstanceGuard { _file: file })),
-            Err(e) if e == rustix::io::Errno::WOULDBLOCK => Ok(None),
-            Err(e) => Err(e.into()),
-        }
+        bail!("{}", failures.join("; "))
     }
 
     pub fn acquire(_name: &str) -> Result<Option<InstanceGuard>> {
         let runtime_dir = std::env::var("XDG_RUNTIME_DIR").ok();
-        let data_root =
-            crate::config::data_root_from_env().unwrap_or_else(|_| PathBuf::from("/tmp"));
-        acquire_at(&lock_path(
+        let data_root = crate::config::data_root_from_env().ok();
+        let uid = geteuid();
+        let dirs = lock_dirs(
             runtime_dir.as_deref(),
-            &data_root,
-            is_elevated(),
-        ))
+            data_root.as_deref(),
+            Path::new("/tmp"),
+            uid,
+        );
+        acquire_first(&dirs, uid)
     }
 }
 
@@ -165,34 +224,164 @@ mod tests {
         assert!(g3.is_some(), "after release, acquire should win again");
     }
 
-    #[test]
     #[cfg(unix)]
-    fn linux_second_acquire_is_denied_while_first_held() {
-        let dir = tempfile::tempdir().unwrap();
-        let lock = dir.path().join("instance.lock");
-        let g1 = acquire_at(&lock).unwrap();
-        assert!(g1.is_some());
-        let g2 = acquire_at(&lock).unwrap();
-        assert!(g2.is_none());
-        drop(g1);
-        let g3 = acquire_at(&lock).unwrap();
-        assert!(g3.is_some());
-    }
+    mod unix {
+        use super::*;
+        use rustix::process::{geteuid, Uid};
+        use std::fs;
+        use std::os::unix::fs::{symlink, MetadataExt, PermissionsExt};
+        use std::path::Path;
 
-    #[test]
-    #[cfg(unix)]
-    fn linux_user_and_admin_instances_coexist() {
-        let dir = tempfile::tempdir().unwrap();
-        for runtime_dir in [dir.path().to_str(), Some(""), None] {
-            let user = acquire_at(&lock_path(runtime_dir, dir.path(), false)).unwrap();
-            let admin = acquire_at(&lock_path(runtime_dir, dir.path(), true)).unwrap();
+        fn mode(path: &Path) -> u32 {
+            fs::metadata(path).unwrap().permissions().mode() & 0o777
+        }
+
+        #[test]
+        fn second_acquire_is_denied_while_first_held() {
+            let tmp = tempfile::tempdir().unwrap();
+            let dir = tmp.path().join("lock");
+            let g1 = acquire_in(&dir, geteuid()).unwrap();
+            assert!(g1.is_some());
+            assert!(acquire_in(&dir, geteuid()).unwrap().is_none());
+            drop(g1);
+            assert!(acquire_in(&dir, geteuid()).unwrap().is_some());
+        }
+
+        #[test]
+        fn no_two_users_or_levels_share_a_folder() {
+            let base = Path::new("/base");
+            for runtime_dir in [Some("/base"), Some(""), None] {
+                for data_root in [Some(base), None] {
+                    let [root, user, other] = [0, 1000, 1001]
+                        .map(|id| lock_dirs(runtime_dir, data_root, base, Uid::from_raw(id)));
+                    assert!(!root.is_empty());
+                    assert!(root.iter().all(|d| !user.contains(d) && !other.contains(d)));
+                    assert!(user.iter().all(|d| !other.contains(d)));
+                }
+            }
+        }
+
+        #[test]
+        fn user_and_admin_instances_coexist() {
+            let tmp = tempfile::tempdir().unwrap();
+            let dir = |id| lock_dirs(None, None, tmp.path(), Uid::from_raw(id)).remove(0);
+            let user = acquire_in(&dir(1000), geteuid()).unwrap();
+            let admin = acquire_in(&dir(0), geteuid()).unwrap();
             assert!(user.is_some() && admin.is_some());
-            assert!(acquire_at(&lock_path(runtime_dir, dir.path(), false))
+            assert!(acquire_in(&dir(1000), geteuid()).unwrap().is_none());
+            assert!(acquire_in(&dir(0), geteuid()).unwrap().is_none());
+        }
+
+        #[test]
+        fn prefers_the_runtime_folder_then_the_data_root_then_tmp() {
+            let uid = Uid::from_raw(1000);
+            assert_eq!(
+                lock_dirs(
+                    Some("/run/u"),
+                    Some(Path::new("/data")),
+                    Path::new("/tmp"),
+                    uid
+                ),
+                [
+                    Path::new("/run/u/svgedit-user-1000"),
+                    Path::new("/data/svgedit-user-1000"),
+                    Path::new("/tmp/svgedit-user-1000"),
+                ]
+            );
+        }
+
+        #[test]
+        fn a_folder_that_cannot_be_written_still_leaves_a_guard() {
+            let tmp = tempfile::tempdir().unwrap();
+            let read_only = tmp.path().join("read-only");
+            fs::create_dir(&read_only).unwrap();
+            fs::set_permissions(&read_only, fs::Permissions::from_mode(0o500)).unwrap();
+            // Not a folder at all, which stops root as well
+            let file = tmp.path().join("file");
+            fs::write(&file, "").unwrap();
+
+            for unusable in [&read_only, &file] {
+                let dirs = lock_dirs(unusable.to_str(), None, tmp.path(), geteuid());
+                let first = acquire_first(&dirs, geteuid()).unwrap();
+                assert!(first.is_some());
+                assert!(acquire_first(&dirs, geteuid()).unwrap().is_none());
+            }
+        }
+
+        #[test]
+        fn names_every_folder_it_tried_when_none_can_be_used() {
+            let tmp = tempfile::tempdir().unwrap();
+            let file = tmp.path().join("file");
+            fs::write(&file, "").unwrap();
+            let dirs = [file.join("one"), file.join("two")];
+            let error = acquire_first(&dirs, geteuid()).err().unwrap().to_string();
+            for dir in &dirs {
+                assert!(error.contains(dir.to_str().unwrap()), "{error}");
+            }
+        }
+
+        #[test]
+        fn does_not_follow_a_planted_folder_link() {
+            let tmp = tempfile::tempdir().unwrap();
+            let target = tmp.path().join("target");
+            fs::create_dir(&target).unwrap();
+            let dir = tmp.path().join("lock");
+            symlink(&target, &dir).unwrap();
+            assert!(acquire_in(&dir, geteuid()).is_err());
+            assert_eq!(fs::read_dir(&target).unwrap().count(), 0);
+        }
+
+        #[test]
+        fn does_not_follow_a_planted_file_link() {
+            let tmp = tempfile::tempdir().unwrap();
+            let target = tmp.path().join("target");
+            let dir = tmp.path().join("lock");
+            fs::create_dir(&dir).unwrap();
+            symlink(&target, dir.join(LOCK_FILE)).unwrap();
+            assert!(acquire_in(&dir, geteuid()).is_err());
+            assert!(!target.exists());
+        }
+
+        #[test]
+        fn refuses_a_folder_that_belongs_to_someone_else() {
+            let tmp = tempfile::tempdir().unwrap();
+            let dir = tmp.path().join("lock");
+            fs::create_dir(&dir).unwrap();
+            // The folder is this user's, so asking as another id is the same mismatch
+            let someone_else = Uid::from_raw(geteuid().as_raw() + 1);
+            assert!(acquire_in(&dir, someone_else).is_err());
+            assert_eq!(fs::read_dir(&dir).unwrap().count(), 0);
+        }
+
+        #[test]
+        fn keeps_the_folder_and_the_lock_file_private() {
+            let tmp = tempfile::tempdir().unwrap();
+            let dir = tmp.path().join("lock");
+            drop(acquire_in(&dir, geteuid()).unwrap());
+            assert_eq!(mode(&dir), 0o700);
+            assert_eq!(mode(&dir.join(LOCK_FILE)), 0o600);
+
+            fs::set_permissions(&dir, fs::Permissions::from_mode(0o777)).unwrap();
+            drop(acquire_in(&dir, geteuid()).unwrap());
+            assert_eq!(mode(&dir), 0o700);
+        }
+
+        #[test]
+        fn a_child_process_does_not_inherit_the_lock() {
+            let tmp = tempfile::tempdir().unwrap();
+            let guard = acquire_in(&tmp.path().join("lock"), geteuid())
                 .unwrap()
-                .is_none());
-            assert!(acquire_at(&lock_path(runtime_dir, dir.path(), true))
+                .unwrap();
+            assert!(rustix::io::fcntl_getfd(&guard._file)
                 .unwrap()
-                .is_none());
+                .contains(rustix::io::FdFlags::CLOEXEC));
+        }
+
+        #[test]
+        fn is_elevated_when_the_files_it_creates_belong_to_root() {
+            let file = tempfile::NamedTempFile::new().unwrap();
+            let owner = file.as_file().metadata().unwrap().uid();
+            assert_eq!(is_elevated(), owner == 0);
         }
     }
 

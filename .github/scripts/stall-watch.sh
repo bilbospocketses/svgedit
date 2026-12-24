@@ -27,7 +27,8 @@
 # Either way it reports how long the step took and how much the runner received, as a notice, so
 # slow trends show without failing anything. For this script's own tests, STALL_S overrides
 # STALL_MIN in seconds, STALL_POLL_S sets the poll interval, STALL_DRAIN_S the drain's quiet
-# window, and STALL_NET_DEV the file read in place of /proc/net/dev.
+# window, and STALL_NET_DEV the file read in place of /proc/net/dev. Every number may be a
+# fraction; the two windows round up to a whole second.
 #
 # This began as a copy of bilbospocketses/streamflex's script. That one counts received bytes for
 # every command, because its steps run containers whose processes are not under the command.
@@ -50,14 +51,25 @@ if [ $# -eq 0 ]; then
   exit 2
 fi
 
-stall_s=${STALL_S:-$(( ${STALL_MIN:-20} * 60 ))}
+# $2 times $3, rounded up to a whole number: bash has no fractions, and a limit rounded down to 0
+# would count every poll as progress. $1 names the setting if $2 is not a number
+whole() {
+  awk -v n="$2" -v by="$3" 'BEGIN {
+    if (n !~ /^([0-9]+[.]?[0-9]*|[.][0-9]+)([eE][-+]?[0-9]+)?$/) exit 1
+    v = n * by; w = int(v); printf "%.0f", (w < v ? w + 1 : w) }' && return
+  echo "stall-watch.sh: $1 is not a number: $2" >&2
+  return 1
+}
 poll_s=${STALL_POLL_S:-5}
-drain_s=${STALL_DRAIN_S:-30}
 io_mib=${STALL_IO_MIB:-4}
-io_step=$(( io_mib * 1048576 ))
 cpu_s=${STALL_CPU_S:-60}
 tick=$(getconf CLK_TCK 2> /dev/null || echo 100)
-cpu_step=$(awk -v s="$cpu_s" -v t="$tick" 'BEGIN { printf "%d", s * t }')
+if [ -n "${STALL_S:-}" ]; then stall_s=$(whole STALL_S "$STALL_S" 1) || exit 2
+else stall_s=$(whole STALL_MIN "${STALL_MIN:-20}" 60) || exit 2; fi
+drain_s=$(whole STALL_DRAIN_S "${STALL_DRAIN_S:-30}" 1) || exit 2
+io_step=$(whole STALL_IO_MIB "$io_mib" 1048576) || exit 2
+cpu_step=$(whole STALL_CPU_S "$cpu_s" "$tick") || exit 2
+whole STALL_POLL_S "$poll_s" 1 > /dev/null || exit 2
 net_dev=${STALL_NET_DEV:-/proc/net/dev}
 if [ -z "$log" ]; then log=$(mktemp); fi
 mkdir -p "$(dirname "$log")"
@@ -92,23 +104,38 @@ rx_poll() {
   rx_prev=$now_rx
   if [ "$delta" -gt 0 ]; then rx_total=$(( rx_total + delta )); rx_since=$(( rx_since + delta )); fi
 }
-# The command's own processes: everything under it, and whatever stayed in its process group after
-# a parent exited. One line each: pid:start-time, CPU ticks
+# The command's own processes. One line each: pid:start-time, CPU ticks. A process whose parent
+# exits moves to another parent, so being under the command is not enough. Also counted are:
+# - one with this run's mark in its environment, which every process the command starts inherits
+# - one seen at an earlier poll (the start time tells it from a later process with its number)
+# - one in a session that any of these leads or led
+# Missed is only a process that has a cleared environment, or another user's, and whose parents
+# and session leader all came and went between two polls
+declare -A seen_cpu seen_io
+mark="STALL_WATCH_$$_$RANDOM$RANDOM"
 tree() {
-  cat /proc/[0-9]*/stat 2> /dev/null | awk -v root="$cmd" '
+  {
+    printf 'seen %s\n' "${!seen_cpu[@]}"
+    grep -ls "$mark=" /proc/[0-9]*/environ
+    cat /proc/[0-9]*/stat 2> /dev/null
+  } | awk -v root="$cmd" '
+    $1 == "seen" { if (NF > 1) { seen[$2] = 1; split($2, key, ":"); led[key[1]] = 1 }; next }
+    /^\/proc\// { split($0, part, "/"); marked[part[3]] = 1; next }
     { pid = $1; sub(/^.*\) /, ""); split($0, f, " ")
-      ppid[pid] = f[2]; pgrp[pid] = f[3]; cpu[pid] = f[12] + f[13]; born[pid] = f[20] }
+      ppid[pid] = f[2]; sid[pid] = f[4]; cpu[pid] = f[12] + f[13]; born[pid] = f[20] }
     END {
-      for (p in ppid) if (p == root || pgrp[p] == root) keep[p] = 1
+      for (p in led) if (!(p in ppid)) gone[p] = 1
+      for (p in ppid) if (p == root || (p in marked) || ((p ":" born[p]) in seen)) keep[p] = 1
       do { grew = 0
-        for (p in ppid) if (!(p in keep) && (ppid[p] in keep)) { keep[p] = 1; grew = 1 }
+        for (p in ppid) if (!(p in keep) && ((ppid[p] in keep) || (sid[p] in keep) || (sid[p] in gone))) {
+          keep[p] = 1; grew = 1
+        }
       } while (grew)
       for (p in keep) print p ":" born[p], cpu[p]
     }'
 }
 # Adds what each of them did since the last poll (all of it, for one seen for the first time).
 # Fails when the process list could not be read
-declare -A seen_cpu seen_io
 cpu_since=0
 io_since=0
 cpu_total=0
@@ -157,8 +184,10 @@ start=$(date +%s)
 tee "$log" < "$fifo" &
 reader=$!
 # Its own process group, so a stall stops everything the command started
+export "$mark=1"
 setsid "$@" > "$fifo" 2>&1 &
 cmd=$!
+unset "$mark"
 
 progress=$start
 stalled=0

@@ -16,10 +16,11 @@
 # No job has a time limit: a slow runner makes a step slow, not wrong. Each step
 # that installs, builds, downloads or tests runs under
 # .github/scripts/stall-watch.sh, which stops it only when, for 20 minutes, it
-# has printed no line and the runner has received under 4 MiB, prints a hang
-# record when it does, and reports the step's duration as a notice. The script
-# is a copy of bilbospocketses/streamflex's (PR #64, 64defdd), where the rule
-# and its measurements are written up. Steps that use an action (checkout,
+# has printed no line and its own processes have done under 4 MiB of I/O and
+# used under 60 s of CPU. It then prints a hang record. Either way it reports
+# the step's duration as a notice. What the runner receives counts only while
+# the step runs a process as another user (sudo), whose I/O Linux hides. The
+# script's own header has the full rule. Steps that use an action (checkout,
 # setup-node, cache, artifact upload and download) are GitHub's own and are
 # not wrapped.
 

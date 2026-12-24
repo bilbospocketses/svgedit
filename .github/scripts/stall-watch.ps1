@@ -37,7 +37,7 @@ $stallS = if ($env:STALL_S) { [double]$env:STALL_S } else { 60 * [double]($env:S
 $pollS = [double]($env:STALL_POLL_S ?? 5)
 $drainS = [double]($env:STALL_DRAIN_S ?? 30)
 $ioMib = [double]($env:STALL_IO_MIB ?? 4)
-$ioStep = [long]($ioMib * 1MB)
+$ioStep = [long][math]::Ceiling($ioMib * 1MB)
 $cpuStep = [double]($env:STALL_CPU_S ?? 60)
 
 # What the runner received, for the notice only
