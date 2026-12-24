@@ -78,8 +78,14 @@ export function createServer (options: CreateServerOptions = {}): http.Server {
           res.end('Not Found')
         })
       } catch (err) {
+        // The details go to the server's own log, never to the caller.
+        console.error('svgedit server: request failed:', err)
+        if (res.headersSent) {
+          res.destroy()
+          return
+        }
         res.writeHead(500, { 'content-type': 'application/json' })
-        res.end(JSON.stringify({ error: err instanceof Error ? err.message : String(err) }))
+        res.end('{"error":"Internal server error"}')
       }
     })()
   })

@@ -165,7 +165,7 @@ export class SvgEditEmbed {
 
   private async handleDialogRequest (env: { id: number; dialog: DialogKind; args: unknown[] }): Promise<void> {
     const handler = this.dialogHandlers.get(env.dialog)
-    if (!handler) return
+    if (typeof handler !== 'function') return
     const response = await handler(env.args[0] as string, env.args[1] as string | undefined)
     const respEnv = { ns: 'svgedit' as const, v: 1 as const, kind: 'dialog-response' as const, id: env.id, response }
     const cw = this.iframe.contentWindow
