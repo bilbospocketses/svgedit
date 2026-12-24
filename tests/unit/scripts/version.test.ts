@@ -1,5 +1,6 @@
 // @vitest-environment node
-import { cpSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { spawnSync } from 'node:child_process'
+import { cpSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -26,6 +27,70 @@ beforeEach(() => {
   for (const file of BUMPED_FILES) cpSync(join(REPO, file), join(root, file))
 })
 afterEach(() => { rmSync(root, { recursive: true, force: true }) })
+
+// The ten places, written out: every other test takes its list from SITES, so this is
+// the one that notices when an entry goes missing.
+it('covers every place that holds the version', () => {
+  expect(SITES.map(site => `${site.file}: ${site.label}`)).toEqual([
+    'package.json: version',
+    'package.json: @svgedit/svgcanvas dependency',
+    'packages/svgcanvas/package.json: version',
+    'package-lock.json: root version',
+    'package-lock.json: root package version',
+    'package-lock.json: @svgedit/svgcanvas dependency',
+    'package-lock.json: svgcanvas workspace version',
+    'launcher/Cargo.toml: [package] version',
+    'launcher/Cargo.lock: svgedit crate version',
+    'src/editor/Editor.ts: SVGEDIT_VERSION'
+  ])
+})
+
+// What CI and the release run: the script itself, in plain Node.
+describe('the command line', () => {
+  const run = (script: string, ...args: string[]) => {
+    const { status, stdout, stderr } = spawnSync(process.execPath, [script, ...args], { encoding: 'utf8', cwd: tmpdir() })
+    return { status, stdout, stderr }
+  }
+  let script: string
+  beforeEach(() => {
+    script = join(root, 'scripts', 'version.ts')
+    cpSync(join(REPO, 'scripts', 'version.ts'), script)
+  })
+
+  it('bumps, checks and prints notes in the folder it sits in', () => {
+    expect(run(script, 'bump', NEW)).toMatchObject({ status: 0, stderr: '' })
+    expect(mismatches(root, NEW).problems).toEqual([])
+    expect(run(script, 'check')).toEqual({ status: 0, stdout: `Every site is at ${NEW}\n`, stderr: '' })
+    expect(run(script, 'check', `v${NEW}`)).toMatchObject({ status: 0, stderr: '' })
+    expect(run(script, 'notes', `v${NEW}`)).toEqual({ status: 0, stdout: releaseNotes(read('CHANGELOG.md'), NEW), stderr: '' })
+  })
+
+  it.each([
+    ['a tag the files do not match', ['check', 'v0.0.1'], 'package.json: version is'],
+    ['an invalid version', ['bump', '1.2'], 'not a version'],
+    ['a version with no notes', ['notes', '0.0.1'], 'no section for 0.0.1'],
+    ['no command', [], 'usage']
+  ])('exits 1 and says why for %s', (_name, args, message) => {
+    const before = snapshot()
+    const result = run(script, ...args)
+    expect(result).toMatchObject({ status: 1, stdout: '' })
+    expect(result.stderr).toContain(message)
+    expect(snapshot()).toEqual(before)
+  })
+
+  it('exits 1 when one file is out of step', () => {
+    edit('launcher/Cargo.toml', text => text.replace(/^version = ".*"$/m, 'version = "0.0.1"'))
+    const result = run(script, 'check')
+    expect(result.status).toBe(1)
+    expect(result.stderr).toContain('launcher/Cargo.toml: [package] version is 0.0.1')
+  })
+
+  it('works through a symlinked path', () => {
+    const link = join(root, 'link')
+    symlinkSync(join(root, 'scripts'), link, 'junction')
+    expect(run(join(link, 'version.ts'), 'check', 'v0.0.1').status).toBe(1)
+  })
+})
 
 describe('version check', () => {
   it('passes on the repo as it is', () => {
@@ -115,6 +180,16 @@ describe('changelog', () => {
       .toBe(`## [Unreleased]\n\n## [1.0.0] - ${DATE}\n\n- One.\n\n${LINKS}`)
     expect(releaseChangelog(`## [Unreleased]\n\n${LINKS}`, '1.0.0', DATE))
       .toBe(`## [Unreleased]\n\n## [1.0.0] - ${DATE}\n\n${LINKS}`)
+  })
+
+  it.each(['```', '~~~~'])('does not take a line inside a %s fence for a heading', fence => {
+    const sample = `${fence}md\n## [Unreleased]\n\n## [0.9.0]\n${fence}`
+    const intro = `# Changelog\n\n${sample}\n\n`
+    const notes = `- One.\n\n${sample}\n\n- Two.\n`
+    const released = releaseChangelog(`${intro}## [Unreleased]\n\n${notes}`, '1.0.0', DATE)
+    expect(released).toBe(`${intro}## [Unreleased]\n\n## [1.0.0] - ${DATE}\n\n${notes}`)
+    expect(releaseNotes(released, '1.0.0')).toBe(notes)
+    expect(() => releaseNotes(released, '0.9.0')).toThrow('no section')
   })
 
   it('keeps a link reference that has notes after it', () => {
