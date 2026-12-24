@@ -22,6 +22,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - OK in the gradient editor keeps a loaded gradient exactly as it was, unless the gradient itself
   was edited. That includes what the editor cannot show, such as a transform on a linear gradient.
 
+### Fixed (loaded gradients in the gradient editor -- 2026-12-24)
+
+- Editing a loaded gradient changes only what was edited. The editor used to rebuild the gradient,
+  which dropped a linear gradient's transform and turned named stop colors black.
+- A radial gradient that takes its stops from a linear one, as Inkscape writes them, keeps its colors.
+- The editor reads percentages, named colors and inline stop styles, and its preview now draws the
+  focus point and the transform.
+
 ### Fixed (missing image at startup -- 2026-12-24)
 
 - The editor no longer requests `./images/` with no file name at startup, which returned a 404. The
