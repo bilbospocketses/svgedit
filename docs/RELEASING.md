@@ -20,14 +20,27 @@ one, so a bad tag uses up its version number.
 | `7.4.1` | `7.4.2-beta.1` | `7.4.2` |
 | `7.4.2-beta.1` | `7.4.2-beta.2` | `7.4.2` |
 
-For any other number, such as `7.5.0`, open the bump PR yourself:
+For any other number, start `auto-release.yml` by hand with the version you want:
 
 ```bash
-npm run version:bump 7.5.0
+gh workflow run auto-release.yml -f version=9.0.0-beta.1
 ```
 
-Commit every file it changed with the subject `chore: bump to v7.5.0`, and open the PR with the
-same title. The merge is tagged like any other bump. Only `X.Y.Z` and `X.Y.Z-beta.N` are accepted.
+It opens the same bump PR for exactly that version, and steps 2 to 4 above follow. The labels then
+count on from it. It takes only `X.Y.Z` and `X.Y.Z-beta.N`, and only a version newer than the
+current one: `8.0.0-beta.2` comes before `8.0.0-beta.10`, which comes before `8.0.0`.
+
+## The first release
+
+The first release is `8.0.0-beta.1`. The files say `7.4.1`, so a label would make `7.4.2-beta.1`
+or `7.4.2` instead. After the setup below and a dry run, make it by hand:
+
+```bash
+gh workflow run auto-release.yml -f version=8.0.0-beta.1
+```
+
+Until that bump is merged, don't put a release label on any PR. After it, `release:beta` makes
+`8.0.0-beta.2`, and `release:stable` makes `8.0.0`.
 
 ## One-time setup
 

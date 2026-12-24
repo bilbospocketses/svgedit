@@ -18,6 +18,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Merging a PR labeled `release:beta` or `release:stable` opens the version bump PR, tags its
   merge, builds the packages and publishes the GitHub release.
+- `auto-release.yml` can be run by hand to release one exact version, as long as it is newer.
 - A release has `SHA256SUMS` and build attestations. The packages are not code-signed.
 - `release.yml` can also be run by hand from any branch. It then builds everything and publishes
   nothing.

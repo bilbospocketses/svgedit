@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
-import { bumpedVersion, createBump, createTag, nextVersion, plan, releaseLabel, type Api } from '../../../../scripts/release/auto-release.js'
+import { bumpedVersion, compareVersions, createBump, createTag, nextVersion, plan, planRequest, releaseLabel, requestedVersion, type Api } from '../../../../scripts/release/auto-release.js'
 import { BUMPED_FILES, bump, mismatches } from '../../../../scripts/version.js'
 
 const REPO_ROOT = fileURLToPath(new URL('../../../../', import.meta.url))
@@ -49,8 +49,51 @@ describe('next version', () => {
     ['7.4.9', 'release:stable', '7.4.10']
   ] as const)('%s with %s is %s', (current, label, next) => { expect(nextVersion(current, label)).toBe(next) })
 
+  it('carries on from a version that was asked for by hand', () => {
+    expect(nextVersion('8.0.0-beta.1', 'release:beta')).toBe('8.0.0-beta.2')
+    expect(nextVersion('8.0.0-beta.2', 'release:stable')).toBe('8.0.0')
+  })
+
   it('refuses a version it does not know how to follow', () => {
     expect(() => nextVersion('7.4.2-rc.1', 'release:beta')).toThrow('neither X.Y.Z nor X.Y.Z-beta.N')
+  })
+})
+
+describe('version order', () => {
+  // Lowest first: the example from semver.org's rule 11, then the versions this repo uses.
+  const ordered = [
+    '1.0.0-alpha', '1.0.0-alpha.1', '1.0.0-alpha.beta', '1.0.0-beta', '1.0.0-beta.2', '1.0.0-beta.11', '1.0.0-rc.1', '1.0.0',
+    '7.4.1', '7.4.2-beta.1', '7.4.10', '7.10.0', '8.0.0-beta.1', '8.0.0-beta.2', '8.0.0-beta.10', '8.0.0', '10.0.0'
+  ]
+  it('follows semver precedence', () => {
+    ordered.forEach((a, i) => {
+      ordered.forEach((b, j) => {
+        expect(Math.sign(compareVersions(a, b)), `${a} against ${b}`).toBe(Math.sign(i - j))
+      })
+    })
+  })
+  it('refuses what is not a version', () => {
+    expect(() => compareVersions('8.0', '7.4.1')).toThrow('not a version')
+    expect(() => compareVersions('8.0.0', '7.4.01')).toThrow('not a version')
+  })
+})
+
+describe('a version asked for by hand', () => {
+  it.each([['7.4.1', '8.0.0-beta.1'], ['8.0.0-beta.2', '8.0.0-beta.10'], ['8.0.0-beta.10', '8.0.0']])('from %s takes %s', (current, version) => {
+    expect(requestedVersion(current, version)).toBe(version)
+  })
+  it.each([['7.4.1', '7.4.1'], ['7.4.1', '7.4.1-beta.1'], ['8.0.0-beta.10', '8.0.0-beta.2'], ['8.0.0', '8.0.0-beta.11'], ['7.10.0', '7.9.0']])('from %s refuses %s', (current, version) => {
+    expect(() => requestedVersion(current, version)).toThrow(`${version} is not newer than ${current}`)
+  })
+  it.each(['v8.0.0', '8.0', '', '8.0.0-beta.01', '08.0.0', '8.0.0+1', '8.0.0 ', '8.0.0\nmode=tag'])('refuses %j, which is not a version', version => {
+    expect(() => requestedVersion('7.4.1', version)).toThrow('not a version')
+  })
+  it('refuses a version with no channel', () => {
+    expect(() => requestedVersion('7.4.1', '8.0.0-rc.1')).toThrow('neither X.Y.Z nor X.Y.Z-beta.N')
+  })
+  it('is planned only on master', () => {
+    expect(planRequest('refs/heads/master', '7.4.1', '8.0.0-beta.1')).toEqual({ mode: 'bump', version: '8.0.0-beta.1' })
+    expect(() => planRequest('refs/heads/feature', '7.4.1', '8.0.0-beta.1')).toThrow('Run this workflow on master, not on refs/heads/feature')
   })
 })
 
@@ -115,13 +158,13 @@ describe('with a copy of the repo\'s version files', () => {
         'POST pulls': { number: 34 }
       }
     }
-    const options = { repo: REPO, label: 'release:beta', pr: 12, parent: SHA, baseTree: 'base' } as const
+    const options = { repo: REPO, version: '9.0.1-beta.1', reason: 'PR #12 asked for it.', parent: SHA, baseTree: 'base' }
     const sent = <T>(calls: Call[], method: string, path: string): T[] =>
       calls.filter(call => call.method === method && call.path === `repos/${REPO}/${path}`).map(call => call.body as T)
 
     it('commits exactly the files a bump writes, as the bump wrote them', () => {
       const { api, calls } = fakeApi(answers())
-      expect(createBump(api, { ...options, root })).toEqual({ version: '9.0.1-beta.1', pr: 34 })
+      expect(createBump(api, { ...options, root })).toBe(34)
       expect(mismatches(root, '9.0.1-beta.1').problems).toEqual([])
       expect(sent(calls, 'POST', 'git/blobs')).toEqual(BUMPED_FILES.map(file => ({ content: readFileSync(join(root, file), 'utf8'), encoding: 'utf-8' })))
       expect(sent(calls, 'POST', 'git/trees')).toEqual([{
@@ -131,14 +174,14 @@ describe('with a copy of the repo\'s version files', () => {
       expect(sent(calls, 'POST', 'git/commits')).toEqual([{ message: 'chore: bump to v9.0.1-beta.1', tree: 'tree', parents: [SHA] }])
       expect(sent(calls, 'POST', 'git/refs')).toEqual([{ ref: `refs/heads/${BRANCH}`, sha: 'commit' }])
       expect(sent<{ title: string; head: string; base: string }>(calls, 'POST', 'pulls'))
-        .toMatchObject([{ title: 'chore: bump to v9.0.1-beta.1', head: BRANCH, base: 'master' }])
+        .toMatchObject([{ title: 'chore: bump to v9.0.1-beta.1', head: BRANCH, base: 'master', body: expect.stringContaining('PR #12 asked for it.') as string }])
     })
 
     it('makes a commit the tag step will recognize', () => {
       const { api, calls } = fakeApi(answers())
-      const { version } = createBump(api, { ...options, root })
+      createBump(api, { ...options, root })
       const [commit] = sent<{ message: string }>(calls, 'POST', 'git/commits')
-      expect(bumpedVersion(commit?.message ?? '')).toBe(version)
+      expect(bumpedVersion(commit?.message ?? '')).toBe(options.version)
     })
 
     it('updates the open bump PR when it runs again', () => {
@@ -148,7 +191,7 @@ describe('with a copy of the repo\'s version files', () => {
         [`PATCH git/refs/heads/${BRANCH}`]: {},
         [`GET pulls?state=open&head=owner:${BRANCH}`]: [{ number: 30 }]
       })
-      expect(createBump(api, { ...options, root }).pr).toBe(30)
+      expect(createBump(api, { ...options, root })).toBe(30)
       expect(sent(calls, 'PATCH', `git/refs/heads/${BRANCH}`)).toEqual([{ sha: 'commit', force: true }])
       expect(sent(calls, 'POST', 'git/refs')).toEqual([])
       expect(sent(calls, 'POST', 'pulls')).toEqual([])

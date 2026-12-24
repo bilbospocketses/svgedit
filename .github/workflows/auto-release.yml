@@ -6,6 +6,9 @@
 #         release.yml.
 #   skip  anything else. Nothing is released.
 #
+# Run it by hand with a version to release exactly that one. It takes the bump path, and the
+# labels count on from there. The first release is made this way.
+#
 # The rules are in scripts/release/auto-release.ts, and docs/RELEASING.md says how to use them.
 #
 # Bump and tag act as a GitHub App (secrets RELEASE_APP_ID and RELEASE_APP_PRIVATE_KEY), because
@@ -18,6 +21,12 @@ name: Auto Release
 on:
   push:
     branches: [master]
+  workflow_dispatch:
+    inputs:
+      version:
+        description: The version to release, as X.Y.Z or X.Y.Z-beta.N. It must be newer than the current one.
+        required: true
+        type: string
 
 permissions:
   contents: read
@@ -41,11 +50,12 @@ jobs:
         with:
           node-version: '24'
           package-manager-cache: false
-      - name: Work out what this push releases
+      - name: Work out what to release
         id: plan
         run: bash .github/scripts/stall-watch.sh --name "Release plan" -- node scripts/release/auto-release.ts plan
         env:
           GH_TOKEN: ${{ github.token }}
+          RELEASE_VERSION: ${{ inputs.version }}
       - name: Check the release app's secrets
         # Only when a release was asked for, so a repo without them has no failing runs.
         if: steps.plan.outputs.mode != 'skip'
@@ -57,7 +67,7 @@ jobs:
           [ "$HAS_ID" = true ] || missing+=(RELEASE_APP_ID)
           [ "$HAS_KEY" = true ] || missing+=(RELEASE_APP_PRIVATE_KEY)
           if [ ${#missing[@]} -gt 0 ]; then
-            echo "::error title=Release app secrets missing::This push asks for a release, but the repository has no secret named ${missing[*]}. Add it under Settings > Secrets and variables > Actions, then run this workflow again. docs/RELEASING.md has the steps."
+            echo "::error title=Release app secrets missing::This run was asked for a release, but the repository has no secret named ${missing[*]}. Add it under Settings > Secrets and variables > Actions, then run this workflow again. docs/RELEASING.md has the steps."
             exit 1
           fi
 
@@ -93,6 +103,7 @@ jobs:
           GH_TOKEN: ${{ steps.app.outputs.token }}
           RELEASE_LABEL: ${{ needs.plan.outputs.label }}
           RELEASE_PR: ${{ needs.plan.outputs.pr }}
+          RELEASE_VERSION: ${{ needs.plan.outputs.version }}
 
   tag:
     needs: plan

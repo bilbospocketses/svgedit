@@ -1,6 +1,7 @@
-// Decides what a push to master releases, and does it. .github/workflows/auto-release.yml runs it.
+// Decides what to release, and does it. .github/workflows/auto-release.yml runs it, after a push to
+// master or by hand with a version.
 //
-//   node scripts/release/auto-release.ts plan     says what the push asks for
+//   node scripts/release/auto-release.ts plan     says what the push, or the version, asks for
 //   node scripts/release/auto-release.ts bump     opens the version bump PR
 //   node scripts/release/auto-release.ts tag      tags a merged bump
 //
@@ -22,6 +23,7 @@ export type Api = <T>(method: 'GET' | 'POST' | 'PATCH', path: string, body?: unk
 export type Plan =
   | { mode: 'skip'; reason: string }
   | { mode: 'bump'; label: Label; pr: number }
+  | { mode: 'bump'; version: string }
   | { mode: 'tag'; version: string }
 
 const bumpSubject = (version: string): string => `chore: bump to v${version}`
@@ -49,6 +51,42 @@ export function nextVersion (current: string, label: Label): string {
   return label === 'release:beta' ? `${next}-beta.1` : next
 }
 
+/** SemVer 2.0.0 precedence: negative when `a` is older than `b`, 0 when they are equal. */
+export function compareVersions (a: string, b: string): number {
+  const split = (version: string): { core: string[]; pre: string[] } => {
+    const [, core = '', pre = ''] = /^([^-]+)-?(.*)$/.exec(checkSemver(version)) ?? []
+    return { core: core.split('.'), pre: pre === '' ? [] : pre.split('.') }
+  }
+  const one = (x: string, y: string): number => {
+    const [xNumber, yNumber] = [x, y].map(part => /^\d+$/.test(part))
+    if (xNumber && yNumber) return Number(x) - Number(y)
+    if (xNumber !== yNumber) return xNumber ? -1 : 1
+    return x === y ? 0 : x < y ? -1 : 1
+  }
+  /** The first difference decides. Without one, the longer list is newer. */
+  const all = (x: string[], y: string[]): number =>
+    x.map((part, i) => y[i] === undefined ? 1 : one(part, y[i])).find(order => order !== 0) ?? x.length - y.length
+  const [x, y] = [split(a), split(b)]
+  const core = all(x.core, y.core)
+  if (core !== 0) return core
+  // A finished version is newer than its own pre-releases.
+  if (x.pre.length === 0 || y.pre.length === 0) return y.pre.length - x.pre.length
+  return all(x.pre, y.pre)
+}
+
+/** Checks a version that was typed in. An older or equal one would never reach an installed app. */
+export function requestedVersion (current: string, version: string): string {
+  channelOf(checkSemver(version))
+  if (compareVersions(version, current) <= 0) throw new Error(`${version} is not newer than ${current}, the current version`)
+  return version
+}
+
+/** The plan for a run started by hand. The bump is made on master, so it must start there. */
+export function planRequest (ref: string, current: string, version: string): Plan {
+  if (ref !== `refs/heads/${BASE}`) throw new Error(`Run this workflow on ${BASE}, not on ${ref}`)
+  return { mode: 'bump', version: requestedVersion(current, version) }
+}
+
 interface Pull {
   number: number
   merged_at: string | null
@@ -71,17 +109,16 @@ export function plan (api: Api, repo: string, sha: string): Plan {
 export interface BumpOptions {
   repo: string
   root: string
-  label: Label
-  /** The PR that asked for the release. */
-  pr: number
+  version: string
+  /** Who or what asked for the release, for the PR's text. */
+  reason: string
   /** The commit checked out at `root`, and its tree. */
   parent: string
   baseTree: string
 }
 
-/** Opens the bump PR. Running it again moves the same PR to a fresh commit. */
-export function createBump (api: Api, { repo, root, label, pr, parent, baseTree }: BumpOptions): { version: string; pr: number } {
-  const version = nextVersion(appVersion(root), label)
+/** Opens the bump PR and returns its number. Running it again moves the same PR to a fresh commit. */
+export function createBump (api: Api, { repo, root, version, reason, parent, baseTree }: BumpOptions): number {
   const at = (path: string): string => `repos/${repo}/${path}`
   bump(root, version)
 
@@ -103,11 +140,11 @@ export function createBump (api: Api, { repo, root, label, pr, parent, baseTree 
 
   const [owner = ''] = repo.split('/')
   const [open] = api<Array<{ number: number }>>('GET', at(`pulls?state=open&head=${owner}:${branch}`))
-  if (open !== undefined) return { version, pr: open.number }
-  const body = `## Summary\n\n- Sets the version to ${version} and dates its changelog notes. PR #${pr} asked for it with \`${label}\`.\n\n` +
+  if (open !== undefined) return open.number
+  const body = `## Summary\n\n- Sets the version to ${version} and dates its changelog notes. ${reason}\n\n` +
     '## Test plan\n\n- [ ] CI is green. The merge then tags the release.\n'
   const created = api<{ number: number }>('POST', at('pulls'), { title: bumpSubject(version), head: branch, base: BASE, body })
-  return { version, pr: created.number }
+  return created.number
 }
 
 export interface TagOptions {
@@ -166,17 +203,30 @@ await runAsScript(import.meta.url, 'auto-release', () => {
   const repo = env('GITHUB_REPOSITORY')
   const git = (...args: string[]): string => execFileSync('git', ['-C', ROOT, ...args], { encoding: 'utf8' }).trim()
   if (command === 'plan') {
-    const { mode, ...details } = plan(ghApi, repo, env('GITHUB_SHA'))
+    const { mode, ...details } = env('GITHUB_EVENT_NAME') === 'workflow_dispatch'
+      ? planRequest(env('GITHUB_REF'), appVersion(), env('RELEASE_VERSION'))
+      : plan(ghApi, repo, env('GITHUB_SHA'))
     console.log(`${mode}: ${JSON.stringify(details)}`)
     setOutputs({ mode, ...details })
   } else if (command === 'bump') {
-    const label = releaseLabel([env('RELEASE_LABEL')])
-    if (label === undefined) throw new Error('RELEASE_LABEL is not a release label')
-    const { version, pr } = createBump(ghApi, {
+    const byHand = process.env['RELEASE_VERSION']
+    const label = releaseLabel([process.env['RELEASE_LABEL'] ?? ''])
+    let version: string
+    let reason: string
+    if (byHand !== undefined && byHand !== '') {
+      version = requestedVersion(appVersion(), byHand)
+      reason = 'It was asked for by hand.'
+    } else if (label !== undefined) {
+      version = nextVersion(appVersion(), label)
+      reason = `PR #${env('RELEASE_PR')} asked for it with \`${label}\`.`
+    } else {
+      throw new Error('neither RELEASE_VERSION nor a release label in RELEASE_LABEL')
+    }
+    const pr = createBump(ghApi, {
       repo,
       root: ROOT,
-      label,
-      pr: Number(env('RELEASE_PR')),
+      version,
+      reason,
       parent: git('rev-parse', 'HEAD'),
       baseTree: git('rev-parse', 'HEAD^{tree}')
     })
