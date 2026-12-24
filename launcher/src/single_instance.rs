@@ -52,7 +52,7 @@ mod imp {
 
     /// The port the launcher that holds the mutex published, if its server listens.
     pub fn running_port(name: &str) -> Option<u16> {
-        let port = SharedPort::open(name).ok()?.cell().load(Ordering::SeqCst);
+        let port = SharedPort::open(name).ok()?.cell().load(Ordering::Relaxed);
         u16::try_from(port).ok().filter(|port| *port != 0)
     }
 
@@ -116,7 +116,9 @@ mod imp {
 
         fn cell(&self) -> &AtomicU32 {
             // SAFETY: the view starts a page, holds four bytes and lives as long as self. Only a
-            // guard stores, and `create` mapped its view for writing.
+            // guard stores, and `create` mapped its view for writing. The view from `open` is
+            // read-only, where the only atomic access Rust allows is a small relaxed load. That is
+            // enough for the port: it is one independent four-byte value.
             unsafe { &*(self.view.Value as *const AtomicU32) }
         }
     }
