@@ -80,7 +80,10 @@ const UNRELEASED = '## [Unreleased]'
 /** Every file a bump rewrites. */
 export const BUMPED_FILES: readonly string[] = [...new Set(SITES.map(site => site.file)), CHANGELOG]
 
-const SEMVER = /^\d+\.\d+\.\d+(-[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*)?$/
+// SemVer 2.0.0 without build metadata: no number may have a leading zero.
+const NUMBER = '(?:0|[1-9]\\d*)'
+const IDENTIFIER = `(?:${NUMBER}|\\d*[A-Za-z-][0-9A-Za-z-]*)`
+const SEMVER = new RegExp(`^${NUMBER}\\.${NUMBER}\\.${NUMBER}(?:-${IDENTIFIER}(?:\\.${IDENTIFIER})*)?$`)
 
 export function checkSemver (version: string): string {
   if (!SEMVER.test(version)) throw new Error(`not a version: "${version}"`)
@@ -93,12 +96,25 @@ export function today (now: Date = new Date()): string {
   return `${now.getFullYear()}-${two(now.getMonth() + 1)}-${two(now.getDate())}`
 }
 
+const LINK_REFERENCE = /^\[[^\]]+\]:\s/
+
+/** Where the link references that close a changelog begin, or the end of the file. */
+function footer (lines: string[]): number {
+  let start = lines.length
+  for (let i = lines.length - 1; i >= 0; i--) {
+    const line = lines[i] ?? ''
+    if (LINK_REFERENCE.test(line)) start = i
+    else if (line.trim() !== '') break
+  }
+  return start
+}
+
 /** The lines of one changelog section, without blank lines at either end, and where it sits. */
 function section (lines: string[], heading: (line: string) => boolean): { start: number; end: number; body: string[] } | undefined {
   const start = lines.findIndex(heading)
   if (start === -1) return undefined
   const next = lines.findIndex((line, i) => i > start && line.startsWith('## '))
-  const end = next === -1 ? lines.length : next
+  const end = next === -1 ? footer(lines) : next
   const body = lines.slice(start + 1, end)
   while (body[0]?.trim() === '') body.shift()
   while (body.at(-1)?.trim() === '') body.pop()

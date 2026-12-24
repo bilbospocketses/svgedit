@@ -80,8 +80,17 @@ describe('version bump', () => {
     expect(snapshot()).toEqual(before)
   })
 
-  it.each(['', '1.2', 'v1.2.3', '1.2.3-', '1.2.3 ', '1.2.3"'])('refuses %j as a version', version => {
+  it.each([
+    '', '1.2', 'v1.2.3', '1.2.3-', '1.2.3 ', '1.2.3"', '01.2.3', '1.02.3', '1.2.03', '1.2.3-beta.01', '1.2.3-01', '1.2.3-beta..1', '1.2.3+build'
+  ])('refuses %j as a version, and a bump with it writes nothing', version => {
+    const before = snapshot()
     expect(() => checkSemver(version)).toThrow('not a version')
+    expect(() => { bump(root, version, DATE) }).toThrow('not a version')
+    expect(snapshot()).toEqual(before)
+  })
+
+  it.each(['0.0.0', '10.20.30', '8.0.0-beta.1', '8.0.0-0', '8.0.0-0a', '8.0.0-x-y.10'])('accepts %j', version => {
+    expect(checkSemver(version)).toBe(version)
   })
 })
 
@@ -96,6 +105,21 @@ describe('changelog', () => {
   it('works for the first release, and for one with no notes', () => {
     expect(releaseChangelog('## [Unreleased]\n\n- One.\n', '1.0.0', DATE)).toBe(`## [Unreleased]\n\n## [1.0.0] - ${DATE}\n\n- One.\n`)
     expect(releaseChangelog('## [Unreleased]\n', '1.0.0', DATE)).toBe(`## [Unreleased]\n\n## [1.0.0] - ${DATE}\n`)
+  })
+
+  const LINKS = '[Unreleased]: https://example.com/compare\n[1.0.0]: https://example.com/1.0.0\n'
+
+  it('leaves link references at the end of the file out of the notes', () => {
+    expect(releaseNotes(`${text}\n${LINKS}`, '1.0.0')).toBe('- Old.\n')
+    expect(releaseChangelog(`## [Unreleased]\n\n- One.\n\n${LINKS}`, '1.0.0', DATE))
+      .toBe(`## [Unreleased]\n\n## [1.0.0] - ${DATE}\n\n- One.\n\n${LINKS}`)
+    expect(releaseChangelog(`## [Unreleased]\n\n${LINKS}`, '1.0.0', DATE))
+      .toBe(`## [Unreleased]\n\n## [1.0.0] - ${DATE}\n\n${LINKS}`)
+  })
+
+  it('keeps a link reference that has notes after it', () => {
+    const inner = '[docs]: https://example.com/docs'
+    expect(releaseNotes(`## [1.0.0] - 2029-01-01\n\n${inner}\n\n- See [docs].\n`, '1.0.0')).toBe(`${inner}\n\n- See [docs].\n`)
   })
 
   it('returns one version\'s notes, by version or tag', () => {
