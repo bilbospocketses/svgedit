@@ -19,6 +19,43 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The image does not include the pages and canvas sources that the build adds for the browser tests.
 - The server refuses to start with API handlers while its Host header check is off, as in the image.
 
+### Added (Windows and Linux packages -- 2026-12-24)
+
+- svgedit now builds as a Windows MSI, a Windows portable ZIP and a Linux AppImage. Each one
+  carries its own Node, so nothing else needs to be installed.
+- The MSI installs for all users, in `C:\Program Files\SvgEdit`. The AppImage starts on systems
+  without libfuse2, such as current Ubuntu, Fedora and Arch.
+- The app has an icon, drawn from the editor's logo.
+
+### Changed (Windows install folder -- 2026-12-24)
+
+- The install folder stays writable by administrators only, and the app keeps nothing there.
+- `release.yml` installs the MSI it built, starts the app and checks who can write to the folder. It
+  also checks that the app runs its own Node.
+
+### Changed (Node and the port -- 2026-12-24)
+
+- The app always runs the Node that ships with it, unless `SVGEDIT_DEPS_PATH` names a folder with
+  another one.
+- The app also starts when it cannot save its port, such as for a second account on a Windows
+  computer. The browser opens the port the app's own server reports, not the saved one.
+
+### Added (release pipeline -- 2026-12-24)
+
+- Merging a PR labeled `release:beta` or `release:stable` opens the version bump PR, tags its
+  merge, builds the packages and publishes the GitHub release.
+- Only the merge of the bump PR itself is tagged, not another PR with the same title.
+- `auto-release.yml` can be run by hand to release one exact version, as long as it is newer.
+- When two releases are asked for at once, the newer version goes out with the changes of both.
+- Publishing an older release late leaves GitHub's "Latest" mark on the newer one.
+- A release has `SHA256SUMS` and build attestations. The packages are not code-signed.
+- The release scripts check every program they download against a pinned SHA-256 before it runs or
+  is packaged. vpk is installed from its checked package for each build.
+- The Linux update package holds the same AppImage as the release, and the build checks that.
+- `release.yml` can also be run by hand from any branch. It then builds everything and publishes
+  nothing.
+- `docs/RELEASING.md` covers the flow, the one-time setup and what to do when a release fails.
+
 ### Added (version scripts -- 2026-12-24)
 
 - `npm run version:bump` sets the app's version everywhere and dates the Unreleased notes.
@@ -56,6 +93,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - The unit suite's `flipX()` and `flipY()` each flip one axis; both used to flip two.
 - Unit and e2e tests cover both flip buttons on shapes that show a flip on the wrong axis.
+
+### Security (launcher packages and scan alerts -- 2026-12-24)
+
+- The launcher uses velopack 1.3.39, a pre-release, because the stable 1.2.161 still needs
+  zip 8. It brings zip 9 and clears five zip advisories.
+- The launcher's other Rust packages are updated; none has a known advisory.
+- A failed server request gets a plain 500. The error's details go to the server log only.
+- A request that fails after its reply started has its connection closed. A file that could not
+  be read, or a malformed range request, used to end the server.
+- A canceled download no longer leaves its file open in the server. That includes files whose
+  replies were still queued behind another one on the same connection.
+- The server stays up when its log cannot be written.
+- The embed client and server check that a dialog callback is a function before calling it.
+  `setDialogHandler` throws a `TypeError` for anything else.
 
 ### Fixed (tests -- two e2e tests that proved nothing -- 2026-11-04)
 

@@ -3,12 +3,14 @@ import { spawnSync } from 'node:child_process'
 import { cpSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { fileURLToPath } from 'node:url'
+import { fileURLToPath, pathToFileURL } from 'node:url'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { BUMPED_FILES, SITES, bump, checkSemver, mismatches, releaseChangelog, releaseNotes, today } from '../../../scripts/version.js'
 
 const REPO = fileURLToPath(new URL('../../../', import.meta.url))
-const NEW = '9.8.7-beta.6'
+// Older than every release from here on. A bump refuses a version that already has notes in the
+// changelog, so with a future version these tests would fail in that version's own bump PR.
+const NEW = '0.0.2-beta.6'
 const DATE = '2030-01-02'
 
 // Works on a copy of the repo's real files, so a format change in any of them shows here.
@@ -88,7 +90,14 @@ describe('the command line', () => {
   it('works through a symlinked path', () => {
     const link = join(root, 'link')
     symlinkSync(join(root, 'scripts'), link, 'junction')
-    expect(run(join(link, 'version.ts'), 'check', 'v0.0.1').status).toBe(1)
+    const result = run(join(link, 'version.ts'), 'check', 'v0.0.1')
+    expect(result).toMatchObject({ status: 1, stdout: '' })
+    expect(result.stderr).toContain('version: expected 0.0.1\n  package.json: version is')
+  })
+
+  it('only loads when another program imports it, whatever that program\'s arguments are', () => {
+    const load = `await import(${JSON.stringify(pathToFileURL(script).href)})`
+    expect(run('--input-type=module', '-e', load, 'no-such-file')).toEqual({ status: 0, stdout: '', stderr: '' })
   })
 })
 
@@ -190,6 +199,14 @@ describe('changelog', () => {
     expect(released).toBe(`${intro}## [Unreleased]\n\n## [1.0.0] - ${DATE}\n\n${notes}`)
     expect(releaseNotes(released, '1.0.0')).toBe(notes)
     expect(() => releaseNotes(released, '0.9.0')).toThrow('no section')
+  })
+
+  it('does not take a line that starts with inline code for a fence', () => {
+    const notes = '- One, in code:\n  ```md``` and more.\n'
+    const inline = `## [Unreleased]\n\n${notes}\n## [1.0.0] - 2029-01-01\n\n- Old.\n`
+    expect(releaseNotes(inline, 'Unreleased')).toBe(notes)
+    expect(releaseNotes(inline, '1.0.0')).toBe('- Old.\n')
+    expect(() => releaseChangelog(inline, '1.0.0', DATE)).toThrow('already has a section for 1.0.0')
   })
 
   it('keeps a link reference that has notes after it', () => {

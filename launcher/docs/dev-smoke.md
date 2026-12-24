@@ -19,6 +19,9 @@ VM pass at the packaging milestone (still **OWED** after 0b).
        seed/node/node(.exe)   # copy your local node binary here
    ```
 
+   The launcher runs this Node and looks for no other. To try one without copying it, set
+   `SVGEDIT_DEPS_PATH` to a folder that has it as `node/node(.exe)`.
+
    On Windows PowerShell:
 
    ```powershell
