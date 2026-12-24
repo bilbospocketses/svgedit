@@ -155,3 +155,19 @@ Dependabot does not see these. Each is written in one place:
 | AppImage runtime | `scripts/release/appimage-runtime.ts` | Use a dated release of [type2-runtime](https://github.com/AppImage/type2-runtime/releases), never `continuous`. Check `runtime-x86_64.sig` |
 
 A new vpk can change the MSI. Read its release notes, and do a dry run.
+
+## App icon
+
+Both icons are drawn from `src/editor/images/logo.svg`. When the logo changes, draw them again:
+
+```bash
+bash scripts/release/make-icons.sh
+```
+
+It writes to a new temporary folder and prints the path on its last line. Look at the result, then
+copy both files and commit them:
+
+```bash
+cp <printed folder>/svgedit.ico launcher/assets/svgedit.ico
+cp <printed folder>/svgedit.png launcher/assets/svgedit.png
+```

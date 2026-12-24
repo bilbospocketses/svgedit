@@ -13,6 +13,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   carries its own Node, so nothing else needs to be installed.
 - The MSI installs for all users, in `C:\Program Files\SvgEdit`. The AppImage starts on systems
   without libfuse2, such as current Ubuntu, Fedora and Arch.
+- The app has an icon, drawn from the editor's logo.
 
 ### Added (release pipeline -- 2026-12-24)
 
