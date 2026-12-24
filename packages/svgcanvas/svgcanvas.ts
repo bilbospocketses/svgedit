@@ -1198,9 +1198,9 @@ class SvgCanvas implements ISvgCanvas {
         const urlRef = getUrlFromAttr(val)
         if (!urlRef) return
         const id = urlRef.slice(1)
-        const ref = getElement(id)
-        if (!ref) {
-          findDefs().append(this.removedElements[id] as Node)
+        const removed = this.removedElements[id]
+        if (removed && !getElement(id)) {
+          findDefs().append(removed)
           delete this.removedElements[id]
         }
       }
