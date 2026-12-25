@@ -17,14 +17,58 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Changed (vite 8, vitest 5, jsdom 31 -- 2026-12-24)
 
 - The editor builds with vite 8. `Editor.js` is about a third smaller, `iife-Editor.js` about half.
+- `Editor.js` and `iife-Editor.js` keep the license notices of the libraries in them, which
+  vite 8 drops by default. `THIRD-PARTY-NOTICES.md` has the license texts of the bundled
+  libraries that carry no notice there.
 - The unit suite runs on vitest 5 and jsdom 31.2. jsdom 31.3 waits for the next vitest release.
-- Undo commands name their own type. The undo handler read class names, which vite 8 shortens,
-  so undo would have stopped restoring the canvas size and the layer list.
+
+### Fixed (undo in the built editor -- 2026-12-24)
+
+- Undo restores the canvas size, the layer list and blur positions again. The undo handler
+  compared class names, which the build shortens, so those steps never ran.
+- Undoing and redoing a move or an alignment puts every line and styled part of a text back
+  exactly. Parts with their own position used to stay where the move had put them.
+- Undo and redo of a layer or document title change keep the current layer, so the next shape
+  does not land in the top one. If the step removes the current layer, the top one takes over.
+- Pasting a deeply nested group, or undoing its deletion, no longer takes twice as much work
+  for each level of nesting.
 
 ### Fixed (flip buttons -- 2026-12-24)
 
 - Flip Horizontal mirrors left to right only. It used to flip top to bottom as well.
 - Flip Vertical mirrors top to bottom. It used to do nothing.
+- Dragged, rotated, scaled and grouped shapes flip in place, as seen on screen. They used
+  to jump sideways, distort or flip along the wrong axis.
+- Flipping a rotated shape reverses the sign of its angle, and the angle field shows it.
+  Flipping the same way twice restores the original.
+- Text, images and groups hold a flip in a `matrix()` transform. So do shapes with a clip
+  path, a mask, a filter, markers, a dashed stroke, or a fill or stroke that cannot be
+  mirrored by itself, also when these come from a style or a group.
+- Undoing a flip, or a resize that turned a shape over, brings back its gradient fill and
+  stroke, also after a save. Redo brings back the mirrored ones.
+
+### Fixed (moving shapes and editing paths -- 2026-12-24)
+
+- Each arrow-key press moves a path by the full step. After the first press, the next ones
+  used to start again from the original position.
+- A reopened drawing's paths can be edited point by point again. The editor saves paths
+  with relative commands, and opening one left them relative, which put the grips in the
+  wrong places. Opening a drawing makes them absolute.
+- Opening a path for point editing reads its points again. After an undo or redo it could
+  show old ones, and moving one of those saved an open path with a line to 0,0.
+- Undoing an arrow-key move keeps the rotation or flip a shape had before the move.
+- A tilted shape from an ungrouped mirrored group keeps its tilt when it is moved with the
+  arrow keys or aligned. It used to turn the other way.
+- Rotated shapes with a second transform, such as `translate()` before the rotation, no
+  longer jump when they are moved that way.
+- Undoing a resize keeps the flip or move a shape had before it. Undoing a drag of several
+  shapes gives each one its own transform back.
+- Letting go of a dragged shape outside the canvas ends the drag, and undo takes it back. The
+  shape used to follow the mouse until the next click.
+- Selecting shapes with a rubber band no longer adds an undo step. Undoing that step took
+  away their rotation.
+- A path with relative, horizontal, vertical or arc segments keeps its shape when a
+  rotation or skew is written into its points.
 
 ### Changed (TypeScript 7 and dependency updates -- 2026-12-24)
 
@@ -39,11 +83,31 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Every open `npm audit` finding is cleared, including minimatch, `@vitest/mocker`,
   nanoid, parse5 and semver. A katex override covers the one its parent still pins.
+- Four dependency overrides are gone. `glob` and `ws` matched nothing, and markdownlint-cli2
+  now gets the `js-yaml` 5 and `markdown-it` 15 it asks for.
 
 ### Fixed (tests -- SVGMatrix stand-in flips -- 2026-12-24)
 
 - The unit suite's `flipX()` and `flipY()` each flip one axis; both used to flip two.
 - Unit and e2e tests cover both flip buttons on shapes that show a flip on the wrong axis.
+
+### Changed (tests -- perf specs run on Chromium only -- 2026-12-24)
+
+- The three perf specs belong to the Chromium e2e run alone, so the Firefox run lists no skips.
+
+### Security (launcher packages and scan alerts -- 2026-12-24)
+
+- The launcher uses velopack 1.3.39, a pre-release, because the stable 1.2.161 still needs
+  zip 8. It brings zip 9 and clears five zip advisories.
+- The launcher's other Rust packages are updated; none has a known advisory.
+- A failed server request gets a plain 500. The error's details go to the server log only.
+- A request that fails after its reply started has its connection closed. A file that could not
+  be read, or a malformed range request, used to end the server.
+- A canceled download no longer leaves its file open in the server. That includes files whose
+  replies were still queued behind another one on the same connection.
+- The server stays up when its log cannot be written.
+- The embed client and server check that a dialog callback is a function before calling it.
+  `setDialogHandler` throws a `TypeError` for anything else.
 
 ### Fixed (tests -- two e2e tests that proved nothing -- 2026-11-04)
 

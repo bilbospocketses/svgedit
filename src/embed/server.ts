@@ -151,7 +151,7 @@ export class EmbedServer {
         return
       case 'dialog-response': {
         const resolve = this.pendingDialogReplies.get(env.id)
-        if (resolve) {
+        if (typeof resolve === 'function') {
           this.pendingDialogReplies.delete(env.id)
           resolve(env.response)
         }

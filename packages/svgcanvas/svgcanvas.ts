@@ -241,6 +241,7 @@ class SvgCanvas implements ISvgCanvas {
   declare dblClickEvent: (evt: MouseEvent) => void
   declare mouseUpEvent: (evt: MouseEvent) => void
   declare mouseOutEvent: (evt: MouseEvent) => void
+  declare windowMouseUpEvent: (evt: MouseEvent) => void
   declare DOMMouseScrollEvent: (e: WheelEvent) => void
   declare dragStartTransforms?: Map<Element, string>
   declare hasDragStartTransform?: boolean
@@ -534,6 +535,10 @@ class SvgCanvas implements ISvgCanvas {
     container.addEventListener('dblclick', this.dblClickEvent)
     container.addEventListener('mouseup', this.mouseUpEvent)
     container.addEventListener('mouseleave', this.mouseOutEvent)
+    // A listener of its own: the handler is one function for every canvas on the page, so
+    // removing that would take it from the others too.
+    const windowMouseUp = (e: MouseEvent): void => { this.windowMouseUpEvent(e) }
+    window.addEventListener('mouseup', windowMouseUp, true)
     container.addEventListener('mousewheel', this.DOMMouseScrollEvent as EventListenerOrEventListenerObject)
     container.addEventListener('DOMMouseScroll', this.DOMMouseScrollEvent as EventListenerOrEventListenerObject)
     // Track removers so destroy() can detach every constructor-wired listener.
@@ -546,6 +551,7 @@ class SvgCanvas implements ISvgCanvas {
       () => container.removeEventListener('dblclick', this.dblClickEvent),
       () => container.removeEventListener('mouseup', this.mouseUpEvent),
       () => container.removeEventListener('mouseleave', this.mouseOutEvent),
+      () => window.removeEventListener('mouseup', windowMouseUp, true),
       () => container.removeEventListener('mousewheel', this.DOMMouseScrollEvent as EventListenerOrEventListenerObject),
       () => container.removeEventListener('DOMMouseScroll', this.DOMMouseScrollEvent as EventListenerOrEventListenerObject)
     )
@@ -591,16 +597,18 @@ class SvgCanvas implements ISvgCanvas {
 
   /**
    * Detach every event listener wired by the constructor -- the nine `container`
-   * listeners and the global `window` 'storage' listener -- so a discarded
-   * instance (e.g. an iframe-embedded editor that is torn down, or a test
-   * fixture) can be garbage-collected instead of being pinned by the global
-   * storage listener's closure. Idempotent.
+   * listeners and the global `window` 'storage' and 'mouseup' listeners -- so a
+   * discarded instance (e.g. an iframe-embedded editor that is torn down, or a
+   * test fixture) can be garbage-collected instead of being pinned by the
+   * closures of the global listeners. Idempotent.
    */
   destroy (): void {
     for (const cleanup of this.listenerCleanups) {
       cleanup()
     }
     this.listenerCleanups = []
+    // Another canvas's listeners can still ask this one, the canvas made last, whether a drag is going on.
+    this.setStarted(false)
   }
 
   getSvgOption (): { round_digits: number; apply?: boolean; images?: string } {
@@ -1189,27 +1197,18 @@ class SvgCanvas implements ISvgCanvas {
 
   /** Re-append any defs elements referenced by elem (and its descendants) that were previously removed */
   restoreRefElements (elem: Element): void {
-    const attrs: Record<string, string | null> = {}
-    refAttrs.forEach((item, _) => {
-      attrs[item] = elem.getAttribute(item)
-    })
-    Object.values(attrs).forEach(val => {
-      if (val?.startsWith('url(')) {
+    for (const el of [elem, ...elem.querySelectorAll('*')]) {
+      for (const attr of refAttrs) {
+        const val = el.getAttribute(attr)
+        if (!val?.startsWith('url(')) continue
         const urlRef = getUrlFromAttr(val)
-        if (!urlRef) return
+        if (!urlRef) continue
         const id = urlRef.slice(1)
-        const ref = getElement(id)
-        if (!ref) {
-          findDefs().append(this.removedElements[id] as Node)
+        const removed = this.removedElements[id]
+        if (removed && !getElement(id)) {
+          findDefs().append(removed)
           delete this.removedElements[id]
         }
-      }
-    })
-    const childs = elem.getElementsByTagName('*')
-
-    if (childs.length) {
-      for (let i = 0, l = childs.length; i < l; i++) {
-        this.restoreRefElements(childs[i] as Element)
       }
     }
   }
