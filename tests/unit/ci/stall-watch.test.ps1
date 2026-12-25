@@ -7,14 +7,17 @@
 # Every case runs a step whose command starts a middle process, which starts two grandchildren and
 # ends once a poll has seen them. What the first grandchild then does depends on the case:
 # - *-work: it works before each of the next polls, for more polls than a stall takes
+# - *-reused-*-work: the same, but its number was an earlier process's until the last poll before a
+#   stall, and only its own work, counted from zero, can prevent that stall
 # - *-late-child: it starts a process of its own, and in the drain it then ends
 # Every wait is for an event, so a slow machine only makes it longer. One that never comes stops the
 # output, and the watchdog around this test ends it as a stall.
 param([string]$Role = 'test', [string]$Box, [string]$Case, [string]$Watchdog = "$PSScriptRoot/../../../.github/scripts/stall-watch.ps1")
 $ErrorActionPreference = 'Stop'
-# timing: allow -- how often the watchdog looks, and must-time-out windows: four polls without
-# progress are a stall, and nothing but the work of the *-work cases is ever progress
+# Four polls without progress are a stall, and only the work of the *-work cases is ever progress.
+# timing: allow -- how often the watchdog looks, and windows it counts in looks, not by a clock
 $limits = @{ STALL_POLL_S = '0.5'; STALL_S = '2'; STALL_DRAIN_S = '2'; STALL_CPU_S = '1000000'; STALL_IO_MIB = '1000000' }
+$stallPolls = [double]$limits.STALL_S / [double]$limits.STALL_POLL_S
 $workTurns = 8
 
 function Set-Flag([string]$name, [string]$text) {
@@ -62,7 +65,7 @@ if ($Role -eq 'first') {
     if ($Case -like '*-work') {
         foreach ($turn in 1..$workTurns) {
             Wait-Flag "turn$turn"
-            if ($Case -eq 'drain-io-work') {
+            if ($Case -like '*-io-work') {
                 [System.IO.File]::WriteAllBytes("$Box/data", [byte[]]::new(2MB))
             } else {
                 # timing: allow -- an amount of work, not a time: twice the CPU that counts as progress
@@ -148,7 +151,9 @@ if ($Role -eq 'watchdog') {
         }
     }
     # The process list as it is, but with only the first grandchild's work in the *-work cases. No
-    # system can be made to use a number again, so for the control the list says that it did:
+    # system can be made to use a number again, so for *-reused-*-work the list first shows an earlier
+    # child of the command with the first grandchild's number, which had done far more and is idle.
+    # For the control it says that these numbers were used again:
     # - stranger 1 is a child of an earlier process that had the command's number
     # - stranger 2 is a child of an earlier process that had the middle one's number
     # - stranger 3 got the number of a process of the step, right after the watchdog's first look at
@@ -159,23 +164,35 @@ if ($Role -eq 'watchdog') {
     function Get-CimInstance {
         Wait-Turn
         $all = @(Get-AllProcesses @args)
+        # What the real list holds can only be read, so what is changed is a copy
+        $fields = 'ProcessId', 'ParentProcessId', 'Name', 'CommandLine', 'KernelModeTime', 'UserModeTime', 'ReadTransferCount', 'WriteTransferCount', 'OtherTransferCount', 'CreationDate'
+        $command = [int](Get-Flag command)
+        $state.CommandBorn ??= ($all | Where-Object ProcessId -EQ $command).CreationDate
         if ($Case -like '*-work') {
-            $others = (Get-Flag command), (Get-Flag middle), (-split (Get-Flag grandchildren))[1]
+            $others = "$command", (Get-Flag middle), (-split (Get-Flag grandchildren))[1]
             $all = foreach ($p in $all) {
-                if ("$($p.ProcessId)" -notin $others) { $p; continue }
-                $p | Select-Object ProcessId, ParentProcessId, Name, CommandLine, CreationDate
+                if ("$($p.ProcessId)" -in $others) {
+                    $p = $p | Select-Object ProcessId, ParentProcessId, Name, CommandLine, CreationDate
+                } elseif ($Case -like '*-reused-*' -and $p.ProcessId -eq $state.First.Id) {
+                    $p = $p | Select-Object $fields
+                    $p.ParentProcessId = $command
+                    if ($state.Turn -lt $stallPolls) {
+                        $p.CreationDate = $state.CommandBorn
+                        $p.KernelModeTime = 1e10
+                        $p.WriteTransferCount = 1GB
+                        $p.UserModeTime = $p.ReadTransferCount = $p.OtherTransferCount = 0
+                    }
+                }
+                $p
             }
         }
         if ($Case -like '*control') {
             $strangers = -split (Get-Flag strangers)
-            $command = [int](Get-Flag command)
             $middle = [int](Get-Flag middle)
-            $state.CommandBorn ??= ($all | Where-Object ProcessId -EQ $command).CreationDate
             $all = foreach ($p in $all) {
                 $n = [array]::IndexOf($strangers, "$($p.ProcessId)")
                 if ($n -lt 0) { $p; continue }
-                # What the real list holds can only be read
-                $p = $p | Select-Object ProcessId, ParentProcessId, Name, CommandLine, KernelModeTime, UserModeTime, ReadTransferCount, WriteTransferCount, OtherTransferCount, CreationDate
+                $p = $p | Select-Object $fields
                 if ($n -eq 0) { $p.ParentProcessId = $command }
                 if ($n -eq 1) { $p.ParentProcessId = $middle }
                 if (($n -eq 2 -and -not $state.Stopping) -or ($n -eq 3 -and -not $state.Polled)) {
@@ -270,9 +287,11 @@ function Test-Case {
         }
         $all += $strangers
         $settings = $limits.Clone()
-        # timing: allow -- amounts of work: the first grandchild does twice as much before each poll
-        if ($Case -eq 'drain-cpu-work') { $settings.STALL_CPU_S = '0.1' }
-        if ($Case -eq 'drain-io-work') { $settings.STALL_IO_MIB = '1' }
+        # The first grandchild does twice as much before each poll.
+        # timing: allow -- an amount of work, in seconds of CPU, not a time to finish in
+        if ($Case -like '*-cpu-work') { $settings.STALL_CPU_S = '0.1' }
+        # timing: allow -- an amount of work, in MiB, not a time
+        if ($Case -like '*-io-work') { $settings.STALL_IO_MIB = '1' }
         $watch = Start-Role watchdog $settings
         $all += $watch
         Wait-Step grandchildren
@@ -331,7 +350,7 @@ function Test-Case {
 }
 
 $cases = 'stall', 'drain', 'stall-control', 'drain-control', 'stall-refused', 'drain-refused',
-    'drain-cpu-work', 'drain-io-work', 'stall-late-child', 'drain-late-child',
+    'drain-cpu-work', 'drain-io-work', 'drain-reused-cpu-work', 'drain-reused-io-work', 'stall-late-child', 'drain-late-child',
     'stall-uncounted-start', 'drain-uncounted-start', 'stall-uncounted-later', 'drain-uncounted-later', 'drain-uncounted'
 if ($Case) {
     $chosen = $Case -split ','
