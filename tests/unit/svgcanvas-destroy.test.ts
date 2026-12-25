@@ -2,12 +2,16 @@ import { vi } from 'vitest'
 import SvgCanvas from '../../packages/svgcanvas/svgcanvas.js'
 
 describe('SvgCanvas destroy()', () => {
-  const makeCanvas = () => {
+  const makeCanvas = (id = 'svgcanvas') => {
     document.body.textContent = ''
+    return addCanvas(id)
+  }
+
+  const addCanvas = (id: string) => {
     const svgEditor = document.createElement('div')
     svgEditor.id = 'svg_editor'
     const svgcanvas = document.createElement('div')
-    svgcanvas.id = 'svgcanvas'
+    svgcanvas.id = id
     const workarea = document.createElement('div')
     workarea.id = 'workarea'
     workarea.append(svgcanvas)
@@ -53,6 +57,44 @@ describe('SvgCanvas destroy()', () => {
     for (const type of ['mousedown', 'mousemove', 'click', 'touchend', 'dblclick', 'mouseup', 'mouseleave', 'mousewheel', 'DOMMouseScroll']) {
       assert.ok(removed.includes(type), `expected the ${type} listener to be removed`)
     }
+  })
+
+  /** Lets go of an open drag on the page around the canvases and counts the releases `canvas` hears. */
+  const releaseOutside = (canvas: SvgCanvas) => {
+    const heard = vi.fn((evt: Event) => { evt.stopImmediatePropagation() })
+    // Ahead of the canvas's own listener, which needs a real layout.
+    canvas.getContainer().addEventListener('mouseup', heard, true)
+    canvas.setMode('select')
+    canvas.setStarted(true)
+    document.body.dispatchEvent(new MouseEvent('mouseup', { bubbles: true, button: 0 }))
+    canvas.setStarted(false)
+    return heard.mock.calls.length
+  }
+
+  it('leaves another canvas its own listener for a release outside it', () => {
+    const first = makeCanvas()
+    const second = addCanvas('second')
+    first.destroy()
+    expect(releaseOutside(second)).toBe(1)
+    second.destroy()
+    expect(releaseOutside(second)).toBe(0)
+  })
+
+  it('a canvas hears a release outside it whatever id its container has', () => {
+    const canvas = makeCanvas('editorContainer')
+    expect(releaseOutside(canvas)).toBe(1)
+    canvas.destroy()
+  })
+
+  it('mouseOutEvent() ends a drag whatever id the container has', () => {
+    const canvas = makeCanvas('editorContainer')
+    const heard = vi.fn((evt: Event) => { evt.stopImmediatePropagation() })
+    canvas.getContainer().addEventListener('mouseup', heard, true)
+    canvas.setMode('rect')
+    canvas.setStarted(true)
+    canvas.mouseOutEvent(new MouseEvent('mouseleave'))
+    expect(heard).toHaveBeenCalledTimes(1)
+    canvas.destroy()
   })
 
   it('is idempotent -- a second destroy() detaches nothing more', () => {

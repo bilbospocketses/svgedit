@@ -300,6 +300,42 @@ test.describe('Moving, resizing and undo', () => {
     })
   }
 
+  test('undo brings back shapes that joined the selection in mid-drag', async ({ page }) => {
+    const transforms: Record<string, string | null> = { t: null, plain: null, moved: 'translate(10 20)', tilted: 'rotate(30 250 370)' }
+    await load(page, `${SHAPES.rect}
+      <rect id="plain" x="400" y="150" width="60" height="40" ${PAINT}/>
+      <rect id="moved" x="200" y="250" width="100" height="40" ${PAINT} transform="${transforms.moved}"/>
+      <rect id="tilted" x="200" y="350" width="100" height="40" ${PAINT} transform="${transforms.tilted}"/>`)
+    const ids = Object.keys(transforms)
+    const drawn = () => Promise.all(ids.map(id => outlines(page, id)))
+    const undoSize = () => page.evaluate(() => window.svgEditor.svgCanvas.undoMgr.getUndoStackSize())
+    await select(page)
+    const start = await drawn()
+    const steps = await undoSize()
+
+    const [x, y] = await middleOf(page, '#t')
+    await page.mouse.move(x, y)
+    await page.mouse.down()
+    await page.mouse.move(x + 25, y + 10, { steps: 3 })
+    await page.keyboard.press('ControlOrMeta+a')
+    await page.mouse.move(x + 50, y + 20, { steps: 3 })
+    await page.mouse.up()
+    const moved = await drawn()
+    expect(await undoSize()).toBe(steps + 1)
+
+    await undo(page)
+    for (const [i, id] of ids.entries()) {
+      await expectDrawn(page, start[i]!, `undo ${id}`, id)
+      expect(await transformOf(page, id), `undo ${id}`).toBe(transforms[id])
+    }
+    await redo(page)
+    const zoom = await page.evaluate(() => window.svgEditor.svgCanvas.getZoom())
+    for (const [i, id] of ids.entries()) {
+      expect(distance(moved[i]!, shift(start[i]!, 50 / zoom, 20 / zoom)), `drag ${id}`).toBeLessThan(1)
+      await expectDrawn(page, moved[i]!, `redo ${id}`, id)
+    }
+  })
+
   test('a drag released outside the canvas ends there, with an undo step of its own', async ({ page }) => {
     await load(page, SHAPES.rect!)
     await select(page)
