@@ -57,9 +57,11 @@ gh workflow run auto-release.yml -f version=8.0.0-beta.1
 Until that bump is merged, don't put a release label on any PR. After it, `release:beta` makes
 `8.0.0-beta.2`, and `release:stable` makes `8.0.0`.
 
-If publishing this first Docker image stops halfway, don't re-run it but release the next version: a
-registry may not say that it already has the image, and a second run could then publish two different
-images under one version.
+If the first `Docker image` run stops before its step "Publish every tag" starts, nothing was
+published, and re-running it is right. Once that step has started, don't re-run it: a registry may not
+say that it already has the image, and a second run could then publish two different images under one
+version. Create the repository that is missing by hand first, as described under
+[When a release fails](#when-a-release-fails), and then release the next version.
 
 After it is published, check that the image on GHCR is public, because a new package can start as
 private. On your GitHub profile, open **Packages** > `svgedit`. If it is private, open **Package
@@ -205,10 +207,10 @@ hold different images of the version, or when one of them gives no clear answer.
 answer and says what to do.
 
 A registry may answer "denied" while the repository does not exist yet. Only the first release goes
-on after that, so a later one stops when the first image was never published. Re-run the
-`Docker image` run of the first version, then the later one. GitHub allows that for 30 days. After
-that, or when the first version cannot be built, create the repository by hand and re-run the later
-version:
+on after that, so a later one stops while a repository is missing. If the first version's
+`Docker image` run never started its step "Publish every tag", re-run it, then the later one. GitHub
+allows that for 30 days. If the step had started, or if a re-run cannot work, create the repository
+by hand and re-run the later version:
 
 - **Docker Hub:** open **My Hub** > **Repositories** > **Create repository**. The name is `svgedit`,
   the visibility **Public**.
@@ -266,6 +268,9 @@ These are trusted without a pin of ours:
 
 - the tools on GitHub's runners, and what they install: Rust through `rustup`, and apt packages
 - the actions, which are pinned by commit, and the Node and .NET SDK that two of them install
+- `moby/buildkit:buildx-stable-1`, which builds the Docker image, and
+  `docker/buildkit-syft-scanner:stable-1`, which lists the packages in it: they come with Docker's own
+  build tool and follow its version
 
 npm and Cargo check their packages against the hashes in `package-lock.json` and
 `launcher/Cargo.lock`.

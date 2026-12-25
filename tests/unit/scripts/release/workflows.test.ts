@@ -8,7 +8,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 const workflow = (name: string): string => readFileSync(new URL(`../../../../.github/workflows/${name}`, import.meta.url), 'utf8')
 /** One job's lines, without comments. */
 const job = (name: string, text: string): string =>
-  (new RegExp(`^ {2}${name}:\\n((?: {4}.*\\n|\\s*\\n| {2}#.*\\n)+)`, 'm').exec(text)?.[1] ?? '').replace(/(^|\s)#.*$/gm, '')
+  (new RegExp(`^ {2}${name}:\\n((?: {4}.*\\n|\\s*\\n| {2}#.*\\n)+)`, 'm').exec(text)?.[1] ?? '').replace(/(^|\s)#.*$/gm, '$1')
 
 // GitHub's default cancels a waiting job when another one starts to wait.
 it.each([['auto-release.yml', 'bump'], ['release.yml', 'publish'], ['docker-publish.yml', 'publish']])('%s lets every %s job wait its turn', (file, name) => {
@@ -116,6 +116,12 @@ describe('publishing the Docker image', () => {
     const PUSHES = /imagetools create|docker (?:image )?push|--push|type=registry|push=true/g
     expect(['plan', 'image', 'publish'].flatMap(name => job(name, text).match(PUSHES) ?? [])).toEqual(['imagetools create'])
     expect(step(publish, 'Publish every tag')).toContain('docker buildx imagetools create "${options[@]}"')
+  })
+
+  // An upload prints nothing for a long time, and the watcher would stop it halfway.
+  it('pushes without the stall watcher, as release.yml does', () => {
+    expect(step(publish, 'Publish every tag')).not.toContain('stall-watch')
+    expect(step(job('publish', workflow('release.yml')), 'Publish the release')).not.toContain('stall-watch')
   })
 
   let dir: string

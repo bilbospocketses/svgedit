@@ -139,6 +139,11 @@ describe('.dockerignore', () => {
     expect(ignored(path)).toBe(true)
   })
 
+  // The release scripts' downloads and packages, after a build by hand
+  it.each(['out/cache/node.tar.xz', 'out/packages/SvgEdit-stable.msi'])('leaves %s out', path => {
+    expect(ignored(path)).toBe(true)
+  })
+
   it.each([
     'package.json', 'package-lock.json', 'packages/svgcanvas/package.json', 'src/server/index.ts', 'scripts/copy-static.ts',
     'scripts/version.ts', 'scripts/release/stage.ts', 'scripts/release/product.ts', 'scripts/release/seed-node.ts', 'scripts/release/download.ts',

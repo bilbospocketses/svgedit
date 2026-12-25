@@ -251,7 +251,9 @@ jobs:
               exit 1
               ;;
           esac
-          bash .github/scripts/stall-watch.sh --name Publish -- docker buildx imagetools create "${options[@]}" "${sources[@]}"
+          # Not under stall-watch.sh: an upload prints nothing and receives nothing, so a slow one
+          # would look stalled.
+          docker buildx imagetools create "${options[@]}" "${sources[@]}"
         env:
           TAGS: ${{ steps.names.outputs.tags }}
           LEFT: ${{ steps.names.outputs.left }}

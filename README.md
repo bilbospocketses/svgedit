@@ -46,8 +46,11 @@ GHCR (`ghcr.io/bilbospocketses/svgedit`).
 
 ```sh
 docker run -d --name svgedit --restart unless-stopped \
-  -p 127.0.0.1:8100:8100 -v svgedit-data:/data bilbospocketses/svgedit
+  -p 127.0.0.1:8100:8100 -v svgedit-data:/data bilbospocketses/svgedit:beta
 ```
+
+Until 8.0.0 is out there are only betas, so the command asks for `:beta`. After that, leave it out to
+get the newest stable release.
 
 Open `http://localhost:8100/`. The server always uses port 8100 inside the container; to use another
 port, change the middle number, as in `-p 127.0.0.1:9000:8100`.

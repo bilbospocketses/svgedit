@@ -77,15 +77,23 @@ export function dockerTags (releaseTag: string, gitTags: string[]): DockerTags {
   }
 }
 
-/** Fails when git does: without the list, every release would look like the first and the newest. */
-export function releaseTags (repository: string): string[] {
+/**
+ * The release tags of `repository`. Fails when git does, and on a tag push when `releaseTag`, the one
+ * being published, is not among them: with an empty or old list, a release could look like the first
+ * or the newest. A dry run publishes no tag, so it may have none.
+ */
+export function releaseTags (repository: string, releaseTag: string): string[] {
   const refs = execFileSync('git', ['ls-remote', '--tags', '--refs', '--', repository, 'refs/tags/v*'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] })
-  return refs.split('\n').flatMap(line => line.split('\trefs/tags/').slice(1))
+  const tags = refs.split('\n').flatMap(line => line.split('\trefs/tags/').slice(1))
+  if (process.env['GITHUB_EVENT_NAME'] === 'push' && !tags.includes(releaseTag)) {
+    throw new Error(`git does not list ${releaseTag} in ${repository}, so its list of tags is wrong or old. Nothing is published. Run this again later`)
+  }
+  return tags
 }
 
 await runAsScript(import.meta.url, 'docker-tags', () => {
   const [tag, repository] = process.argv.slice(2)
   if (tag === undefined || repository === undefined) throw new Error('usage: docker-tags.ts <tag> <repository>')
-  const { tags, left } = dockerTags(tag, releaseTags(repository))
+  const { tags, left } = dockerTags(tag, releaseTags(repository, tag))
   process.stdout.write(`tags=${tags.join(' ')}\nleft=${left}\n`)
 })

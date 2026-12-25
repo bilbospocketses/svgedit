@@ -106,7 +106,9 @@ describe('the first release', () => {
 describe('the command line', () => {
   let dir: string
   let link: string
+  let event: string
   beforeEach(() => {
+    event = 'workflow_dispatch'
     dir = mkdtempSync(join(tmpdir(), 'svgedit-docker-tags-'))
     link = join(dir, 'link')
     symlinkSync(dirname(SCRIPT), link, 'junction')
@@ -119,7 +121,7 @@ describe('the command line', () => {
 
   const git = (...args: string[]): string => execFileSync('git', ['-C', join(dir, 'repo'), ...args], { encoding: 'utf8', input: '' }).trim()
   const run = (script: string, ...args: string[]) => {
-    const { status, stdout, stderr } = spawnSync(process.execPath, [script, ...args], { encoding: 'utf8', cwd: dir })
+    const { status, stdout, stderr } = spawnSync(process.execPath, [script, ...args], { encoding: 'utf8', cwd: dir, env: { ...process.env, GITHUB_EVENT_NAME: event } })
     return { status, stdout, stderr }
   }
 
@@ -151,6 +153,30 @@ describe('the command line', () => {
       const result = run(script(), ...args)
       expect(result).toMatchObject({ status: 1, stdout: '' })
       expect(result.stderr).toContain(reason)
+    })
+  })
+
+  // With a list that is empty or old, publishing v8.0.1 again after v8.0.2 would move latest back.
+  it.each([
+    ['an empty list', 'v8.0.0', ['v8.0.0-beta.2', 'v8.0.0-beta.10', 'v8.0.0']],
+    ['an old list without it', 'v8.0.1', []]
+  ])('stops on a tag push when git gives %s, and goes on in a dry run', (_name, tag, gone) => {
+    for (const name of gone) git('update-ref', '-d', `refs/tags/${name}`)
+    event = 'push'
+    const result = run(SCRIPT, tag, 'repo')
+    expect(result).toMatchObject({ status: 1, stdout: '' })
+    expect(result.stderr).toContain(`git does not list ${tag} in repo`)
+
+    event = 'workflow_dispatch'
+    expect(run(SCRIPT, tag, 'repo')).toMatchObject({ status: 0, stderr: '' })
+  })
+
+  it('goes on on a tag push when git lists the tag', () => {
+    event = 'push'
+    expect(run(SCRIPT, 'v8.0.0-beta.2', 'repo')).toEqual({
+      status: 0,
+      stdout: `tags=${GHCR}:8.0.0-beta.2 ${HUB}:8.0.0-beta.2\nleft=beta (v8.0.0-beta.10 is newer)\n`,
+      stderr: ''
     })
   })
 

@@ -105,7 +105,7 @@ describe('the image a version\'s tags get', () => {
         expect(choice).toMatchObject({ rule: '"Denied" stops this run: git has v8.0.0 from before this one' })
         expect(choice.source).toBeUndefined()
         expect(choice.stop).toContain(`no clear answer for ${GHCR}`)
-        expect(choice.answers[0]).toBe(`${GHCR} denied the lookup: ${stderr.trim().replace('\n', ' | ')}`)
+        expect(choice.answers[0]).toBe(`${GHCR} denied the lookup: ${stderr.trim().replaceAll('\n', ' | ')}`)
       }
     }
     for (const other of [missing, published(A)]) {
@@ -118,7 +118,7 @@ describe('the image a version\'s tags get', () => {
   // Only the first release may count "denied" as not there, so only its run can make the repository.
   it('says how to go on when a later release is denied because the first was never published', () => {
     const both = choose(failed(GHCR_DENIES[1]?.[1] ?? ''), failed(HUB_DENIES), 'v8.0.0').stop ?? ''
-    const steps = ['A denial can pass', 'If v8.0.0 was never published, re-run its "Docker image" run, then this one', 'create the repository by hand', 'On GHCR,', 'On Docker Hub,', 'docs/RELEASING.md']
+    const steps = ['A denial can pass', 'If the "Docker image" run of v8.0.0 never started its step "Publish every tag", re-run that run, then this one', 'If it did, or if that is not possible, create the repository by hand and re-run this one', 'On GHCR,', 'On Docker Hub,', 'docs/RELEASING.md']
     expect(steps.filter(step => !both.includes(step))).toEqual([])
 
     const hub = choose(missing, failed(HUB_DENIES), 'v8.0.0').stop ?? ''
@@ -235,15 +235,19 @@ describe('the command line', () => {
     const later = run(DENIED, 'v8.1.0', 'repo', 'output')
     expect(later).toMatchObject({ status: 1, output: 'before=1\n' })
     expect(later.stdout).toContain('"Denied" stops this run: git has v8.0.1 from before this one\n')
-    expect(later.stderr).toContain('If v8.0.1 was never published')
+    expect(later.stderr).toContain('If the "Docker image" run of v8.0.1 never started its step')
   })
 
-  // The tag being published is always in the list. Taken for a first release, an empty one would let "denied" pass.
-  it('stops on a tag push when git lists no release tag at all', () => {
+  // The tag being published is always in the list. Without it, a later release could pass for the first.
+  it.each([
+    ['an empty list', []],
+    ['an old list without it', ['v8.0.0', 'v8.0.2']]
+  ])('stops on a tag push when git gives %s', (_name, others) => {
     git('update-ref', '-d', 'refs/tags/v8.0.1')
+    tag(...others)
     const result = run(NOT_FOUND, 'v8.0.1', 'repo', 'output')
     expect(result).toMatchObject({ status: 1, stdout: '', output: 'before=1\n' })
-    expect(result.stderr).toContain('git lists no release tag in repo, not even v8.0.1')
+    expect(result.stderr).toContain('git does not list v8.0.1 in repo')
     expect(existsSync(join(dir, 'calls'))).toBe(false)
   })
 

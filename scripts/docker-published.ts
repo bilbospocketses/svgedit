@@ -72,11 +72,14 @@ const registryOf = (ref: string): Registry | undefined => REGISTRIES[ref.slice(0
 const RATE_LIMIT = 'This is a limit on how often the registry may be asked, so running this again later is enough'
 const OTHER_ANSWER = 'After an outage, running this again later is enough. If the same answer comes back, scripts/docker-published.ts must learn it, and that takes a new version: a re-run uses the files of its own tag'
 
-/** The first release alone may still make the repository, so its run is the way out. */
+/**
+ * The first release alone may still make the repository, so its run is the way out. Once it has
+ * started to push, a re-run could publish a second image under its version.
+ */
 const deniedAdvice = (refs: string[], earlier: string): string => [
   'A denial can pass, so run this again later first',
-  `If ${earlier} was never published, re-run its "Docker image" run, then this one`,
-  'If that is not possible, create the repository by hand and re-run this one',
+  `If the "Docker image" run of ${earlier} never started its step "Publish every tag", re-run that run, then this one`,
+  'If it did, or if that is not possible, create the repository by hand and re-run this one',
   ...refs.flatMap(ref => registryOf(ref)?.create(imageOf(ref)) ?? []),
   'docs/RELEASING.md has the steps, under "When a release fails"'
 ].join('. ')
@@ -148,12 +151,7 @@ await runAsScript(import.meta.url, 'docker-published', () => {
   const [tag, repository, file] = process.argv.slice(2)
   if (tag === undefined || repository === undefined || file === undefined) throw new Error('usage: docker-published.ts <tag> <repository> <file>')
   const refs = versionTags(tag)
-  const gitTags = releaseTags(repository)
-  // The tag being published is always in the list. A dry run has none to publish, and pushes nothing.
-  if (gitTags.length === 0 && process.env['GITHUB_EVENT_NAME'] === 'push') {
-    throw new Error(`git lists no release tag in ${repository}, not even ${tag}. That is a wrong answer, not a first release, so nothing is published. Run this again later`)
-  }
-  const earlier = earlierRelease(tag, gitTags)
+  const earlier = earlierRelease(tag, releaseTags(repository, tag))
   const { rule, answers, source, stop } = chooseImage(refs.map(lookUp), earlier)
   for (const line of [rule, ...answers]) console.log(line)
   if (source === undefined) throw new Error(stop)

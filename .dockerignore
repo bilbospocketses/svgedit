@@ -3,6 +3,7 @@
 .github
 **/node_modules
 **/dist
+out
 **/*.tsbuildinfo
 coverage
 test-results
