@@ -607,6 +607,8 @@ class SvgCanvas implements ISvgCanvas {
       cleanup()
     }
     this.listenerCleanups = []
+    // Another canvas's listeners can still ask this one, the canvas made last, whether a drag is going on.
+    this.setStarted(false)
   }
 
   getSvgOption (): { round_digits: number; apply?: boolean; images?: string } {

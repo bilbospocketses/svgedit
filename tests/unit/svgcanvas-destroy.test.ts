@@ -80,6 +80,35 @@ describe('SvgCanvas destroy()', () => {
     expect(releaseOutside(second)).toBe(0)
   })
 
+  it('ends a drag that is going on, so later releases reach the page', () => {
+    /** Whether the page hears the release itself. A canvas that takes it sends out a copy, which bubbles too. */
+    const reachesPage = () => {
+      const heard: Event[] = []
+      const listener = (evt: Event) => { heard.push(evt) }
+      const release = new MouseEvent('mouseup', { bubbles: true, button: 0 })
+      document.body.addEventListener('mouseup', listener)
+      document.body.dispatchEvent(release)
+      document.body.removeEventListener('mouseup', listener)
+      return heard.length === 1 && heard[0] === release
+    }
+    const destroyInDrag = (canvas: SvgCanvas) => {
+      canvas.setMode('select')
+      canvas.setStarted(true)
+      canvas.destroy()
+    }
+    const first = makeCanvas()
+    const second = addCanvas('second')
+    destroyInDrag(first)
+    expect(releaseOutside(second), 'the second canvas hears its release').toBe(1)
+    expect(reachesPage(), 'first destroyed').toBe(true)
+
+    // The handlers work on the canvas made last, so here the second canvas's listener asks the destroyed one.
+    destroyInDrag(addCanvas('third'))
+    expect(reachesPage(), 'third destroyed').toBe(true)
+    expect(reachesPage(), 'third destroyed, next release').toBe(true)
+    second.destroy()
+  })
+
   it('a canvas hears a release outside it whatever id its container has', () => {
     const canvas = makeCanvas('editorContainer')
     expect(releaseOutside(canvas)).toBe(1)
