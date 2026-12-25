@@ -1,16 +1,10 @@
 import { test, expect } from './fixtures.js'
-import { setSvgSource, visitAndApproveStorage } from './helpers.js'
+import { visitAndApproveStorage } from './helpers.js'
+import {
+  distance, drag, expectDrawn, flip, load, mirror, outlines, redo, select, shift, undo, visualCenter
+} from './outlines.js'
+import type { Axis, Outline, Point } from './outlines.js'
 import type { Page } from '@playwright/test'
-
-type Point = [number, number]
-type Axis = 'h' | 'v'
-
-/** One drawn shape as points in drawing coordinates, every transform applied. */
-interface Outline {
-  points: Point[]
-  /** False where a flip may start the outline at another point (rect, ellipse, circle). */
-  ordered: boolean
-}
 
 const PIXEL = 'data:image/svg+xml;utf8,' + encodeURIComponent(
   '<svg xmlns="http://www.w3.org/2000/svg" width="10" height="6"><path d="M0,0H10L0,6z" fill="red"/></svg>'
@@ -47,125 +41,69 @@ const STATES: Array<{ name: string, transform?: string, drag?: boolean }> = [
   { name: 'scaled by a matrix', transform: 'matrix(1.3 0 0 0.8 10 40)' }
 ]
 
-const drawing = (body: string) => `<svg width="640" height="480" xmlns="http://www.w3.org/2000/svg">
-  <g class="layer"><title>Layer 1</title>${body}</g>
-</svg>`
+/** Things that look different when they do not flip along with a shape around 150,123. */
+const EFFECTS = `
+  <filter id="shadow" x="-50%" y="-50%" width="200%" height="200%"><feOffset dx="12" dy="6" result="o"/>
+    <feMerge><feMergeNode in="o"/><feMergeNode in="SourceGraphic"/></feMerge></filter>
+  <filter id="region" filterUnits="userSpaceOnUse" x="80" y="80" width="90" height="50"><feOffset dx="0" dy="0"/></filter>
+  <marker id="slash" markerWidth="5" markerHeight="5" refX="50" refY="50" viewBox="0 0 100 100" orient="auto">
+    <path d="M30,100 L70,0" stroke-width="20" stroke="#aa00aa"/></marker>
+  <clipPath id="clip"><path d="M90,90 L190,120 L110,160z"/></clipPath>
+  <mask id="mask" maskUnits="userSpaceOnUse" x="0" y="0" width="640" height="480">
+    <path d="M90,90 L190,120 L110,160z" fill="#ffffff"/></mask>
+  <linearGradient id="gradient" x1="0" y1="0.2" x2="1" y2="0.7">
+    <stop offset="0" stop-color="#ff0000"/><stop offset="1" stop-color="#00ff00"/></linearGradient>`
 
-async function load (page: Page, body: string) {
-  await setSvgSource(page, drawing(body))
-  await page.waitForFunction(() => document.getElementById('t'))
-  // Opening a drawing rewrites a path as absolute M, L, C, Q, A, S, T and Z. The canvas has to
-  // flip every other segment type too, so put the path back as it was written.
-  const d = /^\s*<path id="t" [^>]*?d="([^"]*)"/.exec(body)?.[1]
-  if (d) await page.locator('#t').evaluate((path, d) => { path.setAttribute('d', d) }, d)
-}
-
-async function select (page: Page, ids = ['t']) {
-  await page.evaluate((ids) => {
-    window.svgEditor.svgCanvas.selectOnly(ids.map(id => document.getElementById(id)!), true)
-  }, ids)
-}
-
-/** Everything the element draws, in drawing coordinates. */
-async function outlines (page: Page, id = 't'): Promise<Outline[]> {
-  return page.evaluate((id) => {
-    const element = document.getElementById(id) as unknown as SVGGraphicsElement
-    const toDrawing = (element.closest('g.layer') as SVGGElement).getScreenCTM()!.inverse()
-    const leaves = element.localName === 'g'
-      ? [...element.children] as SVGGraphicsElement[]
-      : [element]
-    return leaves.map((leaf) => {
-      const matrix = toDrawing.multiply(leaf.getScreenCTM()!)
-      const local: DOMPoint[] = []
-      if (leaf instanceof SVGGeometryElement) {
-        const length = leaf.getTotalLength()
-        for (let i = 0; i <= 400; i++) local.push(leaf.getPointAtLength(length * i / 400))
-      } else {
-        const { x, y, width, height } = leaf.getBBox()
-        local.push(new DOMPoint(x, y), new DOMPoint(x + width, y),
-          new DOMPoint(x + width, y + height), new DOMPoint(x, y + height))
-      }
-      return {
-        ordered: !(leaf === element && ['rect', 'ellipse', 'circle'].includes(leaf.localName)),
-        points: local.map((point): [number, number] => {
-          const { x, y } = point.matrixTransform(matrix)
-          return [x, y]
-        })
-      }
-    })
-  }, id)
-}
-
-/** The center of the element's own box, in drawing coordinates. */
-async function visualCenter (page: Page, id = 't'): Promise<Point> {
-  return page.evaluate((id): [number, number] => {
-    const element = document.getElementById(id) as unknown as SVGGraphicsElement
-    const toDrawing = (element.closest('g.layer') as SVGGElement).getScreenCTM()!.inverse()
-    const box = element.getBBox()
-    const center = new DOMPoint(box.x + box.width / 2, box.y + box.height / 2)
-      .matrixTransform(toDrawing.multiply(element.getScreenCTM()!))
-    return [center.x, center.y]
-  }, id)
-}
-
-const mapPoints = (shape: Outline[], map: (point: Point) => Point): Outline[] =>
-  shape.map(({ ordered, points }) => ({ ordered, points: points.map(map) }))
-
-const mirror = (shape: Outline[], axis: Axis, [cx, cy]: Point): Outline[] =>
-  mapPoints(shape, ([x, y]) => axis === 'h' ? [2 * cx - x, y] : [x, 2 * cy - y])
-
-const shift = (shape: Outline[], dx: number, dy: number): Outline[] =>
-  mapPoints(shape, ([x, y]) => [x + dx, y + dy])
-
-/** The largest distance in pixels between two drawings of the same shape. */
-function distance (actual: Outline[], expected: Outline[]): number {
-  const gap = (a: Point, b: Point) => Math.hypot(a[0] - b[0], a[1] - b[1])
-  const farthest = (from: Point[], to: Point[]) =>
-    Math.max(...from.map(point => Math.min(...to.map(other => gap(point, other)))))
-  expect(actual).toHaveLength(expected.length)
-  return Math.max(...actual.map(({ ordered, points }, i) => {
-    const other = expected[i]!.points
-    expect(points).toHaveLength(other.length)
-    return ordered
-      ? Math.max(...points.map((point, j) => gap(point, other[j]!)))
-      : Math.max(farthest(points, other), farthest(other, points))
-  }))
-}
-
-async function expectDrawn (page: Page, expected: Outline[], label: string, id = 't') {
-  expect(distance(await outlines(page, id), expected), label).toBeLessThan(1)
-}
-
-const flip = (page: Page, axis: Axis) => page.locator(`#tool_flip_${axis}`).click()
-
-async function undo (page: Page, times = 1) {
-  for (let i = 0; i < times; i++) await page.locator('#tool_undo').click()
-}
-
-async function redo (page: Page, times = 1) {
-  for (let i = 0; i < times; i++) await page.locator('#tool_redo').click()
-}
-
-/** Drags the element by 50 px, 20 px with the mouse, from a point well inside it. */
-async function drag (page: Page) {
-  const from = await page.evaluate(() => {
-    const element = document.getElementById('t')!
-    const box = element.getBoundingClientRect()
-    const isOnTop = (x: number, y: number) => element.contains(document.elementFromPoint(x, y))
-    for (let row = 1; row < 40; row++) {
-      for (let column = 1; column < 40; column++) {
-        const x = Math.round(box.x + box.width * column / 40)
-        const y = Math.round(box.y + box.height * row / 40)
-        if ([[0, 0], [-2, 0], [2, 0], [0, -2], [0, 2]].every(([dx, dy]) => isOnTop(x + dx!, y + dy!))) return { x, y }
-      }
+/** Renders the drawing, mirrored first if asked to, and keeps its pixels in the page under a name. */
+async function keepPixels (page: Page, name: string, flipped?: { axis: Axis, center: Point }) {
+  await page.evaluate(async ({ name, flipped }) => {
+    const svg = window.svgEditor.svgCanvas.getSvgContent().cloneNode(true) as SVGSVGElement
+    for (const attribute of ['x', 'y']) svg.removeAttribute(attribute)
+    for (const [attribute, value] of Object.entries({ width: '640', height: '480', viewBox: '0 0 640 480' })) {
+      svg.setAttribute(attribute, value)
     }
-    throw new Error('no point of the element is on top')
-  })
-  await page.mouse.move(from.x, from.y)
-  await page.mouse.down()
-  await page.mouse.move(from.x + 25, from.y + 10, { steps: 3 })
-  await page.mouse.move(from.x + 50, from.y + 20, { steps: 3 })
-  await page.mouse.up()
+    if (flipped) {
+      const [x, y] = flipped.center
+      const around = document.createElementNS('http://www.w3.org/2000/svg', 'g')
+      around.setAttribute('transform', flipped.axis === 'h' ? `matrix(-1 0 0 1 ${2 * x} 0)` : `matrix(1 0 0 -1 0 ${2 * y})`)
+      const layer = svg.querySelector('g.layer')!
+      layer.replaceWith(around)
+      around.append(layer)
+    }
+    const image = new Image()
+    image.src = 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(new XMLSerializer().serializeToString(svg))
+    await image.decode()
+    const canvas = document.createElement('canvas')
+    canvas.width = 640
+    canvas.height = 480
+    const context = canvas.getContext('2d')!
+    context.fillStyle = '#ffffff'
+    context.fillRect(0, 0, 640, 480)
+    context.drawImage(image, 0, 0)
+    const kept = (window as unknown as { keptPixels?: Record<string, Uint8ClampedArray> })
+    kept.keptPixels = { ...kept.keptPixels, [name]: context.getImageData(0, 0, 640, 480).data }
+  }, { name, flipped })
+}
+
+/** How many pixels of the drawing have no pixel like them within one pixel of the same place in the kept one. */
+async function pixelsOff (page: Page, name: string): Promise<number> {
+  await keepPixels(page, 'now')
+  return page.evaluate((name) => {
+    const { keptPixels } = window as unknown as { keptPixels: Record<string, Uint8ClampedArray> }
+    const count = (from: Uint8ClampedArray, to: Uint8ClampedArray) => {
+      const alike = (a: number, b: number) => [0, 1, 2].every(i => Math.abs(from[a + i]! - to[b + i]!) <= 40)
+      let off = 0
+      for (let y = 1; y < 479; y++) {
+        for (let x = 1; x < 639; x++) {
+          const at = (y * 640 + x) * 4
+          if (alike(at, at)) continue
+          if (![-641, -640, -639, -1, 1, 639, 640, 641].some(step => alike(at, at + step * 4))) off++
+        }
+      }
+      return off
+    }
+    return count(keptPixels.now!, keptPixels[name]!) + count(keptPixels[name]!, keptPixels.now!)
+  }, name)
 }
 
 test.describe('Flip buttons', () => {
@@ -358,6 +296,60 @@ test.describe('Flip buttons', () => {
           await expectDrawn(page, flipped, `redo flip ${axis}`)
           await expectGradient(flippedLine, `gradient, redo flip ${axis}`)
           await undo(page)
+        }
+      }
+    })
+  }
+
+  for (const [name, { shape = 'rect', property, value }] of Object.entries<{
+    shape?: 'rect' | 'line'
+    property: string
+    value: string
+  }>({
+    'a filter': { property: 'filter', value: 'url(#shadow)' },
+    'a filter with its own region': { property: 'filter', value: 'url(#region)' },
+    'a start marker': { shape: 'line', property: 'marker-start', value: 'url(#slash)' },
+    'an end marker': { shape: 'line', property: 'marker-end', value: 'url(#slash)' },
+    'a dash pattern': { property: 'stroke-dasharray', value: '30,7' },
+    'a clip path': { property: 'clip-path', value: 'url(#clip)' },
+    'a mask': { property: 'mask', value: 'url(#mask)' },
+    'a gradient': { property: 'fill', value: 'url(#gradient)' }
+  })) {
+    test(`${name} flips with the shape, from an attribute, a style or a group`, async ({ page }) => {
+      const inherited = ['marker-start', 'marker-end', 'stroke-dasharray', 'fill'].includes(property)
+      for (const source of ['attribute', 'style', ...(inherited ? ['group'] : [])]) {
+        for (const transform of ['', 'translate(40 30)', 'rotate(30 150 123)']) {
+          const say = (label: string) => `${name}, ${source}, ${transform || 'no transform'}: ${label}`
+          await load(page, `<defs>${EFFECTS}</defs><g id="around">${shape === 'rect'
+            ? '<rect id="t" x="100" y="100" width="100" height="46" stroke="#0000ff" stroke-width="6"/>'
+            : '<line id="t" x1="100" y1="100" x2="200" y2="146" stroke="#0000ff" stroke-width="6"/>'}</g>`)
+          // Opening a drawing turns a style into attributes, so set it afterwards.
+          await page.evaluate(({ property, value, source, transform }) => {
+            const element = document.getElementById(source === 'group' ? 'around' : 't')!
+            if (source === 'style') element.style.setProperty(property, value)
+            else element.setAttribute(property, value)
+            if (transform) document.getElementById('t')!.setAttribute('transform', transform)
+          }, { property, value, source, transform })
+          const attributes = () => page.locator('#t').evaluate(element =>
+            [...element.attributes].map(({ name, value }) => `${name}=${value}`).sort())
+          const start = await attributes()
+
+          for (const axis of ['h', 'v'] as const) {
+            await keepPixels(page, 'start')
+            await keepPixels(page, 'mirrored', { axis, center: await visualCenter(page) })
+            expect(await pixelsOff(page, 'mirrored'), say(`a flip ${axis} shows`)).toBeGreaterThan(400)
+            await select(page)
+            await flip(page, axis)
+            expect(await pixelsOff(page, 'mirrored'), say(`flip ${axis}`)).toBeLessThan(60)
+            await undo(page)
+            expect(await attributes(), say(`undo flip ${axis}`)).toEqual(start)
+            await redo(page)
+            expect(await pixelsOff(page, 'mirrored'), say(`redo flip ${axis}`)).toBeLessThan(60)
+            await select(page)
+            await flip(page, axis)
+            expect(await pixelsOff(page, 'start'), say(`flip ${axis} twice`)).toBeLessThan(60)
+            await undo(page, 2)
+          }
         }
       }
     })

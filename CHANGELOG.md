@@ -85,18 +85,29 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Flipping a rotated shape reverses the sign of its angle, and the angle field shows it.
   Flipping the same way twice restores the original.
 - Text, images and groups hold a flip in a `matrix()` transform. So do shapes with a clip
-  path, a mask, or a fill or stroke that cannot be mirrored by itself.
+  path, a mask, a filter, markers, a dashed stroke, or a fill or stroke that cannot be
+  mirrored by itself, also when these come from a style or a group.
 - Undoing a flip, or a resize that turned a shape over, brings back its gradient fill and
   stroke, also after a save. Redo brings back the mirrored ones.
 
-### Fixed (moving and editing paths -- 2026-12-24)
+### Fixed (moving shapes and editing paths -- 2026-12-24)
 
 - Each arrow-key press moves a path by the full step. After the first press, the next ones
   used to start again from the original position.
 - A reopened drawing's paths can be edited point by point again. The editor saves paths
   with relative commands, and opening one left them relative, which put the grips in the
   wrong places. Opening a drawing makes them absolute.
+- Opening a path for point editing reads its points again. After an undo or redo it could
+  show old ones, and moving one of those saved an open path with a line to 0,0.
 - Undoing an arrow-key move keeps the rotation or flip a shape had before the move.
+- A tilted shape from an ungrouped mirrored group keeps its tilt when it is moved with the
+  arrow keys or aligned. It used to turn the other way.
+- Rotated shapes with a second transform, such as `translate()` before the rotation, no
+  longer jump when they are moved that way.
+- Undoing a resize keeps the flip or move a shape had before it. Undoing a drag of several
+  shapes gives each one its own transform back.
+- Selecting shapes with a rubber band no longer adds an undo step. Undoing that step took
+  away their rotation.
 - A path with relative, horizontal, vertical or arc segments keeps its shape when a
   rotation or skew is written into its points.
 
@@ -113,6 +124,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Every open `npm audit` finding is cleared, including minimatch, `@vitest/mocker`,
   nanoid, parse5 and semver. A katex override covers the one its parent still pins.
+- Four dependency overrides are gone. `glob` and `ws` matched nothing, and markdownlint-cli2
+  now gets the `js-yaml` 5 and `markdown-it` 15 it asks for.
 
 ### Fixed (tests -- SVGMatrix stand-in flips -- 2026-12-24)
 

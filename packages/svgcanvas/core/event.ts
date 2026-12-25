@@ -225,8 +225,9 @@ const mouseMoveEvent = (evt: MouseEvent): void => {
       // Insert dummy transform on first mouse move (drag start), not on click.
       // This avoids creating multiple transforms that trigger unwanted flattening.
       if (!svgCanvas.hasDragStartTransform && selectedElements.length > 0) {
-        // Store original transforms BEFORE adding the drag transform (for undo)
-        svgCanvas.dragStartTransforms = new Map()
+        // Store original transforms BEFORE adding the drag transform (for undo).
+        // mouseDownEvent already stored the one of the element under the mouse.
+        const startTransforms = svgCanvas.dragStartTransforms ??= new Map<Element, string>()
         // Cache each element's local bbox at drag start: it is invariant under the
         // translate applied while dragging, so the selector can be resized from it
         // without a getBBox re-measure on every move (audit #29 perf #72).
@@ -234,7 +235,9 @@ const mouseMoveEvent = (evt: MouseEvent): void => {
         for (const selectedElement of selectedElements) {
           if (!selectedElement) { continue }
           // Capture the transform attribute before we modify it
-          svgCanvas.dragStartTransforms.set(selectedElement, selectedElement.getAttribute('transform') || '')
+          if (!startTransforms.has(selectedElement)) {
+            startTransforms.set(selectedElement, selectedElement.getAttribute('transform') ?? '')
+          }
           const startBBox = getBBox(selectedElement)
           if (startBBox) { svgCanvas.dragStartBBoxes.set(selectedElement, startBBox) }
           const slist = getTransformList(selectedElement)
@@ -685,11 +688,13 @@ const finalizeSelectModeMouseUp = (
       selectedElements.forEach((elem) => {
         if (!elem) return
 
+        // The transform from BEFORE the drag or resize started. An element without one was
+        // not changed, only selected: by a rubber band, or next to the one being resized.
+        const oldTransform = svgCanvas.dragStartTransforms?.get(elem)
+        if (oldTransform === undefined) return
+
         const tlist = getTransformList(elem)
         if (!tlist || tlist.numberOfItems === 0) return
-
-        // Get the transform from BEFORE the drag started
-        const oldTransform = svgCanvas.dragStartTransforms?.get(elem) || ''
 
         // Check if the first transform is a translate (the drag transform we added)
         const firstTransform = tlist.getItem(0)
@@ -708,6 +713,8 @@ const finalizeSelectModeMouseUp = (
         }
 
         // For non-group elements with simple transforms, try recalculateDimensions
+        // It records the start transform as the one undo restores.
+        svgCanvas.setStartTransform(oldTransform)
         const cmd = svgCanvas.recalculateDimensions(elem)
         if (cmd) {
           batchCmd.addSubCommand(cmd)
@@ -1241,7 +1248,10 @@ const mouseDownEvent = (evt: MouseEvent): void => {
     mouseTarget = selectedElements[0]!
   }
 
-  svgCanvas.setStartTransform(mouseTarget?.getAttribute('transform') ?? null)
+  const startTransform = mouseTarget?.getAttribute('transform') ?? null
+  svgCanvas.setStartTransform(startTransform)
+  // For undo, so before the transform list is merged below.
+  svgCanvas.dragStartTransforms = new Map(mouseTarget ? [[mouseTarget, startTransform ?? '']] : [])
 
   const tlist = getTransformList(mouseTarget!)
 

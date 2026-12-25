@@ -171,6 +171,66 @@ describe('flipSelectedElements', () => {
     expect(getMatrix(rect)).toMatchObject({ a: -1, b: 0, c: 0, d: 1, e: 60, f: 0 })
   })
 
+  for (const [property, value, element] of [
+    ['clip-path', 'url(#clip)', 'rect'],
+    ['mask', 'url(#mask)', 'rect'],
+    ['filter', 'url(#shadow)', 'rect'],
+    ['marker-start', 'url(#arrow)', 'line'],
+    ['marker-mid', 'url(#arrow)', 'line'],
+    ['marker-end', 'url(#arrow)', 'line'],
+    ['stroke-dasharray', '9,4', 'line'],
+    ['fill', 'url(#lg)', 'rect']
+  ] as const) {
+    const inherits = !['clip-path', 'mask', 'filter'].includes(property)
+    for (const source of ['attribute', 'style', ...(inherits ? ['group'] : [])]) {
+      // A gradient the shape itself names is mirrored instead.
+      if (property === 'fill' && source === 'attribute') continue
+
+      it(`a shape with ${property} from ${source} keeps its geometry and flips through a matrix`, () => {
+        const defs = document.createElementNS('http://www.w3.org/2000/svg', 'defs')
+        const gradient = document.createElementNS('http://www.w3.org/2000/svg', 'linearGradient')
+        gradient.id = 'lg'
+        defs.append(gradient)
+        svgCanvas.getSvgContent().prepend(defs)
+
+        const size = element === 'rect'
+          ? { x: 10, y: 10, width: 40, height: 20 }
+          : { x1: 10, y1: 10, x2: 50, y2: 30 }
+        const shape = add(element, size)
+        if (property === 'fill') shape.removeAttribute('fill')
+        if (source === 'group') {
+          const group = add('g', { id: 'around', [property]: value })
+          group.append(shape)
+        } else if (source === 'style') {
+          (shape as SVGElement).style.setProperty(property, value)
+        } else {
+          shape.setAttribute(property, value)
+        }
+        const attributes = (): string[] => [...shape.attributes].map(({ name, value }) => `${name}=${value}`).sort()
+        const start = attributes()
+
+        flip(shape, -1, 1)
+        expect(attributes()).toEqual(start)
+        expect(getMatrix(shape)).toMatchObject({ a: -1, b: 0, c: 0, d: 1, e: 60, f: 0 })
+        flip(shape, -1, 1)
+        expect(attributes()).toEqual(start)
+        expect(getTransformList(shape)!.numberOfItems).toBe(0)
+        svgCanvas.undoMgr.undo()
+        svgCanvas.undoMgr.undo()
+        expect(attributes()).toEqual(start)
+      })
+    }
+  }
+
+  it('markers on a shape that draws none, and dashes without a stroke, do not matter', () => {
+    const rect = add('rect', { x: 10, y: 10, width: 40, height: 20, 'marker-start': 'url(#arrow)' })
+    flip(rect, -1, 1)
+    expect(getTransformList(rect)!.numberOfItems).toBe(0)
+    const line = add('line', { id: 'line', x1: 10, y1: 20, x2: 30, y2: 60, stroke: 'none', 'stroke-dasharray': '9,4' })
+    flip(line, -1, 1)
+    expect(ends(line)).toEqual([30, 20, 10, 60])
+  })
+
   it('undoing a flip leaves the lines of a multi-line text where they are', () => {
     const text = add('text', { x: 10, y: 30 })
     const line = document.createElementNS('http://www.w3.org/2000/svg', 'tspan')
