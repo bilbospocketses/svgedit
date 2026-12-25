@@ -42,6 +42,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - CI watchdog: a stall stops only containers with the step's own label, and on Windows a failed
   process-list read no longer skips the kill.
 
+### Changed (tests -- perf specs run on Chromium only -- 2026-12-24)
+
+- The three perf specs belong to the Chromium e2e run alone, so the Firefox run lists no skips.
+
 ### Security (launcher packages and scan alerts -- 2026-12-24)
 
 - The launcher uses velopack 1.3.39, a pre-release, because the stable 1.2.161 still needs
