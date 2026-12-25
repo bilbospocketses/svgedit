@@ -44,29 +44,63 @@ describe('license notices of the bundled libraries', () => {
     )
   }
 
-  /** The license text under each `### name` heading. */
-  const texts = new Map(
-    [...read('THIRD-PARTY-NOTICES.md').matchAll(/^### (\S+)\n[^#`]*```\n([\s\S]*?)\n```$/gm)]
-      .map(([, name, text]) => [name!, text!.trim()])
-  )
+  /** The license text under each `### name` heading. Two versions of a library can have one each. */
+  const texts = [...read('THIRD-PARTY-NOTICES.md').matchAll(/^### (\S+)\n[^#`]*```\n([\s\S]*?)\n```$/gm)]
+    .map(([, name, text]): [name: string, text: string] => [name!, text!.trim()])
   const readLicenses = (folder: string): string[] =>
     readdirSync(folder).filter(file => /^licen[cs]e/i.test(file)).map(file => readFileSync(resolve(folder, file), 'utf8').trim())
 
-  it.each(Object.entries(sources))('every library in %s has its notice', (_file, find) => {
-    const packages = new Map(find())
-    expect(packages.size, 'libraries found').toBeGreaterThan(0)
-    const problems = [...packages].filter(([name]) => !(name in NOTICES_IN_BUNDLES)).flatMap(([name, folder]) => {
-      const text = texts.get(name)
-      if (text === undefined) return [`${name}: no notice in the bundles and no text in THIRD-PARTY-NOTICES.md`]
-      return readLicenses(folder).includes(text) ? [] : [`${name}: the text differs from the installed license file`]
+  /** What is missing or different, for each package with neither a notice in the bundles nor its own license text in `texts`. */
+  const findProblems = (
+    packages: Array<[name: string, folder: string]>,
+    texts: Array<[name: string, text: string]>,
+    readLicenses: (folder: string) => string[]
+  ): string[] => {
+    // By folder, as two versions of one library can be installed and bundled.
+    const byFolder = new Map(packages.map(([name, folder]) => [folder, name]))
+    return [...byFolder].filter(([, name]) => !Object.hasOwn(NOTICES_IN_BUNDLES, name)).flatMap(([folder, name]) => {
+      const own = texts.filter(([heading]) => heading === name).map(([, text]) => text)
+      if (!own.length) return [`${name}: no notice in the bundles and no text in THIRD-PARTY-NOTICES.md`]
+      const installed = readLicenses(folder)
+      return own.some(text => installed.includes(text)) ? [] : [`${name} in ${folder}: the text differs from the installed license file`]
     })
-    expect(problems).toEqual([])
+  }
+
+  it.each(Object.entries(sources))('every library in %s has its notice', (_file, find) => {
+    const packages = find()
+    expect(packages.length, 'libraries found').toBeGreaterThan(0)
+    expect(findProblems(packages, texts, readLicenses)).toEqual([])
   })
 
   it('the libraries inside html2canvas have the installed license text', () => {
     // html2canvas ships them in its own file, so no build output names them.
-    for (const name of ['base64-arraybuffer', 'css-line-break', 'text-segmentation', 'utrie']) {
-      expect(readLicenses(resolve(root, 'node_modules', name)), name).toContain(texts.get(name))
-    }
+    const packages = ['base64-arraybuffer', 'css-line-break', 'text-segmentation', 'utrie']
+      .map((name): [string, string] => [name, resolve(root, 'node_modules', name)])
+    expect(findProblems(packages, texts, readLicenses)).toEqual([])
+  })
+
+  describe('the comparison', () => {
+    const licenses: Record<string, string[]> = { '/lib': ['new text'], '/other/lib': ['old text'], '/constructor': ['its text'] }
+    const compare = (packages: Array<[string, string]>, texts: Array<[string, string]>) =>
+      findProblems(packages, texts, folder => licenses[folder]!)
+    const twoVersions: Array<[string, string]> = [['lib', '/other/lib'], ['lib', '/lib']]
+
+    it('names the version of a library whose license text is missing', () => {
+      expect(compare(twoVersions, [['lib', 'new text']]))
+        .toEqual(['lib in /other/lib: the text differs from the installed license file'])
+    })
+
+    it('accepts two versions of a library with a text each', () => {
+      expect(compare(twoVersions, [['lib', 'old text'], ['lib', 'new text']])).toEqual([])
+    })
+
+    it('wants a notice for a library named like something every object has', () => {
+      expect(compare([['constructor', '/constructor']], []))
+        .toEqual(['constructor: no notice in the bundles and no text in THIRD-PARTY-NOTICES.md'])
+    })
+
+    it('accepts such a library with its installed text', () => {
+      expect(compare([['constructor', '/constructor']], [['constructor', 'its text']])).toEqual([])
+    })
   })
 })
