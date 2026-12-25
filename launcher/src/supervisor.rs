@@ -1,5 +1,7 @@
+use crate::single_instance::InstanceGuard;
 use anyhow::Result;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::Receiver;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -47,12 +49,17 @@ impl RestartTracker {
 fn wait_with_signal(
     child: &mut std::process::Child,
     stop: &Arc<AtomicBool>,
+    ports: &Receiver<u16>,
+    mut on_port: impl FnMut(u16),
 ) -> Result<std::process::ExitStatus> {
     loop {
         if stop.load(Ordering::SeqCst) {
             crate::log::info(&format!("supervisor: stopping child pid {}", child.id()));
             let _ = child.kill();
             return Ok(child.wait()?);
+        }
+        if let Ok(port) = ports.try_recv() {
+            on_port(port);
         }
         if let Some(status) = child.try_wait()? {
             return Ok(status);
@@ -61,8 +68,9 @@ fn wait_with_signal(
     }
 }
 
-/// Spawn + supervise the Node server until a clean exit or a stop signal.
-pub fn run() -> Result<i32> {
+/// Spawn + supervise the Node server until a clean exit or a stop signal. `instance` holds
+/// the server's port while it listens, for a second launch to open.
+pub fn run(instance: Option<&InstanceGuard>) -> Result<i32> {
     let paths = crate::paths::Paths::from_env()?;
 
     let stop = Arc::new(AtomicBool::new(false));
@@ -74,19 +82,25 @@ pub fn run() -> Result<i32> {
     }
 
     let mut tracker = RestartTracker::new();
-    let mut first_spawn = true;
+    let mut open_browser = true;
 
     loop {
-        let mut child = crate::spawn::spawn_server(&paths.deps_path, &paths.data_root)?;
+        let mut child = crate::spawn::spawn_server(paths.deps_path.as_deref(), &paths.data_root)?;
         crate::log::info(&format!("supervisor: server started (pid {})", child.id()));
 
-        if first_spawn {
-            let data_root = paths.data_root.clone();
-            std::thread::spawn(move || crate::browser::open_when_ready(data_root));
-            first_spawn = false;
+        let ports = crate::server_port::watch(child.stdout.take());
+        let status = wait_with_signal(&mut child, &stop, &ports, |port| {
+            if let Some(instance) = instance {
+                instance.publish_port(Some(port));
+            }
+            if std::mem::take(&mut open_browser) {
+                std::thread::spawn(move || crate::browser::open_when_ready(port));
+            }
+        })?;
+        // Another program may take the port now.
+        if let Some(instance) = instance {
+            instance.publish_port(None);
         }
-
-        let status = wait_with_signal(&mut child, &stop)?;
         let code = status.code().unwrap_or(1);
         crate::log::info(&format!("supervisor: server exited with code {code}"));
 

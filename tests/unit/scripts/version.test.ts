@@ -8,7 +8,9 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { BUMPED_FILES, SITES, bump, checkSemver, mismatches, releaseChangelog, releaseNotes, today } from '../../../scripts/version.js'
 
 const REPO = fileURLToPath(new URL('../../../', import.meta.url))
-const NEW = '9.8.7-beta.6'
+// Older than every release from here on. A bump refuses a version that already has notes in the
+// changelog, so with a future version these tests would fail in that version's own bump PR.
+const NEW = '0.0.2-beta.6'
 const DATE = '2030-01-02'
 
 // Works on a copy of the repo's real files, so a format change in any of them shows here.

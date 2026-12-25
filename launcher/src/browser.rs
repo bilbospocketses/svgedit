@@ -1,6 +1,5 @@
 use std::io::{Read, Write};
 use std::net::{SocketAddr, TcpStream};
-use std::path::PathBuf;
 use std::time::Duration;
 
 pub fn url_for_port(port: u16) -> String {
@@ -65,21 +64,9 @@ pub fn open(url: &str) {
     let _ = std::process::Command::new("xdg-open").arg(url).spawn();
 }
 
-/// Read the bound port from config.json, wait for /healthz, then open the browser
-/// once. Designed to run in its own thread; all errors are swallowed + logged.
-pub fn open_when_ready(data_root: PathBuf) {
-    let mut port = None;
-    for _ in 0..150 {
-        if let Some(p) = crate::config::read_web_port(&data_root) {
-            port = Some(p);
-            break;
-        }
-        std::thread::sleep(Duration::from_millis(100));
-    }
-    let Some(port) = port else {
-        crate::log::error("browser: server never wrote a webPort to config.json; not opening");
-        return;
-    };
+/// Wait for /healthz on the port our server printed, then open the browser once. Designed to
+/// run in its own thread; all errors are swallowed + logged.
+pub fn open_when_ready(port: u16) {
     for _ in 0..300 {
         if check_healthz(port) {
             crate::log::info(&format!("browser: server healthy on {port}; opening"));
@@ -91,6 +78,20 @@ pub fn open_when_ready(data_root: PathBuf) {
     crate::log::error(&format!(
         "browser: server on {port} never became healthy; not opening"
     ));
+}
+
+/// Open the browser on the server of the launcher that already runs. `port` asks that launcher,
+/// which may still be starting. config.json cannot tell: it may be old, or name the server of
+/// another user of this computer.
+pub fn open_running(port: impl Fn() -> Option<u16>) {
+    for _ in 0..450 {
+        std::thread::sleep(Duration::from_millis(100));
+        if let Some(port) = port().filter(|port| check_healthz(*port)) {
+            open(&url_for_port(port));
+            return;
+        }
+    }
+    crate::log::error("browser: the running launcher has no healthy server; not opening");
 }
 
 #[cfg(test)]

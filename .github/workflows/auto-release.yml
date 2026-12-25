@@ -1,0 +1,131 @@
+# Turns a labeled PR into a release tag. Runs on every push to master, in one of three modes:
+#
+#   bump  the merged PR has the label release:beta or release:stable. Opens a PR that sets the
+#         next version, which merges by itself when CI is green.
+#   tag   the commit is that bump PR's merge: its title says so, and it comes from the bump's own
+#         branch. Tags it, and the tag starts release.yml.
+#   skip  anything else. Nothing is released.
+#
+# Run it by hand with a version to release exactly that one. It takes the bump path, and the
+# labels count on from there. The first release is made this way.
+#
+# The rules are in scripts/release/auto-release.ts, and docs/RELEASING.md says how to use them.
+#
+# Bump and tag act as a GitHub App (secrets RELEASE_APP_ID and RELEASE_APP_PRIVATE_KEY), because
+# GitHub starts no workflow for anything done with the built-in GITHUB_TOKEN: the bump PR would
+# get no CI and the tag no release. GitHub also signs the commits an app makes through its API,
+# and master takes only signed commits.
+
+name: Auto Release
+
+on:
+  push:
+    branches: [master]
+  workflow_dispatch:
+    inputs:
+      version:
+        description: The version to release, as X.Y.Z or X.Y.Z-beta.N. It must be newer than the current one.
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  plan:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: read   # the merged PR's labels
+    outputs:
+      mode: ${{ steps.plan.outputs.mode }}
+      label: ${{ steps.plan.outputs.label }}
+      pr: ${{ steps.plan.outputs.pr }}
+      version: ${{ steps.plan.outputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '24'
+          package-manager-cache: false
+      - name: Work out what to release
+        id: plan
+        run: bash .github/scripts/stall-watch.sh --name "Release plan" -- node scripts/release/auto-release.ts plan
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_VERSION: ${{ inputs.version }}
+      - name: Check the release app's secrets
+        # Only when a release was asked for, so a repo without them has no failing runs.
+        if: steps.plan.outputs.mode != 'skip'
+        env:
+          HAS_ID: ${{ secrets.RELEASE_APP_ID != '' }}
+          HAS_KEY: ${{ secrets.RELEASE_APP_PRIVATE_KEY != '' }}
+        run: |
+          missing=()
+          [ "$HAS_ID" = true ] || missing+=(RELEASE_APP_ID)
+          [ "$HAS_KEY" = true ] || missing+=(RELEASE_APP_PRIVATE_KEY)
+          if [ ${#missing[@]} -gt 0 ]; then
+            echo "::error title=Release app secrets missing::This run was asked for a release, but the repository has no secret named ${missing[*]}. Add it under Settings > Secrets and variables > Actions, then run this workflow again. docs/RELEASING.md has the steps."
+            exit 1
+          fi
+
+  bump:
+    needs: plan
+    if: needs.plan.outputs.mode == 'bump'
+    runs-on: ubuntu-latest
+    # One at a time, and every request gets its turn. Without `queue: max` GitHub keeps only the
+    # newest waiting one. When a bump PR is still open, the newer of the two versions stays: see
+    # requestBump in auto-release.ts.
+    concurrency:
+      group: auto-release-bump
+      queue: max
+    steps:
+      - uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
+        id: app
+        with:
+          # GitHub accepts the numeric App ID here as well as the client ID.
+          client-id: ${{ secrets.RELEASE_APP_ID }}
+          private-key: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}
+          permission-contents: write
+          permission-pull-requests: write
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: master
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '24'
+          package-manager-cache: false
+      - name: Open the bump PR
+        run: bash .github/scripts/stall-watch.sh --name "Bump PR" -- node scripts/release/auto-release.ts bump
+        env:
+          GH_TOKEN: ${{ steps.app.outputs.token }}
+          RELEASE_LABEL: ${{ needs.plan.outputs.label }}
+          RELEASE_PR: ${{ needs.plan.outputs.pr }}
+          RELEASE_VERSION: ${{ needs.plan.outputs.version }}
+
+  tag:
+    needs: plan
+    if: needs.plan.outputs.mode == 'tag'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
+        id: app
+        with:
+          client-id: ${{ secrets.RELEASE_APP_ID }}
+          private-key: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}
+          permission-contents: write
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '24'
+          package-manager-cache: false
+      - name: Tag the release
+        run: bash .github/scripts/stall-watch.sh --name "Release tag" -- node scripts/release/auto-release.ts tag
+        env:
+          GH_TOKEN: ${{ steps.app.outputs.token }}
+          RELEASE_VERSION: ${{ needs.plan.outputs.version }}

@@ -12,6 +12,7 @@
     "THEMING.md",
     "EMBED_API.md",
     "SECURITY.md",
+    "docs/RELEASING.md",
     "docs/tutorials/*.md"
   ],
   "ignores": [
