@@ -1,5 +1,5 @@
 import { test, expect } from './fixtures.js'
-import { setSvgSource, visitAndApproveStorage } from './helpers.js'
+import { drawnColor, setSvgSource, visitAndApproveStorage } from './helpers.js'
 
 const SOURCE = `<svg width="640" height="480" xmlns="http://www.w3.org/2000/svg" filter="url(#onRoot)">
   <defs>
@@ -59,6 +59,21 @@ test('saving keeps defs whose references are escaped or percent-encoded', async 
   await page.evaluate(() => window.svgEditor.svgCanvas.getSvgString())
   const left = await page.locator('#svgcontent linearGradient').evaluateAll((grads) => grads.map((grad) => grad.id))
   expect(left).toEqual(refs.map(([id]) => id))
+})
+
+test('an imported file with a nested svg is still drawn after a save', async ({ page }) => {
+  await visitAndApproveStorage(page)
+  await page.evaluate(() => {
+    const { svgCanvas } = window.svgEditor
+    svgCanvas.importSvgString('<svg width="640" height="480" xmlns="http://www.w3.org/2000/svg">' +
+      '<svg viewBox="0 0 4 3" width="640" height="480"><rect width="4" height="3" fill="#ff0000"/></svg></svg>')
+    svgCanvas.clearSelection()
+  })
+  expect(await drawnColor(page, '#svgcontent use')).toEqual([255, 0, 0])
+  const before = (await page.locator('#svgcontent use').boundingBox())!
+  await page.evaluate(() => window.svgEditor.svgCanvas.getSvgString())
+  expect(await page.locator('#svgcontent use').boundingBox()).toEqual(before)
+  expect(await drawnColor(page, '#svgcontent use')).toEqual([255, 0, 0])
 })
 
 test('saving drops the defs nothing uses and keeps the rest', async ({ page }) => {

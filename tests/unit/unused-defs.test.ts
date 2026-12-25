@@ -85,7 +85,9 @@ describe('removeUnusedDefElems keeps what the multi-pass scan kept', () => {
     ['every def that carries a used id', lin('a') + lin('a'), '<rect fill="url(#a)"/>', ['a', 'a']],
     ['an HTML link is not a use', lin('x'),
       `<foreignObject><a xmlns="${NS.HTML}" href="#x">x</a></foreignObject>`, []],
-    ['a clip-path or mask that names no def', lin('x'), '<rect clip-path="url(#none)" mask="url(#none)"/>', []]
+    ['a clip-path or mask that names no def', lin('x'), '<rect clip-path="url(#none)" mask="url(#none)"/>', []],
+    ['an svg directly in defs, and one nested in an unused symbol',
+      '<svg id="x"><svg id="y"/></svg><symbol id="s"><svg id="z"/></symbol>', '<rect/>', []]
   ]
 
   it.each(rows)('%s', (_name, defs, drawing, kept) => {
@@ -140,7 +142,13 @@ describe('removeUnusedDefElems keeps defs the multi-pass scan lost', () => {
     ['what a self-referring def inside that symbol uses',
       '<symbol id="t"><path id="q"/></symbol>' +
       '<symbol id="s"><path id="p"/><symbol id="c"><use href="#c"/><use href="#q"/></symbol></symbol>',
-      '<use href="#p"/>', ['t', 's', 'c']]
+      '<use href="#p"/>', ['t', 's', 'c']],
+    ['an svg nested in a used symbol or svg, but not an unused one in its own defs',
+      '<symbol id="s"><g><svg id="a"><defs><svg id="x"/></defs></svg></g></symbol><svg id="t"><svg id="b"/></svg>',
+      '<use href="#s"/><use href="#t"/>', ['s', 'a', 't', 'b']],
+    ['an svg nested in a group, pattern or mask, which are never removed',
+      '<g id="g"><svg id="a"/></g><pattern id="p"><svg id="b"/></pattern><mask id="m"><svg id="c"/></mask>',
+      '<use href="#g"/><rect fill="url(#p)" mask="url(#m)"/>', ['a', 'b', 'c']]
   ]
 
   it.each(rows)('%s', (_name, defs, drawing, kept) => {
@@ -157,6 +165,35 @@ describe('removeUnusedDefElems keeps defs the multi-pass scan lost', () => {
     const saved = svgCanvas.getSvgString()
     expect(saved).toContain('filter="url(#a)"')
     expect(saved).toContain('<filter id="a"')
+  })
+
+  it('an imported file keeps its nested svg through a save, and so does a second import of it', () => {
+    const file = `<svg xmlns="${NS.SVG}" width="100" height="100"><g><rect width="5" height="5" fill="#00ff00"/>` +
+      '<svg viewBox="0 0 10 10" width="10" height="10"><rect width="10" height="10" fill="#ff0000"/></svg></g></svg>'
+    const artwork = (use: Element | null): (string | null)[] => {
+      const symbol = svgCanvas.getElement(getHref(use!)!.slice(1))!
+      return ['g > rect', 'g > svg > rect'].map((shape) => symbol.querySelector(shape)?.getAttribute('fill') ?? null)
+    }
+    const first = svgCanvas.importSvgString(file)
+    const saved = new DOMParser().parseFromString(svgCanvas.getSvgString(), 'image/svg+xml')
+    expect(saved.querySelector('symbol svg > rect')?.getAttribute('fill')).toBe('#ff0000')
+    expect(artwork(first)).toEqual(['#00ff00', '#ff0000'])
+
+    const second = svgCanvas.importSvgString(file)
+    svgCanvas.getSvgString()
+    expect(second).not.toBe(first)
+    expect(artwork(second)).toEqual(['#00ff00', '#ff0000'])
+  })
+
+  it('importing a file again after its first copy was deleted and saved away brings all of it', () => {
+    const file = `<svg xmlns="${NS.SVG}" width="100" height="100"><svg width="10" height="10"><rect width="10" height="10" fill="#ff0000"/></svg></svg>`
+    svgCanvas.selectOnly([svgCanvas.importSvgString(file)!])
+    svgCanvas.deleteSelectedElements()
+    svgCanvas.getSvgString()
+    expect(content.querySelector('symbol')).toBeNull()
+    const again = svgCanvas.importSvgString(file)
+    svgCanvas.getSvgString()
+    expect(svgCanvas.getElement(getHref(again!)!.slice(1))!.querySelector('svg > rect')?.getAttribute('fill')).toBe('#ff0000')
   })
 })
 

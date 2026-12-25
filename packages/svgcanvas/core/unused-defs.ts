@@ -6,7 +6,8 @@
 import { NS } from './namespaces.js'
 import { getUsedIds } from './used-ids.js'
 
-const REMOVABLE = 'linearGradient, radialGradient, filter, marker, svg, symbol'
+// An svg deeper inside a def is artwork that def draws, so it needs no reference of its own.
+const REMOVABLE = 'linearGradient, radialGradient, filter, marker, defs > svg, symbol'
 
 /** A removable element inside `<defs>`. */
 interface Def {
