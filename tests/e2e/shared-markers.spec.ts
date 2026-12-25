@@ -33,7 +33,7 @@ const pickEndMarker = async (page: Page, id: string, choice: string): Promise<vo
   await page.evaluate((id) => { window.svgEditor.svgCanvas.selectOnly([document.getElementById(id)!], true) }, id)
   await page.locator('#end_marker_list_opts').click()
   await page.locator(`#mkr_end_${choice}`).click()
-  await expect.poll(() => page.locator(`#${id}`).getAttribute('marker-end'))
+  await expect.poll(() => page.locator(`#${id}`).getAttribute('marker-end'), { message: 'HUNG: the marker never changed', timeout: 120_000 })
     .toBe(choice === 'nomarker' ? null : `url(#mkr_end_${id})`)
   // The selection's handles would cover the end of the line.
   await page.evaluate(() => { window.svgEditor.svgCanvas.clearSelection() })

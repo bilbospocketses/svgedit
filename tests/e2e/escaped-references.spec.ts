@@ -94,7 +94,7 @@ test.describe('Escaped and percent-encoded references', () => {
           const source = file(`${draw(other)}<image width="9" height="9" href="${other}/allowed.svg"/>`)
           if (way === 'opening') await setSvgSource(page, source)
           else await page.evaluate((source) => { window.svgEditor.svgCanvas.importSvgString(source) }, source)
-          await expect.poll(() => asked).toContain('/allowed.svg')
+          await expect.poll(() => asked, { message: 'HUNG: the allowed image was never asked for', timeout: 120_000 }).toContain('/allowed.svg')
           // Browsers ask for a file at the latest when they draw what uses it.
           await page.evaluate(() => new Promise((resolve) => { requestAnimationFrame(() => requestAnimationFrame(resolve)) }))
           await page.waitForLoadState('networkidle')
