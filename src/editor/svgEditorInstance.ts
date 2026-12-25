@@ -2,7 +2,7 @@ import type Editor from './Editor.js'
 
 // The editor singleton lives on `globalThis` (keyed by a global-registry symbol),
 // NOT a module-scoped variable. The extensions are built as a separate bundle
-// (scripts/build-extensions.ts, rollup `preserveModules`) that gets its OWN copy of
+// (scripts/build-extensions.ts, Rolldown `preserveModules`) that gets its OWN copy of
 // this module, so a module-scoped `_instance` splits per bundle: the main editor
 // bundle sets its copy while every extension reads its own (forever unset), and
 // every extension `init()` then throws "svgEditor not initialized" in the BUILT

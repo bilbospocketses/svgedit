@@ -2,6 +2,7 @@ import { NS } from '../../packages/svgcanvas/core/namespaces.js'
 import * as utilities from '../../packages/svgcanvas/core/utilities.js'
 import * as coords from '../../packages/svgcanvas/core/coords.js'
 import * as recalculate from '../../packages/svgcanvas/core/recalculate.js'
+import { getMatrix, getTransformList, transformPoint } from '../../packages/svgcanvas/core/math.js'
 import type { ISvgCanvas } from '../../packages/svgcanvas/core/svgcanvas-types.js'
 
 /**
@@ -69,6 +70,7 @@ describe('recalculate', function () {
       */
       {
         getSvgRoot () { return svg },
+        getSvgContent () { return svg },
         getDOMDocument () { return null },
         getDOMContainer () { return null },
         getDataStorage () { return dataStorage }
@@ -237,6 +239,65 @@ describe('recalculate', function () {
     assert.equal(rect.getAttribute('y'), '150')
     assert.equal(rect.getAttribute('width'), '250')
     assert.equal(rect.getAttribute('height'), '120')
+  })
+
+  /** Where the corners and the middle of the rect are drawn. */
+  const drawnPoints = (): number[][] => {
+    const [x, y, width, height] = ['x', 'y', 'width', 'height'].map(name => Number(elem.getAttribute(name))) as [number, number, number, number]
+    return [[0, 0], [1, 0], [1, 1], [0, 1], [0.5, 0.5]].map(([right, down]) => {
+      const point = transformPoint(x + right! * width, y + down! * height, getMatrix(elem))
+      return [point.x, point.y]
+    })
+  }
+
+  // The rect has its center at 325,210.
+  for (const [transform, types] of [
+    ['rotate(20 325 210)', [4]],
+    ['matrix(-1 0 0 1 650 0) rotate(20 325 210)', [1, 4]],
+    ['matrix(-1.2 0.1 0 0.9 700 0) rotate(20 100 50)', [1, 4]],
+    ['rotate(-20 325 210) matrix(-1 0 0 1 650 0)', [4, 1]],
+    ['translate(40 30) rotate(20 325 210)', [2, 4]],
+    ['rotate(20 365 240) translate(40 30)', [4, 2]],
+    ['matrix(-1 0 0 1 650 0) rotate(20 325 210) matrix(1 0 0.2 1 -42 0)', [1, 4, 1]]
+  ] as const) {
+    it(`recalculateDimensions() only moves a rect with ${transform}`, () => {
+      setUpRect()
+      elem.setAttribute('transform', `translate(12 -7) ${transform}`)
+      const moved = drawnPoints()
+
+      assert.ok(recalculate.recalculateDimensions(elem))
+
+      drawnPoints().forEach(([x, y], i) => {
+        assert.closeTo(x!, moved[i]![0]!, 1e-6)
+        assert.closeTo(y!, moved[i]![1]!, 1e-6)
+      })
+      const list = getTransformList(elem)!
+      assert.deepEqual([...Array(list.numberOfItems).keys()].map(i => list.getItem(i).type), [...types])
+    })
+  }
+
+  it('recalculateDimensions() moves the center of a rotation behind a matrix with the shape', () => {
+    setUpRect()
+    elem.setAttribute('transform', 'translate(12 -7) matrix(-1 0 0 1 650 0) rotate(20 325 210)')
+    recalculate.recalculateDimensions(elem)
+    const rotation = getTransformList(elem)!.getItem(1)
+    // The matrix mirrors x, so the shape moves the other way in its own coordinates.
+    const center = transformPoint(313, 203, rotation.matrix)
+    assert.closeTo(center.x, 313, 1e-6)
+    assert.closeTo(center.y, 203, 1e-6)
+    assert.equal(elem.getAttribute('x'), '188')
+    assert.equal(elem.getAttribute('y'), '143')
+  })
+
+  it('recalculateDimensions() leaves a rotation behind a matrix alone when nothing moves', () => {
+    setUp()
+    elem = document.createElementNS(NS.SVG, 'line')
+    for (const [name, value] of Object.entries({ x1: '10', y1: '10', x2: '50', y2: '30' })) elem.setAttribute(name, value)
+    elem.setAttribute('transform', 'matrix(-1 0 0 1 60 0) rotate(20 30 20)')
+    svg.append(elem)
+    const before = { ...getMatrix(elem) }
+    assert.equal(recalculate.recalculateDimensions(elem), null)
+    assert.deepEqual({ ...getMatrix(elem) }, before)
   })
 
   // TODO: Since recalculateDimensions() and surrounding code is
@@ -2153,6 +2214,59 @@ describe('recalculate', function () {
     assert.equal(circle.getAttribute('cy'), '50')
     assert.equal(circle.getAttribute('transform'), 'translate(3,4)')
   })
+
+  it('undo restores the fill that a mirroring scale replaced', () => {
+    setUpRect()
+    const defs = document.createElementNS(NS.SVG, 'defs')
+    const grad = document.createElementNS(NS.SVG, 'linearGradient')
+    grad.id = 'lg'
+    defs.append(grad)
+    svg.append(defs)
+    elem.setAttribute('fill', 'url(#lg)')
+    elem.setAttribute('transform', 'translate(650,0) scale(-1,1) translate(-10,0)')
+
+    const cmd = recalculate.recalculateDimensions(elem)
+    const mirrored = elem.getAttribute('fill')
+    assert.notEqual(mirrored, 'url(#lg)')
+
+    cmd!.unapply(null)
+    assert.equal(elem.getAttribute('fill'), 'url(#lg)')
+    cmd!.apply(null)
+    assert.equal(elem.getAttribute('fill'), mirrored)
+  })
+
+  for (const [name, transform] of [
+    ['a move', 'translate(50 30)'],
+    ['a move of a rotated text', 'translate(50 30) rotate(30 200 150)'],
+    ['a resize', 'translate(200 150) scale(2) translate(-200 -150)']
+  ] as const) {
+    it(`undo restores what ${name} changed in a text and its tspans`, () => {
+      setUp()
+      const text = document.createElementNS(NS.SVG, 'text')
+      text.innerHTML = '<title>Tip</title>zero<tspan fill="red">one</tspan>' +
+        '<tspan x="200" y="180" font-size="12">two</tspan><tspan x="200">three</tspan><tspan y="210">four</tspan>'
+      for (const [attr, value] of Object.entries({ x: '200', y: '150', 'font-size': '24', transform })) {
+        text.setAttribute(attr, value)
+      }
+      svg.append(text)
+      const read = () => [text, ...text.children].map(elem =>
+        ['x', 'y', 'font-size'].map(attr => elem.getAttribute(attr)))
+      const before = read()
+
+      const cmd = recalculate.recalculateDimensions(text)
+      assert.ok(cmd)
+      const after = read()
+      assert.notDeepEqual(after, before)
+      assert.deepEqual(after[1], [null, null, null], 'the title has no position')
+
+      for (let cycle = 1; cycle <= 2; cycle++) {
+        cmd.unapply(null)
+        assert.deepEqual(read(), before, `undo ${cycle}`)
+        cmd.apply(null)
+        assert.deepEqual(read(), after, `redo ${cycle}`)
+      }
+    })
+  }
 
   it('recalculateDimensions() never flattens an <a> transform into its children', () => {
     setUp()

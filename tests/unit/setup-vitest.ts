@@ -228,7 +228,6 @@ win.SVGPathElement = win.SVGElement || function SVGPathElement () {}
 
 // Matrix/transform helpers.
 win.SVGMatrix = win.SVGMatrix || SVGMatrixPolyfill
-win.DOMMatrix = win.DOMMatrix || SVGMatrixPolyfill
 win.SVGTransform = win.SVGTransform || SVGTransformPolyfill
 win.SVGTransformList = win.SVGTransformList || SVGTransformListPolyfill
 
@@ -360,6 +359,33 @@ if (!win.SVGEllipseElement) win.SVGEllipseElement = win.SVGElement
 if (!win.SVGLineElement) win.SVGLineElement = win.SVGElement
 if (!win.SVGPolylineElement) win.SVGPolylineElement = win.SVGElement
 if (!win.SVGPolygonElement) win.SVGPolygonElement = win.SVGElement
+
+// jsdom computes styles from CSS alone. Browsers also take these from the SVG attribute of the
+// same name, and the ones marked true from the elements around it.
+const SVG_PROPERTIES: Record<string, boolean> = {
+  fill: true,
+  stroke: true,
+  'stroke-dasharray': true,
+  'marker-start': true,
+  'marker-mid': true,
+  'marker-end': true,
+  'clip-path': false,
+  mask: false,
+  filter: false
+}
+const computeSvgProperty = (elem: Element, name: string): string => {
+  const own = (elem as SVGElement).style.getPropertyValue(name) || elem.getAttribute(name)
+  if (own) return own
+  if (SVG_PROPERTIES[name] && elem.parentElement) return computeSvgProperty(elem.parentElement, name)
+  return name === 'fill' ? 'rgb(0, 0, 0)' : 'none'
+}
+const jsdomGetComputedStyle = globalThis.getComputedStyle
+globalThis.getComputedStyle = (elem, pseudoElt) => {
+  const style = jsdomGetComputedStyle(elem, pseudoElt)
+  const jsdomValue = style.getPropertyValue.bind(style)
+  style.getPropertyValue = name => name in SVG_PROPERTIES ? computeSvgProperty(elem, name) : jsdomValue(name)
+  return style
+}
 
 // Add minimal chai-like helpers some legacy tests expect.
 assert.close = (actual, expected, delta, message) =>

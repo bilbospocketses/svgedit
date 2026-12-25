@@ -50,6 +50,49 @@ describe('se-gradient-editor radial radius round-trip (#122)', () => {
   }
 })
 
+describe('se-gradient-editor keeps what it cannot show', () => {
+  // The editor has no control for a transform on a linear gradient, a matrix or a named color.
+  const makeLinear = (): SVGLinearGradientElement => {
+    const g = document.createElementNS(SVG_NS, 'linearGradient')
+    g.setAttribute('gradientTransform', 'matrix(0,1,-1,0,1,0)')
+    const stops = [['0', 'red'], ['1', '#ffffff']] as const
+    for (const [offset, color] of stops) {
+      const stop = document.createElementNS(SVG_NS, 'stop')
+      stop.setAttribute('offset', offset)
+      stop.setAttribute('stop-color', color)
+      g.append(stop)
+    }
+    return g
+  }
+  const mount = async (): Promise<any> => {
+    document.body.textContent = ''
+    const el = document.createElement('se-gradient-editor') as any
+    el.paint = { type: 'linearGradient', alpha: 100, linearGradient: makeLinear() }
+    document.body.append(el)
+    await el.updateComplete
+    return el
+  }
+
+  it('returns the original gradient when nothing about it changed', async () => {
+    const built = (await mount())._buildPaint().linearGradient as Element
+    expect(built.outerHTML).toBe(makeLinear().outerHTML)
+  })
+
+  it('returns the original gradient when only the opacity changed', async () => {
+    const el = await mount()
+    el._opacity = 40
+    const paint = el._buildPaint()
+    expect(paint.alpha).toBe(40)
+    expect(paint.linearGradient.outerHTML).toBe(makeLinear().outerHTML)
+  })
+
+  it('returns the edited gradient after an edit', async () => {
+    const el = await mount()
+    el._spreadMethod = 'reflect'
+    expect(el._buildPaint().linearGradient.getAttribute('spreadMethod')).toBe('reflect')
+  })
+})
+
 describe('se-gradient-editor radial gradientTransform round-trip (#128)', () => {
   it('preserves angle + ellipticity and re-emits the paired translate', async () => {
     // Canonical transform the editor itself emits for angle=30, ellipticity=-20

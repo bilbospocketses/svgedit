@@ -11,7 +11,9 @@ import {
   snapToGrid,
   assignAttributes,
   getBBox,
+  getHref,
   getRefElem,
+  getShownValue,
   findDefs
 } from './utilities.js'
 import {
@@ -83,8 +85,9 @@ const flipBoxCoordinate = (value: string | null | undefined): string | null => {
   return Number.isNaN(num) ? str : String(1 - num)
 }
 
-const flipAttributeInBoxUnits = (elem: Element, attr: string): void => {
-  const value = elem.getAttribute(attr)
+/** `initial` is what the attribute means when neither the gradient nor an href sets it. */
+const flipAttributeInBoxUnits = (elem: Element, attr: string, initial?: string): void => {
+  const value = elem.getAttribute(attr) ?? (getHref(elem) ? undefined : initial)
   if (value === null || value === undefined) return
 
   const flipped = flipBoxCoordinate(value)
@@ -105,14 +108,53 @@ const pathMap: Array<number | string> = [
   0, 'z', 'M', 'm', 'L', 'l', 'C', 'c', 'Q', 'q', 'A', 'a', 'H', 'h', 'V', 'v', 'S', 's', 'T', 't'
 ]
 
+/** The radii and tilt, in degrees, of the ellipse that `m` turns an arc's ellipse into. */
+const remapEllipse = (r1: number, r2: number, angle: number, m: SVGMatrix): { r1: number; r2: number; angle: number } => {
+  const cos = Math.cos(angle * Math.PI / 180)
+  const sin = Math.sin(angle * Math.PI / 180)
+  // Where m sends the two radii. They need not stay perpendicular, so the new axes come
+  // from the eigenvectors of the matrix they form times its transpose.
+  const [ux, uy] = [(m.a * cos + m.c * sin) * r1, (m.b * cos + m.d * sin) * r1]
+  const [vx, vy] = [(m.c * cos - m.a * sin) * r2, (m.d * cos - m.b * sin) * r2]
+  const xx = ux * ux + vx * vx
+  const yy = uy * uy + vy * vy
+  const xy = ux * uy + vx * vy
+  const major = Math.sqrt((xx + yy) / 2 + Math.hypot((xx - yy) / 2, xy))
+  return {
+    r1: major,
+    r2: major ? Math.abs(ux * vy - uy * vx) / major : 0,
+    angle: Math.atan2(2 * xy, xx - yy) * 90 / Math.PI
+  }
+}
+
+/**
+ * Whether {@link remapElement} can mirror the element's fill and stroke along with its
+ * geometry. It copies a box-relative gradient with flipped ends; patterns, user-space
+ * gradients, gradients with a transform or an href, and paint that does not come from the
+ * element's own attribute only follow the element's transform.
+ */
+export const canMirrorPaint = (elem: Element): boolean =>
+  ['fill', 'stroke'].every(type => {
+    const paint = getRefElem(getShownValue(elem, type))
+    return !paint || (
+      getRefElem(elem.getAttribute(type)) === paint &&
+      !(elem as SVGElement).style.getPropertyValue(type) &&
+      ['linearGradient', 'radialGradient'].includes(paint.tagName) &&
+      paint.getAttribute('gradientUnits') !== 'userSpaceOnUse' &&
+      !paint.hasAttribute('gradientTransform') &&
+      !getHref(paint)
+    )
+  })
+
 /**
  * Applies coordinate changes to an element based on the given matrix.
+ * Pass `snap: false` to keep the exact result while grid snapping is on.
  */
-export const remapElement = (selected: Element, changes: RemapChanges, m: SVGMatrix): void => {
+export const remapElement = (selected: Element, changes: RemapChanges, m: SVGMatrix, snap = true): void => {
   const remap = (x: number, y: number) => transformPoint(x, y, m)
   const scalew = (w: number): number => m.a * w
   const scaleh = (h: number): number => m.d * h
-  const doSnapping: boolean =
+  const doSnapping: boolean = snap &&
     Boolean(svgCanvas.getGridSnapping?.()) &&
     (selected?.parentNode as Element | null)?.parentNode instanceof Element &&
     (selected?.parentNode?.parentNode as Element | null)?.localName === 'svg'
@@ -132,9 +174,8 @@ export const remapElement = (selected: Element, changes: RemapChanges, m: SVGMat
 
   // Handle gradients and patterns
   ;['fill', 'stroke'].forEach(type => {
-    const attrVal = selected.getAttribute(type)
-    if (attrVal?.startsWith('url(') && (m.a < 0 || m.d < 0)) {
-      const grad = getRefElem(attrVal)
+    if (m.a < 0 || m.d < 0) {
+      const grad = getRefElem(selected.getAttribute(type))
       if (!grad) return
 
       const tagName = (grad.tagName || '').toLowerCase()
@@ -147,8 +188,8 @@ export const remapElement = (selected: Element, changes: RemapChanges, m: SVGMat
       if (m.a < 0) {
         // Flip x
         if (tagName === 'lineargradient') {
-          flipAttributeInBoxUnits(newgrad, 'x1')
-          flipAttributeInBoxUnits(newgrad, 'x2')
+          flipAttributeInBoxUnits(newgrad, 'x1', '0%')
+          flipAttributeInBoxUnits(newgrad, 'x2', '100%')
         } else {
           flipAttributeInBoxUnits(newgrad, 'cx')
           flipAttributeInBoxUnits(newgrad, 'fx')
@@ -158,8 +199,8 @@ export const remapElement = (selected: Element, changes: RemapChanges, m: SVGMat
       if (m.d < 0) {
         // Flip y
         if (tagName === 'lineargradient') {
-          flipAttributeInBoxUnits(newgrad, 'y1')
-          flipAttributeInBoxUnits(newgrad, 'y2')
+          flipAttributeInBoxUnits(newgrad, 'y1', '0%')
+          flipAttributeInBoxUnits(newgrad, 'y2', '0%')
         } else {
           flipAttributeInBoxUnits(newgrad, 'cy')
           flipAttributeInBoxUnits(newgrad, 'fy')
@@ -398,64 +439,53 @@ export const remapElement = (selected: Element, changes: RemapChanges, m: SVGMat
         changes.d[i] = entry
       }
 
-      const firstseg = changes.d[0]
-      let currentpt: { x: number; y: number } | undefined
-      if (len > 0 && firstseg) {
-        currentpt = remap(firstseg.x ?? 0, firstseg.y ?? 0)
-        firstseg.x = currentpt.x
-        firstseg.y = currentpt.y
-      }
-      for (let i = 1; i < len; ++i) {
-        const seg = changes.d[i]
-        if (!seg) continue
+      const remapOffset = (x: number, y: number) => ({ x: m.a * x + m.c * y, y: m.b * x + m.d * y })
+      const isTilted = m.b !== 0 || m.c !== 0
+      let pen = { x: 0, y: 0 }
+      let subpathStart = pen
+      changes.d.forEach((seg, i) => {
         const { type } = seg
-        // If absolute or first segment, remap x, y, x1, y1, x2, y2
-        if (type % 2 === 0) {
-          const thisx = seg.x !== undefined ? seg.x : (currentpt?.x ?? 0) // For V commands
-          const thisy = seg.y !== undefined ? seg.y : (currentpt?.y ?? 0) // For H commands
-          const pt = remap(thisx, thisy)
-          seg.x = pt.x
-          seg.y = pt.y
-          if (seg.x1 !== undefined && seg.y1 !== undefined) {
-            const pt1 = remap(seg.x1, seg.y1)
-            seg.x1 = pt1.x
-            seg.y1 = pt1.y
-          }
-          if (seg.x2 !== undefined && seg.y2 !== undefined) {
-            const pt2 = remap(seg.x2, seg.y2)
-            seg.x2 = pt2.x
-            seg.y2 = pt2.y
-          }
-          if (type === 10) {
-            seg.r1 = Math.abs(scalew(seg.r1 ?? 0))
-            seg.r2 = Math.abs(scaleh(seg.r2 ?? 0))
-            if (shouldToggleArcSweep) {
-              seg.sweepFlag = Number(seg.sweepFlag) ? 0 : 1
-              if (typeof seg.angle === 'number') {
-                seg.angle = -seg.angle
-              }
-            }
-          }
-        } else {
-          // For relative segments, scale x, y, x1, y1, x2, y2
-          if (seg.x !== undefined) seg.x = scalew(seg.x)
-          if (seg.y !== undefined) seg.y = scaleh(seg.y)
-          if (seg.x1 !== undefined) seg.x1 = scalew(seg.x1)
-          if (seg.y1 !== undefined) seg.y1 = scaleh(seg.y1)
-          if (seg.x2 !== undefined) seg.x2 = scalew(seg.x2)
-          if (seg.y2 !== undefined) seg.y2 = scaleh(seg.y2)
-          if (type === 11) {
-            seg.r1 = Math.abs(scalew(seg.r1 ?? 0))
-            seg.r2 = Math.abs(scaleh(seg.r2 ?? 0))
-            if (shouldToggleArcSweep) {
-              seg.sweepFlag = Number(seg.sweepFlag) ? 0 : 1
-              if (typeof seg.angle === 'number') {
-                seg.angle = -seg.angle
-              }
-            }
-          }
+        if (type === 1) {
+          pen = subpathStart
+          return
         }
-      }
+        // A path's first command is absolute even when it is written 'm'.
+        const isRelative = type % 2 === 1 && i > 0
+        const map = isRelative ? remapOffset : remap
+        // H and V leave one coordinate where the pen is.
+        const end = {
+          x: seg.x ?? (isRelative ? 0 : pen.x),
+          y: seg.y ?? (isRelative ? 0 : pen.y)
+        }
+        pen = isRelative ? { x: pen.x + end.x, y: pen.y + end.y } : end
+        if (type === 2 || type === 3) subpathStart = pen
+
+        const pt = map(end.x, end.y)
+        seg.x = pt.x
+        seg.y = pt.y
+        // A tilted horizontal or vertical line is neither, so it becomes L or l.
+        if (isTilted && type >= 12 && type <= 15) seg.type = isRelative ? 5 : 4
+        if (seg.x1 !== undefined && seg.y1 !== undefined) {
+          const pt1 = map(seg.x1, seg.y1)
+          seg.x1 = pt1.x
+          seg.y1 = pt1.y
+        }
+        if (seg.x2 !== undefined && seg.y2 !== undefined) {
+          const pt2 = map(seg.x2, seg.y2)
+          seg.x2 = pt2.x
+          seg.y2 = pt2.y
+        }
+        if (type === 10 || type === 11) {
+          if (isTilted) {
+            Object.assign(seg, remapEllipse(seg.r1 ?? 0, seg.r2 ?? 0, seg.angle ?? 0, m))
+          } else {
+            seg.r1 = Math.abs(scalew(seg.r1 ?? 0))
+            seg.r2 = Math.abs(scaleh(seg.r2 ?? 0))
+            if (shouldToggleArcSweep) seg.angle = -(seg.angle ?? 0)
+          }
+          if (shouldToggleArcSweep) seg.sweepFlag = Number(seg.sweepFlag) ? 0 : 1
+        }
+      })
 
       let dstr = ''
       ;(changes.d ?? []).forEach((seg: PathSegEntry) => {

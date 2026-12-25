@@ -1,6 +1,7 @@
 import SvgCanvas from '@svgedit/svgcanvas'
 import type { ISvgCanvas } from '@svgedit/svgcanvas'
 import type Paint from '@svgedit/svgcanvas/core/paint.js'
+import { readUrlIds } from '@svgedit/svgcanvas/core/used-ids.js'
 /** Manages an SVG paint swatch element, syncing fill/stroke color and opacity to a canvas Paint object. */
 class PaintBox {
   rect: Element
@@ -69,7 +70,7 @@ class PaintBox {
 
   static getPaint (svgCanvas: ISvgCanvas, color: string, opac: number, type: string): Paint {
     // update the editor's fill paint
-    if (color.startsWith('url(#')) {
+    if (readUrlIds(color)[0]?.length) {
       let refElem: Element | null = svgCanvas.getRefElem(color)
       refElem = refElem ? refElem.cloneNode(true) as Element : (document.querySelectorAll('#' + type + '_color defs *')[0] ?? null)
       if (!refElem) {

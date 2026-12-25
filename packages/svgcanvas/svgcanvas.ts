@@ -26,6 +26,7 @@ import {
   changeSelectedAttributeNoUndoMethod,
   changeSelectedAttributeMethod
 } from './core/undo.js'
+import { getUsedIds } from './core/used-ids.js'
 import { init as selectionInit } from './core/selection.js'
 import { init as textActionsInit, textActionsMethod } from './core/text-actions.js'
 import { init as eventInit } from './core/event.js'
@@ -241,6 +242,7 @@ class SvgCanvas implements ISvgCanvas {
   declare dblClickEvent: (evt: MouseEvent) => void
   declare mouseUpEvent: (evt: MouseEvent) => void
   declare mouseOutEvent: (evt: MouseEvent) => void
+  declare windowMouseUpEvent: (evt: MouseEvent) => void
   declare DOMMouseScrollEvent: (e: WheelEvent) => void
   declare dragStartTransforms?: Map<Element, string>
   declare hasDragStartTransform?: boolean
@@ -405,7 +407,8 @@ class SvgCanvas implements ISvgCanvas {
     this.saveOptions = { round_digits: 2 }
     this.importIds = {}
     this.extensions = {}
-    this.removedElements = {}
+    // No prototype: the keys are ids from the drawing, which can be any text.
+    this.removedElements = Object.create(null) as Record<string, Element>
     this.started = false
     this.startTransform = null
     this.currentMode = 'select'
@@ -534,6 +537,10 @@ class SvgCanvas implements ISvgCanvas {
     container.addEventListener('dblclick', this.dblClickEvent)
     container.addEventListener('mouseup', this.mouseUpEvent)
     container.addEventListener('mouseleave', this.mouseOutEvent)
+    // A listener of its own: the handler is one function for every canvas on the page, so
+    // removing that would take it from the others too.
+    const windowMouseUp = (e: MouseEvent): void => { this.windowMouseUpEvent(e) }
+    window.addEventListener('mouseup', windowMouseUp, true)
     container.addEventListener('mousewheel', this.DOMMouseScrollEvent as EventListenerOrEventListenerObject)
     container.addEventListener('DOMMouseScroll', this.DOMMouseScrollEvent as EventListenerOrEventListenerObject)
     // Track removers so destroy() can detach every constructor-wired listener.
@@ -546,6 +553,7 @@ class SvgCanvas implements ISvgCanvas {
       () => container.removeEventListener('dblclick', this.dblClickEvent),
       () => container.removeEventListener('mouseup', this.mouseUpEvent),
       () => container.removeEventListener('mouseleave', this.mouseOutEvent),
+      () => window.removeEventListener('mouseup', windowMouseUp, true),
       () => container.removeEventListener('mousewheel', this.DOMMouseScrollEvent as EventListenerOrEventListenerObject),
       () => container.removeEventListener('DOMMouseScroll', this.DOMMouseScrollEvent as EventListenerOrEventListenerObject)
     )
@@ -591,16 +599,18 @@ class SvgCanvas implements ISvgCanvas {
 
   /**
    * Detach every event listener wired by the constructor -- the nine `container`
-   * listeners and the global `window` 'storage' listener -- so a discarded
-   * instance (e.g. an iframe-embedded editor that is torn down, or a test
-   * fixture) can be garbage-collected instead of being pinned by the global
-   * storage listener's closure. Idempotent.
+   * listeners and the global `window` 'storage' and 'mouseup' listeners -- so a
+   * discarded instance (e.g. an iframe-embedded editor that is torn down, or a
+   * test fixture) can be garbage-collected instead of being pinned by the
+   * closures of the global listeners. Idempotent.
    */
   destroy (): void {
     for (const cleanup of this.listenerCleanups) {
       cleanup()
     }
     this.listenerCleanups = []
+    // Another canvas's listeners can still ask this one, the canvas made last, whether a drag is going on.
+    this.setStarted(false)
   }
 
   getSvgOption (): { round_digits: number; apply?: boolean; images?: string } {
@@ -1187,29 +1197,34 @@ class SvgCanvas implements ISvgCanvas {
     this.undoMgr.addCommandToHistory(cmd)
   }
 
-  /** Re-append any defs elements referenced by elem (and its descendants) that were previously removed */
+  /**
+   * Re-append every removed def that elem or its descendants use, and what those defs use in turn.
+   * Saving removes unused defs, so this must find uses the way {@link findUnusedDefs} does.
+   */
   restoreRefElements (elem: Element): void {
-    const attrs: Record<string, string | null> = {}
-    refAttrs.forEach((item, _) => {
-      attrs[item] = elem.getAttribute(item)
-    })
-    Object.values(attrs).forEach(val => {
-      if (val?.startsWith('url(')) {
-        const urlRef = getUrlFromAttr(val)
-        if (!urlRef) return
-        const id = urlRef.slice(1)
-        const ref = getElement(id)
-        if (!ref) {
-          findDefs().append(this.removedElements[id] as Node)
-          delete this.removedElements[id]
+    // Which removed def holds an id, for the ids that are not a def's own. Read once, when first needed.
+    let holders: Map<string, string> | undefined
+    const findHolder = (id: string): string | undefined => {
+      if (!holders) {
+        holders = new Map()
+        for (const [key, def] of Object.entries(this.removedElements)) {
+          for (const inner of def.querySelectorAll('[id]')) {
+            if (!holders.has(inner.id)) holders.set(inner.id, key)
+          }
         }
       }
-    })
-    const childs = elem.getElementsByTagName('*')
-
-    if (childs.length) {
-      for (let i = 0, l = childs.length; i < l; i++) {
-        this.restoreRefElements(childs[i] as Element)
+      return holders.get(id)
+    }
+    const pending = [elem]
+    for (const root of pending) {
+      for (const id of [root, ...root.querySelectorAll('*')].flatMap(getUsedIds)) {
+        if (!id || getElement(id)) continue
+        const key = Object.hasOwn(this.removedElements, id) ? id : findHolder(id)
+        const def = key === undefined ? undefined : this.removedElements[key]
+        if (key === undefined || !def) continue
+        findDefs().append(def)
+        delete this.removedElements[key]
+        pending.push(def)
       }
     }
   }

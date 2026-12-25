@@ -56,7 +56,7 @@ export class SeSvgSourceEditorDialog extends LitElement {
 
     #tool_source_back {
       text-align: left;
-      height: 30px;
+      min-height: 30px;
     }
 
     #tool_source_save {

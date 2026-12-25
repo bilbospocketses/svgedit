@@ -23,6 +23,82 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The image installs only the packages the server needs, the same ones as the Windows and Linux packages.
 - The server refuses to start with API handlers while its Host header check is off, as in the image.
 
+### Security (references to other files -- 2026-12-24)
+
+- Opening a drawing no longer fetches another file through a paint, filter, marker, mask or clip path,
+  however the reference is written. Attributes, inline styles, `<style>` and `@import` are covered.
+  An `<image>` with a web address still loads its picture, as before.
+- The editor's background color no longer accepts a reference to another file, however it is written.
+
+### Fixed (defs lost on save -- 2026-12-24)
+
+- Saving keeps a gradient, filter, marker or symbol that only the drawing's root element uses. It used
+  to delete them from the open drawing too. The same goes for one that only a `<style>` rule or an
+  inline style in the open drawing uses, but opening a file still drops such a reference first.
+- Saving also keeps an unused symbol that holds a gradient or shape used elsewhere in the drawing.
+- Saving keeps an `<svg>` nested in a symbol, group, pattern or mask. An imported file with one used
+  to lose that artwork from both the open drawing and the saved file, and undo could not restore it.
+- Saving keeps a def whose reference is escaped or percent-encoded, such as `url(#a\:b)` or
+  `url(#a%20b)`. References are now read the way browsers read them.
+- Import, paste, ungroup, clip paths, blur, markers and the gradient editor read them the same way.
+  An imported shape kept the old reference and lost its fill, and the editor showed white.
+- Undo after a save, flips and path edits read them that way too.
+- An imported shape keeps every filter in its list, and the color to fall back on after a gradient.
+  Only the first reference used to stay.
+- Importing a drawing with an id or a reference named `constructor` no longer fails.
+- Blur works on a shape whose id holds a space or another character that a `url()` has to encode.
+- Saving scans the drawing once, however many unused defs refer to each other. One call to
+  `removeUnusedDefElems()` now removes them all; it used to take one call per link in the chain.
+- Opening and saving stay fast on a drawing with a very long run of blanks inside a reference or a text,
+  and opening stays fast when very many shapes share one gradient.
+
+### Fixed (markers -- 2026-12-24)
+
+- Choosing another marker, or none, for one line no longer takes an arrowhead away from the other
+  lines that share it, as they do in drawings from Inkscape.
+- Undo brings back the marker the line had before. Choosing none had no undo step at all, so undo
+  took back whatever came before it.
+
+### Fixed (lost gradient edits -- 2026-12-24)
+
+- Changing only a gradient's spread method, angle or ellipticity now applies. The editor used to
+  reuse the old gradient, because it compared only the coordinates and stops.
+- OK in the gradient editor keeps a loaded gradient exactly as it was, unless the gradient itself
+  was edited. That includes what the editor cannot show, such as a transform on a linear gradient.
+
+### Fixed (undo after a save -- 2026-12-24)
+
+- Undo and redo bring back the gradient, filter, marker or symbol an attribute refers to, after a
+  save dropped it as unused. Changing a gradient fill to a plain color no longer loses the gradient.
+- Undoing a delete after saving or viewing the source brings back everything the shape needs: the
+  symbol it draws, its gradient, and any gradient that one builds on.
+- Undoing the delete of a shape whose gradient is missing no longer adds the text "undefined" to
+  the drawing.
+
+### Fixed (loaded gradients in the gradient editor -- 2026-12-24)
+
+- Editing a loaded gradient changes only what was edited. The editor used to rebuild the gradient,
+  which dropped a linear gradient's transform and turned named stop colors black.
+- A radial gradient that takes its stops from a linear one, as Inkscape writes them, keeps its colors.
+- The editor reads percentages, named colors and inline stop styles, and its preview now draws the
+  focus point and the transform.
+
+### Fixed (source dialog buttons -- 2026-12-24)
+
+- Apply Changes and Cancel stay clear of the text box when a label needs a second line, as it does
+  with a wide font or in a narrow window. The text box used to cover part of the buttons.
+
+### Fixed (missing image at startup -- 2026-12-24)
+
+- The editor no longer requests `./images/` with no file name at startup, which returned a 404. The
+  rectangle and ellipse tool buttons asked for their icon before they knew its name.
+
+### Changed (gradient and color pickers -- 2026-12-24)
+
+- Dragging a marker or a stop in the gradient editor redraws it at most once per frame. The
+  position where the pointer is released is always the one applied.
+- The color picker no longer creates about 2 MB of temporary data each time it redraws its color
+  map in the hue, saturation, value and alpha modes. The colors it draws are unchanged.
 ### Added (Windows and Linux packages -- 2026-12-24)
 
 - svgedit now builds as a Windows MSI, a Windows portable ZIP and a Linux AppImage. Each one
@@ -70,14 +146,58 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Changed (vite 8, vitest 5, jsdom 31 -- 2026-12-24)
 
 - The editor builds with vite 8. `Editor.js` is about a third smaller, `iife-Editor.js` about half.
+- `Editor.js` and `iife-Editor.js` keep the license notices of the libraries in them, which
+  vite 8 drops by default. `THIRD-PARTY-NOTICES.md` has the license texts of the bundled
+  libraries that carry no notice there.
 - The unit suite runs on vitest 5 and jsdom 31.2. jsdom 31.3 waits for the next vitest release.
-- Undo commands name their own type. The undo handler read class names, which vite 8 shortens,
-  so undo would have stopped restoring the canvas size and the layer list.
+
+### Fixed (undo in the built editor -- 2026-12-24)
+
+- Undo restores the canvas size, the layer list and blur positions again. The undo handler
+  compared class names, which the build shortens, so those steps never ran.
+- Undoing and redoing a move or an alignment puts every line and styled part of a text back
+  exactly. Parts with their own position used to stay where the move had put them.
+- Undo and redo of a layer or document title change keep the current layer, so the next shape
+  does not land in the top one. If the step removes the current layer, the top one takes over.
+- Pasting a deeply nested group, or undoing its deletion, no longer takes twice as much work
+  for each level of nesting.
 
 ### Fixed (flip buttons -- 2026-12-24)
 
 - Flip Horizontal mirrors left to right only. It used to flip top to bottom as well.
 - Flip Vertical mirrors top to bottom. It used to do nothing.
+- Dragged, rotated, scaled and grouped shapes flip in place, as seen on screen. They used
+  to jump sideways, distort or flip along the wrong axis.
+- Flipping a rotated shape reverses the sign of its angle, and the angle field shows it.
+  Flipping the same way twice restores the original.
+- Text, images and groups hold a flip in a `matrix()` transform. So do shapes with a clip
+  path, a mask, a filter, markers, a dashed stroke, or a fill or stroke that cannot be
+  mirrored by itself, also when these come from a style or a group.
+- Undoing a flip, or a resize that turned a shape over, brings back its gradient fill and
+  stroke, also after a save. Redo brings back the mirrored ones.
+
+### Fixed (moving shapes and editing paths -- 2026-12-24)
+
+- Each arrow-key press moves a path by the full step. After the first press, the next ones
+  used to start again from the original position.
+- A reopened drawing's paths can be edited point by point again. The editor saves paths
+  with relative commands, and opening one left them relative, which put the grips in the
+  wrong places. Opening a drawing makes them absolute.
+- Opening a path for point editing reads its points again. After an undo or redo it could
+  show old ones, and moving one of those saved an open path with a line to 0,0.
+- Undoing an arrow-key move keeps the rotation or flip a shape had before the move.
+- A tilted shape from an ungrouped mirrored group keeps its tilt when it is moved with the
+  arrow keys or aligned. It used to turn the other way.
+- Rotated shapes with a second transform, such as `translate()` before the rotation, no
+  longer jump when they are moved that way.
+- Undoing a resize keeps the flip or move a shape had before it. Undoing a drag of several
+  shapes gives each one its own transform back.
+- Letting go of a dragged shape outside the canvas ends the drag, and undo takes it back. The
+  shape used to follow the mouse until the next click.
+- Selecting shapes with a rubber band no longer adds an undo step. Undoing that step took
+  away their rotation.
+- A path with relative, horizontal, vertical or arc segments keeps its shape when a
+  rotation or skew is written into its points.
 
 ### Changed (TypeScript 7 and dependency updates -- 2026-12-24)
 
@@ -92,6 +212,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Every open `npm audit` finding is cleared, including minimatch, `@vitest/mocker`,
   nanoid, parse5 and semver. A katex override covers the one its parent still pins.
+- Four dependency overrides are gone. `glob` and `ws` matched nothing, and markdownlint-cli2
+  now gets the `js-yaml` 5 and `markdown-it` 15 it asks for.
 
 ### Fixed (tests -- SVGMatrix stand-in flips -- 2026-12-24)
 
