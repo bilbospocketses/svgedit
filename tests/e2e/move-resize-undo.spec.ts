@@ -1,5 +1,6 @@
 import { test, expect } from './fixtures.js'
-import { visitAndApproveStorage } from './helpers.js'
+import { openEmbedHost } from './embed-helpers.js'
+import { setSvgSource, visitAndApproveStorage } from './helpers.js'
 import {
   distance, drag, expectDrawn, flip, load, mirror, outlines, redo, select, shift, undo, visualCenter
 } from './outlines.js'
@@ -39,6 +40,29 @@ async function resize (page: Page) {
   await page.mouse.move(x + 20, y + 12, { steps: 3 })
   await page.mouse.move(x + 40, y + 25, { steps: 3 })
   await page.mouse.up()
+}
+
+const middleOf = async (page: Page, selector: string) => {
+  const box = (await page.locator(selector).boundingBox())!
+  return [Math.round(box.x + box.width / 2), Math.round(box.y + box.height / 2)] as const
+}
+
+/** Presses on `t`, moves it by 60, 40 px and lets go in the middle of something outside the canvas. */
+async function dragOut (page: Page, target = '#tools_left', beforeRelease?: () => Promise<void>) {
+  const [x, y] = await middleOf(page, '#t')
+  await page.mouse.move(x, y)
+  await page.mouse.down()
+  await page.mouse.move(x + 60, y + 40, { steps: 4 })
+  await beforeRelease?.()
+  await page.mouse.move(...await middleOf(page, target))
+  await page.mouse.up()
+}
+
+/** Moves the mouse, no button down, over the canvas. */
+async function crossCanvas (page: Page) {
+  const [x, y] = await middleOf(page, '#workarea')
+  await page.mouse.move(x - 80, y - 60)
+  await page.mouse.move(x + 80, y + 60, { steps: 5 })
 }
 
 test.describe('Moving, resizing and undo', () => {
@@ -228,6 +252,207 @@ test.describe('Moving, resizing and undo', () => {
     for (const [i, id] of ids.entries()) {
       await expectDrawn(page, shift(start[i]!, 50 / zoom, 20 / zoom), `redo ${id}`, id)
     }
+  })
+
+  for (const [name, before] of Object.entries({
+    // Let go on the very pixel it was pressed on, so nothing counts as moved.
+    'a click that wobbled': async (page: Page, x: number, y: number) => {
+      await page.mouse.move(x + 2, y + 1)
+      await page.mouse.move(x, y)
+      await page.mouse.up()
+    },
+    // That release ends the drag. The mouse then comes back, no button down, for the next one.
+    'a drag released outside the canvas': async (page: Page, x: number, y: number) => {
+      await page.mouse.move(x + 30, y + 10, { steps: 3 })
+      const tools = (await page.locator('#tools_left').boundingBox())!
+      await page.mouse.move(tools.x + tools.width / 2, tools.y + tools.height / 2)
+      await page.mouse.up()
+      await page.mouse.move(x + 40, y + 30, { steps: 3 })
+    }
+  })) {
+    test(`undoing a drag of two shapes brings both back after ${name}`, async ({ page }) => {
+      await load(page, `${SHAPES.rect}<rect id="other" x="200" y="250" width="100" height="40" ${PAINT}/>`)
+      const ids = ['t', 'other']
+      const drawn = () => Promise.all(ids.map(id => outlines(page, id)))
+      const middle = async () => {
+        const box = (await page.locator('#t').boundingBox())!
+        return [Math.round(box.x + box.width / 2), Math.round(box.y + box.height / 2)] as const
+      }
+      await select(page, ids)
+      const pressed = await middle()
+      await page.mouse.move(...pressed)
+      await page.mouse.down()
+      await before(page, ...pressed)
+
+      const start = await drawn()
+      const [x, y] = await middle()
+      await page.mouse.move(x, y)
+      await page.mouse.down()
+      await page.mouse.move(x + 25, y + 10, { steps: 3 })
+      await page.mouse.move(x + 50, y + 20, { steps: 3 })
+      await page.mouse.up()
+      const zoom = await page.evaluate(() => window.svgEditor.svgCanvas.getZoom())
+      for (const [i, id] of ids.entries()) {
+        await expectDrawn(page, shift(start[i]!, 50 / zoom, 20 / zoom), `drag ${id}`, id)
+      }
+      await undo(page)
+      for (const [i, id] of ids.entries()) await expectDrawn(page, start[i]!, `undo ${id}`, id)
+    })
+  }
+
+  test('undo brings back shapes that joined the selection in mid-drag', async ({ page }) => {
+    const transforms: Record<string, string | null> = { t: null, plain: null, moved: 'translate(10 20)', tilted: 'rotate(30 250 370)' }
+    await load(page, `${SHAPES.rect}
+      <rect id="plain" x="400" y="150" width="60" height="40" ${PAINT}/>
+      <rect id="moved" x="200" y="250" width="100" height="40" ${PAINT} transform="${transforms.moved}"/>
+      <rect id="tilted" x="200" y="350" width="100" height="40" ${PAINT} transform="${transforms.tilted}"/>`)
+    const ids = Object.keys(transforms)
+    const drawn = () => Promise.all(ids.map(id => outlines(page, id)))
+    const undoSize = () => page.evaluate(() => window.svgEditor.svgCanvas.undoMgr.getUndoStackSize())
+    await select(page)
+    const start = await drawn()
+    const steps = await undoSize()
+
+    const [x, y] = await middleOf(page, '#t')
+    await page.mouse.move(x, y)
+    await page.mouse.down()
+    await page.mouse.move(x + 25, y + 10, { steps: 3 })
+    await page.keyboard.press('ControlOrMeta+a')
+    await page.mouse.move(x + 50, y + 20, { steps: 3 })
+    await page.mouse.up()
+    const moved = await drawn()
+    expect(await undoSize()).toBe(steps + 1)
+
+    await undo(page)
+    for (const [i, id] of ids.entries()) {
+      await expectDrawn(page, start[i]!, `undo ${id}`, id)
+      expect(await transformOf(page, id), `undo ${id}`).toBe(transforms[id])
+    }
+    await redo(page)
+    const zoom = await page.evaluate(() => window.svgEditor.svgCanvas.getZoom())
+    for (const [i, id] of ids.entries()) {
+      expect(distance(moved[i]!, shift(start[i]!, 50 / zoom, 20 / zoom)), `drag ${id}`).toBeLessThan(1)
+      await expectDrawn(page, moved[i]!, `redo ${id}`, id)
+    }
+  })
+
+  test('a drag released outside the canvas ends there, with an undo step of its own', async ({ page }) => {
+    await load(page, SHAPES.rect!)
+    await select(page)
+    const start = await outlines(page)
+    await dragOut(page)
+    const dropped = await outlines(page)
+    expect(distance(dropped, start), 'it moved').toBeGreaterThan(20)
+    await crossCanvas(page)
+    await expectDrawn(page, dropped, 'the mouse back over the canvas')
+
+    await drag(page)
+    const zoom = await page.evaluate(() => window.svgEditor.svgCanvas.getZoom())
+    const moved = shift(dropped, 50 / zoom, 20 / zoom)
+    await expectDrawn(page, moved, 'second drag')
+    await undo(page)
+    await expectDrawn(page, dropped, 'first undo')
+    await undo(page)
+    await expectDrawn(page, start, 'second undo')
+    await redo(page)
+    await expectDrawn(page, dropped, 'first redo')
+    await redo(page)
+    await expectDrawn(page, moved, 'second redo')
+  })
+
+  test('a shape selected after a drag was released outside the canvas stays put', async ({ page }) => {
+    await load(page, `${SHAPES.rect}<rect id="other" x="200" y="250" width="100" height="40" ${PAINT}/>`)
+    await select(page)
+    await dragOut(page)
+    await page.keyboard.press('ControlOrMeta+a')
+    expect(await page.evaluate(() => window.svgEditor.svgCanvas.getSelectedElements().map(elem => elem?.id).sort()))
+      .toEqual(['other', 't'])
+    const [t, other] = [await outlines(page), await outlines(page, 'other')]
+    await crossCanvas(page)
+    await expectDrawn(page, t, 't')
+    await expectDrawn(page, other, 'other', 'other')
+  })
+
+  for (const [name, interrupt] of Object.entries({
+    Escape: (page: Page) => page.keyboard.press('Escape'),
+    'a touch that is taken away': (page: Page) => page.locator('#t').evaluate((target) => {
+      const { x, y } = target.getBoundingClientRect()
+      const touch = { target, clientX: x, clientY: y, screenX: x, screenY: y }
+      target.dispatchEvent(Object.assign(
+        new Event('touchcancel', { bubbles: true, cancelable: true }), { changedTouches: [touch] }
+      ))
+    })
+  })) {
+    test(`a drag is over after ${name} and a release outside the canvas`, async ({ page }) => {
+      await load(page, SHAPES.rect!)
+      await select(page)
+      const start = await outlines(page)
+      await dragOut(page, '#tools_left', () => interrupt(page))
+      const dropped = await outlines(page)
+      expect(distance(dropped, start), 'it moved').toBeGreaterThan(20)
+      await crossCanvas(page)
+      await expectDrawn(page, dropped, 'the mouse back over the canvas')
+      await undo(page)
+      await expectDrawn(page, start, 'undo')
+    })
+  }
+
+  test('a drag released on a layer name does not pick that layer', async ({ page }) => {
+    await page.locator('div#sidepanel_handle').first().click()
+    await setSvgSource(page, `<svg width="640" height="480" xmlns="http://www.w3.org/2000/svg">
+      <g class="layer"><title>Back</title></g><g class="layer"><title>Front</title>${SHAPES.rect}</g></svg>`)
+    const back = page.locator('#layerlist td.layername', { hasText: 'Back' })
+    await expect(back).toBeVisible()
+    await back.evaluate((name) => { name.id = 'back' })
+    await select(page)
+    const start = await outlines(page)
+    await dragOut(page, '#back')
+    expect(distance(await outlines(page), start), 'it moved').toBeGreaterThan(20)
+    expect(await page.evaluate(() => {
+      const { svgCanvas } = window.svgEditor
+      return [svgCanvas.getCurrentDrawing().getCurrentLayerName(), ...svgCanvas.getSelectedElements().map(elem => elem?.id)]
+    })).toEqual(['Front', 't'])
+    await undo(page)
+    await expectDrawn(page, start, 'undo')
+
+    await back.click()
+    expect(await page.evaluate(() => window.svgEditor.svgCanvas.getCurrentDrawing().getCurrentLayerName())).toBe('Back')
+  })
+
+  test('a drag in an embedded editor ends when it is released on the page around it', async ({ page }) => {
+    await openEmbedHost(page, { editorSrc: '/index.html?embed=1&chrome=full' })
+    const editor = page.frameLocator('#svge')
+    await editor.locator('body').evaluate((_body, rect) => {
+      const { svgCanvas } = window.svgEditor
+      window.svgEditor.setConfig({ gridSnapping: false })
+      svgCanvas.setSvgString(`<svg width="640" height="480" xmlns="http://www.w3.org/2000/svg"><g class="layer">
+        <title>Layer 1</title>${rect}</g></svg>`)
+      window.svgEditor.updateCanvas(true) // scrolls the drawing into view, for the mouse to reach it
+      svgCanvas.selectOnly([document.getElementById('t')!], true)
+    }, SHAPES.rect!)
+    const undoSize = () => editor.locator('body').evaluate(() => window.svgEditor.svgCanvas.undoMgr.getUndoStackSize())
+    const steps = await undoSize()
+    const shape = editor.locator('#t')
+    const place = async () => {
+      const { x, y } = (await shape.boundingBox())!
+      return [Math.round(x), Math.round(y)]
+    }
+    const [box, around] = [(await shape.boundingBox())!, (await page.locator('#log').boundingBox())!]
+    const [x, y] = [box.x + box.width / 2, box.y + box.height / 2]
+    const start = await place()
+    await page.mouse.move(x, y)
+    await page.mouse.down()
+    await page.mouse.move(x + 40, y + 30, { steps: 4 })
+    await page.mouse.move(around.x + around.width / 2, around.y + around.height / 2)
+    await page.mouse.up()
+    expect(await undoSize()).toBe(steps + 1)
+    const dropped = await place()
+    expect(dropped).not.toEqual(start)
+    await page.mouse.move(x - 60, y - 40)
+    await page.mouse.move(x + 60, y + 90, { steps: 4 })
+    expect(await place()).toEqual(dropped)
+    await editor.locator('body').evaluate(() => { window.svgEditor.svgCanvas.undoMgr.undo() })
+    expect(await place()).toEqual(start)
   })
 
   test('selecting shapes with a rubber band changes nothing that undo could take back', async ({ page }) => {
