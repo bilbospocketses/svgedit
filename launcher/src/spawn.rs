@@ -1,6 +1,6 @@
 use anyhow::{bail, Context, Result};
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command};
+use std::process::{Child, Command, Stdio};
 
 #[cfg(windows)]
 pub const NODE_BIN: &str = "node.exe";
@@ -10,8 +10,9 @@ pub const NODE_BIN: &str = "node";
 #[cfg(windows)]
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
-/// Resolve the Node binary: `<deps>/node/bin/<bin>` -> `<deps>/node/<bin>` ->
-/// `<exe_dir>/seed/node/bin/<bin>` -> `<exe_dir>/seed/node/<bin>` -> error.
+/// Resolve the Node binary: the one that ships with the app, in `<exe_dir>/seed/node/bin` or
+/// `<exe_dir>/seed/node`. `deps_path` is SVGEDIT_DEPS_PATH, and its `node/bin` and `node`
+/// come first when it is set.
 pub fn resolve_node_with(deps_path: Option<&str>, exe_dir: &Path) -> Result<PathBuf> {
     if let Some(deps) = deps_path {
         let c = Path::new(deps).join("node").join("bin").join(NODE_BIN);
@@ -32,8 +33,9 @@ pub fn resolve_node_with(deps_path: Option<&str>, exe_dir: &Path) -> Result<Path
         return Ok(seed);
     }
     bail!(
-        "Node not found. Set SVGEDIT_DEPS_PATH or place a Node binary at {:?}",
-        seed
+        "Node not found at {:?}. Install svgedit again, or set SVGEDIT_DEPS_PATH to a folder that has node/{}",
+        seed,
+        NODE_BIN
     )
 }
 
@@ -48,19 +50,23 @@ pub fn resolve_server_entry_with(exe_dir: &Path) -> Result<PathBuf> {
 }
 
 /// Spawn the Node server with a hidden console (Windows). The child reads
-/// `SVGEDIT_DATA_ROOT`; it picks + persists its own port. No DEPS_PATH (svgedit
-/// has no DependencyManager) and no browser env (browser-open is launcher-side).
-pub fn spawn_server(deps_path: &Path, data_root: &Path) -> Result<Child> {
+/// `SVGEDIT_DATA_ROOT`; it picks its own port and prints it, so its output is piped (see
+/// `server_port`). No DEPS_PATH (svgedit has no DependencyManager) and no browser env
+/// (browser-open is launcher-side).
+pub fn spawn_server(deps_path: Option<&Path>, data_root: &Path) -> Result<Child> {
     let exe = std::env::current_exe()?;
     let work_dir = exe.parent().context("exe has no parent dir")?.to_path_buf();
-    let deps_str = deps_path.to_str().context("deps_path is not valid UTF-8")?;
-    let node = resolve_node_with(Some(deps_str), &work_dir)?;
+    let deps_str = deps_path
+        .map(|deps| deps.to_str().context("deps_path is not valid UTF-8"))
+        .transpose()?;
+    let node = resolve_node_with(deps_str, &work_dir)?;
     let entry = resolve_server_entry_with(&work_dir)?;
 
     let mut cmd = Command::new(&node);
     cmd.arg(&entry)
         .current_dir(&work_dir)
-        .env("SVGEDIT_DATA_ROOT", data_root);
+        .env("SVGEDIT_DATA_ROOT", data_root)
+        .stdout(Stdio::piped());
 
     #[cfg(windows)]
     {

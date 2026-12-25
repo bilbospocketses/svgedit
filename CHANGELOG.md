@@ -7,6 +7,43 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added (Windows and Linux packages -- 2026-12-24)
+
+- svgedit now builds as a Windows MSI, a Windows portable ZIP and a Linux AppImage. Each one
+  carries its own Node, so nothing else needs to be installed.
+- The MSI installs for all users, in `C:\Program Files\SvgEdit`. The AppImage starts on systems
+  without libfuse2, such as current Ubuntu, Fedora and Arch.
+- The app has an icon, drawn from the editor's logo.
+
+### Changed (Windows install folder -- 2026-12-24)
+
+- The install folder stays writable by administrators only, and the app keeps nothing there.
+- `release.yml` installs the MSI it built, starts the app and checks who can write to the folder. It
+  also checks that the app runs its own Node.
+
+### Changed (Node and the port -- 2026-12-24)
+
+- The app always runs the Node that ships with it, unless `SVGEDIT_DEPS_PATH` names a folder with
+  another one.
+- The app also starts when it cannot save its port, such as for a second account on a Windows
+  computer. The browser opens the port the app's own server reports, not the saved one.
+
+### Added (release pipeline -- 2026-12-24)
+
+- Merging a PR labeled `release:beta` or `release:stable` opens the version bump PR, tags its
+  merge, builds the packages and publishes the GitHub release.
+- Only the merge of the bump PR itself is tagged, not another PR with the same title.
+- `auto-release.yml` can be run by hand to release one exact version, as long as it is newer.
+- When two releases are asked for at once, the newer version goes out with the changes of both.
+- Publishing an older release late leaves GitHub's "Latest" mark on the newer one.
+- A release has `SHA256SUMS` and build attestations. The packages are not code-signed.
+- The release scripts check every program they download against a pinned SHA-256 before it runs or
+  is packaged. vpk is installed from its checked package for each build.
+- The Linux update package holds the same AppImage as the release, and the build checks that.
+- `release.yml` can also be run by hand from any branch. It then builds everything and publishes
+  nothing.
+- `docs/RELEASING.md` covers the flow, the one-time setup and what to do when a release fails.
+
 ### Added (version scripts -- 2026-12-24)
 
 - `npm run version:bump` sets the app's version everywhere and dates the Unreleased notes.

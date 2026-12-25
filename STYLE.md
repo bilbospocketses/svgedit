@@ -279,7 +279,7 @@ Honor system primary. Tooling catches markdown-formatting drift on files we choo
 
 - **markdownlint-cli2** — style rules in `.markdownlint.jsonc`; runner globs in
   `.markdownlint-cli2.jsonc` (the authoritative scope list). Covers the fork's top-level
-  Markdown docs and `docs/tutorials/*.md`; `node_modules/`, `dist/`, and `docs/superpowers/**`
+  Markdown docs, `docs/RELEASING.md` and `docs/tutorials/*.md`; `node_modules/`, `dist/`, and `docs/superpowers/**`
   are excluded.
 - **eslint** — existing config covers TS/JS line length and comment formatting.
 - **hex-guard** — `scripts/check-no-raw-hex.mjs` (run as `npm run lint:hex`) fails on raw
