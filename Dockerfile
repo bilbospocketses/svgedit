@@ -54,7 +54,7 @@ RUN npm ci --ignore-scripts \
 
 COPY --from=build /src/dist/editor dist/editor
 COPY --from=build /src/dist/server dist/server
-COPY LICENSE LICENSE-MIT.txt THIRD-PARTY-NOTICES.md ./
+COPY LICENSE LICENSE-MIT.txt AUTHORS THIRD-PARTY-NOTICES.md ./
 
 RUN install --directory --owner=node --group=node /data
 

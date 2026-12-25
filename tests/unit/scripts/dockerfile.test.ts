@@ -6,6 +6,7 @@ import { tmpdir } from 'node:os'
 import { join, matchesGlob } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { describe, expect, it } from 'vitest'
+import { NOTICES } from '../../../scripts/release/stage.js'
 
 const read = (file: string): string => readFileSync(new URL(`../../../${file}`, import.meta.url), 'utf8')
 const linesOf = (text: string): string[] => text.split('\n').filter(line => line.trim() !== '' && !line.startsWith('#'))
@@ -30,9 +31,15 @@ it('keeps apt-get from asking questions, during the build only', () => {
   expect([...only('ENV'), ...only('ARG')].join('\n')).not.toContain('DEBIAN_FRONTEND')
 })
 
+const last = instructions.findLastIndex(line => line.startsWith('FROM '))
+const runtime = instructions.slice(last)
+
+// LICENSE-MIT.txt names its copyright holders by pointing to AUTHORS.
+it('ships the same license texts as the desktop packages, and what they refer to', () => {
+  expect(runtime).toContain(`COPY ${NOTICES.join(' ')} ./`)
+})
+
 describe('the packages in the runtime image', () => {
-  const last = instructions.findLastIndex(line => line.startsWith('FROM '))
-  const runtime = instructions.slice(last)
   const [, script = '', folder = ''] = /\bnode (\S+) --manifests (\S+)/.exec(instructions.slice(0, last).join('\n')) ?? []
 
   it('are installed from the manifests the build stage writes, never from the repo\'s own', () => {
@@ -122,7 +129,7 @@ describe('the pull requests that build the image', () => {
     const files = execFileSync('git', ['-C', root, 'ls-files', '-z'], { encoding: 'utf8' }).split('\0').filter(file => file !== '')
     expect(files.filter(file => !ignored(file) && !starts(file))).toEqual([
       '.editorconfig', '.gitattributes', '.gitignore', '.markdownlint-cli2.jsonc', '.markdownlint.jsonc', '.npmignore',
-      'AUTHORS', 'eslint.config.js', 'playwright.config.mjs'
+      'eslint.config.js', 'playwright.config.mjs'
     ])
   })
 })
@@ -135,7 +142,7 @@ describe('.dockerignore', () => {
   it.each([
     'package.json', 'package-lock.json', 'packages/svgcanvas/package.json', 'src/server/index.ts', 'scripts/copy-static.ts',
     'scripts/version.ts', 'scripts/release/stage.ts', 'scripts/release/product.ts', 'scripts/release/seed-node.ts', 'scripts/release/download.ts',
-    'tests/e2e/fixtures/embed-host.html', 'LICENSE', 'LICENSE-MIT.txt', 'THIRD-PARTY-NOTICES.md'
+    'tests/e2e/fixtures/embed-host.html', 'LICENSE', 'LICENSE-MIT.txt', 'AUTHORS', 'THIRD-PARTY-NOTICES.md'
   ])('sends %s', path => {
     expect(ignored(path)).toBe(false)
   })

@@ -106,7 +106,8 @@ export interface StageOptions {
   seed: (dest: string) => Promise<void>
 }
 
-const NOTICES = ['LICENSE', 'LICENSE-MIT.txt', 'AUTHORS', 'THIRD-PARTY-NOTICES.md']
+/** The license texts and what they refer to. The Docker image ships them too. */
+export const NOTICES: readonly string[] = ['LICENSE', 'LICENSE-MIT.txt', 'AUTHORS', 'THIRD-PARTY-NOTICES.md']
 
 export async function stage ({ root, stageDir, platform, target, install, seed }: StageOptions): Promise<void> {
   const exe = exeName(platform)

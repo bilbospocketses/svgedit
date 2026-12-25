@@ -28,6 +28,18 @@ function parse (tag: string): Release | undefined {
   return version === undefined ? undefined : { version, channel: beta === undefined ? 'stable' : 'beta' }
 }
 
+function releaseOf (tag: string): Release {
+  const release = parse(tag)
+  if (release === undefined) throw new Error(`not a release tag: "${tag}" (expected v1.2.3 or v1.2.3-beta.4)`)
+  return release
+}
+
+/** The version's own tag on every registry. Unlike a channel's names, it belongs to one release only. */
+export function versionTags (releaseTag: string): string[] {
+  const { version } = releaseOf(releaseTag)
+  return IMAGES.map(image => `${image}:${version}`)
+}
+
 export interface DockerTags {
   /** The full image references to publish. */
   tags: string[]
@@ -40,8 +52,7 @@ export interface DockerTags {
  * has no newer release of that channel: an older release can be published again later.
  */
 export function dockerTags (releaseTag: string, gitTags: string[]): DockerTags {
-  const own = parse(releaseTag)
-  if (own === undefined) throw new Error(`not a release tag: "${releaseTag}" (expected v1.2.3 or v1.2.3-beta.4)`)
+  const own = releaseOf(releaseTag)
   const versions = gitTags.filter(tag => tag.startsWith('v')).map(parse)
     .flatMap(release => release?.channel === own.channel ? [release.version] : [])
   const newest = versions.reduce((best, version) => compareVersions(version, best) > 0 ? version : best, own.version)

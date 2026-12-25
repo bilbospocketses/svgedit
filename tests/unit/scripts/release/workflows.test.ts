@@ -1,9 +1,9 @@
 // @vitest-environment node
 import { spawnSync } from 'node:child_process'
-import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { delimiter, join } from 'node:path'
-import { describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 
 const workflow = (name: string): string => readFileSync(new URL(`../../../../.github/workflows/${name}`, import.meta.url), 'utf8')
 /** One job's lines, without comments. */
@@ -52,20 +52,129 @@ describe('publishing the Docker image', () => {
     expect(values('LEFT')).toEqual(Array(2).fill('${{ steps.names.outputs.left }}'))
   })
 
-  /** Runs the last step's own script. Its `docker` is a stand-in that prints what follows a tag's "=". */
-  const check = (tags: string, left: string) => {
-    const [, script = ''] = /- name: Check every tag serves the same image\n(?: {8}\S.*\n)* {8}run: \|\n((?: {10}.*\n)+)/.exec(publish) ?? []
-    const dir = mkdtempSync(join(tmpdir(), 'svgedit-check-'))
-    try {
-      writeFileSync(join(dir, 'docker'), '#!/bin/sh\nfor last; do :; done\necho "${last#*=}"\n')
-      chmodSync(join(dir, 'docker'), 0o755)
-      const env = { ...process.env, PATH: `${dir}${delimiter}${process.env['PATH'] ?? ''}`, TAGS: tags, LEFT: left }
-      const { status, stdout } = spawnSync('bash', ['-e', '-c', script], { encoding: 'utf8', env })
-      return { status, stdout }
-    } finally {
-      rmSync(dir, { recursive: true, force: true })
-    }
+  const steps = (yaml: string): string[] => yaml.split(/^ {6}- /m).slice(1)
+  /** The one step of a job whose first line has `name`. */
+  const step = (yaml: string, name: string): string => {
+    const found = steps(yaml).filter(lines => (lines.split('\n')[0] ?? '').includes(name))
+    expect(found).toHaveLength(1)
+    return found[0] ?? ''
   }
+
+  it('publishes only after the checks, the build, the tests and the scan have passed', () => {
+    const image = job('image', text)
+    expect(publish).toMatch(/^ {4}needs: \[plan, image\]\n/m)
+    expect(image).toMatch(/^ {4}needs: plan\n/m)
+    expect(step(image, 'Test the image')).toMatch(/^.*\n {8}run: .* -- bash \.github\/scripts\/docker-smoke\.sh svgedit:ci\n\s*$/)
+    expect(step(image, 'Scan the image')).toMatch(/^.*\n {8}if: github\.event_name != 'pull_request'\n {8}run: .* -- bash \.github\/scripts\/docker-scan\.sh svgedit:ci\n\s*$/)
+  })
+
+  // setup-node caches npm's folder because package.json names npm. A job that installs nothing
+  // finishes first and saves an empty one, under the key the jobs that install restore.
+  it('saves no npm cache from a job that installs no packages', () => {
+    const names = [...text.slice(text.indexOf('\njobs:\n')).matchAll(/^ {2}([\w-]+):$/gm)].map(([, name = '']) => name)
+    expect(names).toEqual(['plan', 'image', 'publish'])
+    const setups = names.map(name => job(name, text)).filter(yaml => !/\bnpm (ci|i|install)\b/.test(yaml))
+      .flatMap(steps).filter(lines => lines.includes('uses: actions/setup-node@'))
+    expect(setups).toHaveLength(2)
+    expect(setups.filter(lines => !/^ {10}package-manager-cache: false$/m.test(lines))).toEqual([])
+  })
+
+  it('looks for the version after both logins and before publishing, in a dry run too', () => {
+    const order = ['Log in to GHCR', 'Log in to Docker Hub', 'Look for the version', 'Fetch both platforms', 'Publish every tag']
+      .map(name => steps(publish).indexOf(step(publish, name)))
+    expect(order).toEqual([...order].sort((a, b) => a - b))
+
+    const look = step(publish, 'Look for the version')
+    expect(look).toContain(' -- node scripts/docker-published.ts "$RELEASE" "$GITHUB_OUTPUT"\n')
+    expect(look).toContain('id: published\n')
+    expect(look).not.toMatch(/^ {8}(if|continue-on-error):/m)
+    expect(step(publish, 'Fetch both platforms')).toContain("if: steps.published.outputs.source == 'new-build'\n")
+    expect(step(publish, 'Publish every tag')).toContain('SOURCE: ${{ steps.published.outputs.source }}\n')
+  })
+
+  let dir: string
+  beforeEach(() => {
+    dir = realpathSync(mkdtempSync(join(tmpdir(), 'svgedit-publish-')))
+    mkdirSync(join(dir, 'bin'))
+    mkdirSync(join(dir, '.github', 'scripts'), { recursive: true })
+    // Runs the command, and keeps its output in the --log file, without watching it.
+    writeFileSync(join(dir, '.github', 'scripts', 'stall-watch.sh'), 'log=/dev/null\nwhile [ "$1" != -- ]; do if [ "$1" = --log ]; then log=$2; fi; shift; done\nshift\n"$@" > "$log" || exit\ncat "$log"\n')
+  })
+  afterEach(() => { rmSync(dir, { recursive: true, force: true }) })
+
+  /** Runs one publish step's own script as GitHub does, in a folder of its own with these stand-in programs. */
+  const run = (name: string, programs: Record<string, string>, env: Record<string, string>) => {
+    const [, script = ''] = /^ {8}run: \|\n((?: {10}.*\n)+)/m.exec(step(publish, name)) ?? []
+    expect(script).not.toBe('')
+    for (const [program, body] of Object.entries(programs)) {
+      writeFileSync(join(dir, 'bin', program), `#!/bin/sh\n${body}\n`)
+      chmodSync(join(dir, 'bin', program), 0o755)
+    }
+    const PATH = `${join(dir, 'bin')}${delimiter}${process.env['PATH'] ?? ''}`
+    const { status, stdout } = spawnSync('bash', ['-e', '-c', script], { encoding: 'utf8', cwd: dir, env: { ...process.env, PATH, ...env } })
+    return { status, stdout }
+  }
+
+  describe('the step that works out the names', () => {
+    const names = (node: string) => {
+      const output = join(dir, 'output')
+      writeFileSync(output, 'before=1\n')
+      const { status } = run('Work out the Docker tags', { node }, { RELEASE: 'v8.0.1', RUNNER_TEMP: dir, GITHUB_OUTPUT: output })
+      return { status, output: readFileSync(output, 'utf8') }
+    }
+
+    it('hands the script\'s two lines to the steps after it', () => {
+      expect(names('echo "tags=$*"; echo left=none')).toEqual({ status: 0, output: 'before=1\ntags=scripts/docker-tags.ts v8.0.1 origin\nleft=none\n' })
+    })
+
+    it('fails with the script, and hands on nothing', () => {
+      expect(names('echo "tags=a:1"; exit 1')).toEqual({ status: 1, output: 'before=1\n' })
+    })
+  })
+
+  describe('the step that publishes', () => {
+    const NEW = { amd64: `sha256:${'a'.repeat(64)}`, arm64: `sha256:${'b'.repeat(64)}` }
+    const PUBLISHED = `one/app@sha256:${'c'.repeat(64)}`
+
+    /** The arguments its `docker` got. Undefined when it never ran. */
+    const publishing = (event: string, env: { TAGS: string; SOURCE: string }) => {
+      const { status, stdout } = run('Publish every tag', { docker: 'printf "%s\\n" "$@" > docker-args' }, { GITHUB_EVENT_NAME: event, LEFT: '', ...env })
+      const args = join(dir, 'docker-args')
+      return { status, stdout, docker: existsSync(args) ? readFileSync(args, 'utf8').trimEnd().split('\n') : undefined }
+    }
+    const exported = (digests: Record<string, string>): void => {
+      for (const [arch, digest] of Object.entries(digests)) {
+        mkdirSync(join(dir, 'images', `image-${arch}`), { recursive: true })
+        writeFileSync(join(dir, 'images', `image-${arch}`, 'index.json'), JSON.stringify({ manifests: [{ digest }] }))
+      }
+    }
+    const create = ['buildx', 'imagetools', 'create', '--tag', 'one/app:8', '--tag', 'two/app:8']
+    const TAGS = 'one/app:8 two/app:8'
+
+    it.each([['push', []], ['workflow_dispatch', ['--dry-run']]])('makes one image of both platforms\' new builds on %s', (event, options) => {
+      exported(NEW)
+      const layouts = Object.entries(NEW).map(([arch, digest]) => `oci-layout://${dir}/images/image-${arch}@${digest}`)
+      expect(publishing(event, { TAGS, SOURCE: 'new-build' })).toMatchObject({ status: 0, docker: [...create, ...options, ...layouts] })
+    })
+
+    // The built images are not there: GitHub keeps them for 7 days only.
+    it.each([['push', []], ['workflow_dispatch', ['--dry-run']]])('copies the published image as it is on %s', (event, options) => {
+      expect(publishing(event, { TAGS, SOURCE: PUBLISHED })).toMatchObject({ status: 0, docker: [...create, ...options, '--prefer-index=false', PUBLISHED] })
+    })
+
+    it.each(['push', 'workflow_dispatch'])('stops without tags, or without a source, on %s', event => {
+      exported(NEW)
+      for (const env of [{ TAGS: '', SOURCE: 'new-build' }, { TAGS: ' ', SOURCE: PUBLISHED }, { TAGS, SOURCE: '' }, { TAGS, SOURCE: 'one/app:8' }]) {
+        const result = publishing(event, env)
+        expect(result).toMatchObject({ status: 1, docker: undefined })
+        expect(result.stdout).toContain('::error title=')
+      }
+    })
+  })
+
+  // Its `docker` prints what follows a tag's "=".
+  const check = (tags: string, left: string) =>
+    run('Check every tag serves the same image', { docker: 'for last; do :; done\necho "${last#*=}"' }, { TAGS: tags, LEFT: left })
 
   it('checks a version\'s tag alone, and says which names it left and why', () => {
     expect(check('a:8.0.1=sha256:1 b:8.0.1=sha256:1', 'stable, latest (v8.0.2 is newer)')).toEqual({

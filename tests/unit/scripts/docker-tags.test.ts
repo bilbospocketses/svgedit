@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
-import { IMAGES, dockerTags } from '../../../scripts/docker-tags.js'
+import { IMAGES, dockerTags, versionTags } from '../../../scripts/docker-tags.js'
 
 const SCRIPT = fileURLToPath(new URL('../../../scripts/docker-tags.ts', import.meta.url))
 const GHCR = 'ghcr.io/bilbospocketses/svgedit'
@@ -40,6 +40,12 @@ describe('dockerTags', () => {
     'v8.0.0-rc.1', 'v8.0.0-betamax', 'v8.0.0-beta.x', 'v8.0.0-alpha-beta.1', 'v08.0.1', 'v8.0.0-beta.01'
   ])('refuses %j', tag => {
     expect(() => dockerTags(tag, [])).toThrow('not a release tag')
+    expect(() => versionTags(tag)).toThrow('not a release tag')
+  })
+
+  it.each(['v8.0.1', '8.0.1', 'v8.0.0-beta.2'])('knows the version\'s own tag of %s from its channel\'s names', tag => {
+    const version = tag.replace('v', '')
+    expect(versionTags(tag)).toEqual([`${GHCR}:${version}`, `${HUB}:${version}`])
   })
 })
 

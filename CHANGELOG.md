@@ -15,6 +15,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   editor and passed a vulnerability scan. A beta never moves `latest` or `stable`.
 - Publishing an older release again gives it only its own version's tag. `latest`, `stable` and `beta`
   stay on the newer one.
+- A published version keeps its image. Publishing it again only adds the tags that are missing.
 - Run by hand, the workflow does all of that without publishing. On a PR that changes what the image
   is made from, it builds and tests the amd64 image.
 - `docker-images.json` lists every Docker image the code names and why. CI fails when one is missing.

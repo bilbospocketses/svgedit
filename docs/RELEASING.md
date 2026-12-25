@@ -138,8 +138,8 @@ after any change to `scripts/release/`, `launcher/` or the workflow. CI builds n
 run is the only check of the MSI and its install folder. Install the MSI on a clean Windows machine
 and start the AppImage on a clean Linux one.
 
-The Docker image has a dry run of its own. It builds, tests and scans both platforms, and lists the
-tags a release would publish:
+The Docker image has a dry run of its own. It builds, tests and scans both platforms, lists the tags
+a release would publish, and says whether a registry already has the version:
 
 ```bash
 gh workflow run docker-publish.yml --ref <branch>
@@ -186,8 +186,13 @@ with the newer version, betas included.
 The Docker image of an older release gets only its own version's tag. `stable` and `latest`, or
 `beta`, stay where they are as soon as git has a newer tag of the same channel, even if that
 version's image was never published. The log of the `Docker image` run says which names it left.
-Re-running all jobs of a run builds the image again, and the new one replaces the image already
-published under that version. Re-running only a failed publish job uses the image that was tested.
+
+A published version keeps its Docker image. Re-running its run only copies that image to the tags and
+the registry that miss it. New Debian fixes need a new version. The run stops when the two registries
+hold different images of the version, or when one of them gives no clear answer.
+
+Re-running only a failed publish job works for 7 days, the time GitHub keeps the built images. After
+that, use "Re-run all jobs".
 
 **A published release is bad.** Don't delete it, because some users already have it. Release a fix.
 To take the bad one out of the "Latest" spot until then:
@@ -198,13 +203,14 @@ gh release edit vX.Y.Z --prerelease
 
 ## Pinned versions
 
-Dependabot does not see these. Each is written in one place:
+Dependabot does not see these. Each is written only where the table says:
 
 | What | Where | How to update |
 | --- | --- | --- |
 | vpk, Velopack's packaging tool | `scripts/release/vpk.ts` | Match the `velopack` crate in `launcher/Cargo.lock`. A unit test fails when vpk is older than the crate. Take the hash as shown below |
 | Node | `scripts/release/seed-node.ts` | Take both hashes from `SHASUMS256.txt.asc` in `https://nodejs.org/dist/<version>/`, after checking its signature against [the release keys](https://github.com/nodejs/release-keys) |
 | AppImage runtime | `scripts/release/appimage-runtime.ts` | Use a dated release of [type2-runtime](https://github.com/AppImage/type2-runtime/releases), never `continuous`. Check `runtime-x86_64.sig` |
+| Grype, which scans the Docker image | `.github/scripts/docker-scan.sh` and `docker-images.json` | Pick one of [its releases](https://github.com/anchore/grype/releases). `docker buildx imagetools inspect` prints the digest of its image. Then do a dry run of the Docker image |
 
 A new vpk can change the MSI. Read its release notes, and do a dry run. To get its hash:
 
