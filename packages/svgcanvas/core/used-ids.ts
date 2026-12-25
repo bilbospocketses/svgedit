@@ -8,7 +8,7 @@
  */
 import { NS } from './namespaces.js'
 
-// CSS also reads an escaped name as `url`, such as `u\72l` or `\url`.
+// CSS reads the name `url` in capitals and with escaped letters too.
 const URL_NAME = [['u', '[57]5'], ['r', '[57]2'], ['l', '[46]c']]
   .map(([letter, hex]) => `(?:\\\\?${letter}|\\\\0{0,4}${hex}(?:\\r\\n|\\s)?)`).join('')
 // Quotes, escapes and a missing `)` follow CSS; the `g` flag finds every value in a list. The groups

@@ -259,7 +259,7 @@ describe('dropXMLInternalSubset — billion-laughs guard (#38)', () => {
 })
 
 describe('sanitizeSvg — url() to another file, however the name is written', () => {
-  // CSS reads an escaped name as the name itself, and so do browsers: each of these fetches the file.
+  // To a browser each of these is the same name, so the sanitizer has to treat them alike.
   const names = ['url', 'URL', 'uRl', 'u\\72l', 'u\\72 l', '\\000075rl', '\\75\\52\\6C', '\\url', '\\u\\r\\l']
   const parse = (markup: string): Element => {
     const doc = new DOMParser().parseFromString(`<svg xmlns="${NS.SVG}">${markup}</svg>`, 'image/svg+xml')
@@ -275,7 +275,7 @@ describe('sanitizeSvg — url() to another file, however the name is written', (
   })
   afterEach(() => { console.warn = originalWarn })
 
-  it.each(names)('removes %s(http://…) from every attribute, a style attribute and <style>', (name) => {
+  it.each(names)('removes a reference to another file from every attribute, a style attribute and <style>, spelling %#', (name) => {
     const url = `${name}(http://example.invalid/a.svg#x)`
     for (const attr of ['fill', 'stroke', 'filter', 'mask', 'clip-path']) {
       expect(parse(`<rect ${attr}="${url}"/>`).firstElementChild!.hasAttribute(attr), attr).toBe(false)
@@ -291,7 +291,7 @@ describe('sanitizeSvg — url() to another file, however the name is written', (
     expect(parse('<style>@\\69mport "http://example.invalid/a.css";</style>').outerHTML).not.toContain('example.invalid')
   })
 
-  it.each(names)('keeps %s(#x), a reference inside the file', (name) => {
+  it.each(names)('keeps a reference inside the file, spelling %#', (name) => {
     expect(parse(`<rect fill="${name}(#x)"/>`).firstElementChild!.getAttribute('fill')).toBe(`${name}(#x)`)
   })
 
