@@ -445,7 +445,7 @@ const setSvgString = (xmlString: string, preventUndo?: boolean): boolean => {
     })
     // Duplicate id replace changes
     const nodes = content.querySelectorAll('[id]')
-    const ids: Record<string, number> = {}
+    const ids = Object.create(null) as Record<string, number>
     const totalNodes = nodes.length
 
     for (let i = 0; i < totalNodes; i++) {

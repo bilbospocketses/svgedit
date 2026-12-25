@@ -50,7 +50,7 @@ export const pasteElementsMethod = (type?: 'in_place' | 'point', x?: number, y?:
   /**
   * Maps old IDs to newly assigned IDs after a paste.
   */
-  const changedIDs: Record<string, string> = {}
+  const changedIDs = Object.create(null) as Record<string, string>
 
   // Recursively replace IDs and record the changes
   const checkIDs = (elem: SVGAsJSON): void => {

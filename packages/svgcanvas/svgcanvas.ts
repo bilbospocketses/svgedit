@@ -407,7 +407,8 @@ class SvgCanvas implements ISvgCanvas {
     this.saveOptions = { round_digits: 2 }
     this.importIds = {}
     this.extensions = {}
-    this.removedElements = {}
+    // No prototype: the keys are ids from the drawing, which can be any text.
+    this.removedElements = Object.create(null) as Record<string, Element>
     this.started = false
     this.startTransform = null
     this.currentMode = 'select'

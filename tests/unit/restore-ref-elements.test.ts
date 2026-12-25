@@ -92,6 +92,38 @@ describe('undoing a delete after a save', () => {
     expect(content.querySelector('defs')?.textContent ?? '').toBe('')
   })
 
+  it.each(['__proto__', 'constructor'])('restores a def named %s, and the next save keeps it', (id) => {
+    const content = deleteSaveUndo(
+      `<linearGradient id="${id}">${STOP}</linearGradient>`, `<rect id="r" width="9" height="9" fill="url(#${id})"/>`
+    )
+    const kept = (): string[] => [...content.querySelectorAll('linearGradient')].map((grad) => grad.id)
+    expect(kept()).toEqual([id])
+    expect(svgCanvas.getSvgString()).toContain(`<linearGradient id="${id}"`)
+    expect(kept()).toEqual([id])
+  })
+
+  it.each(['__proto__', 'constructor'])('gives a new id to the second element named %s on opening', (id) => {
+    svgCanvas.setSvgString(
+      `<svg xmlns="${NS.SVG}" width="100" height="100"><g class="layer"><title>Layer 1</title><rect id="${id}" width="9" height="9"/><rect id="${id}" width="9" height="9"/></g></svg>`
+    )
+    const ids = [...svgCanvas.getSvgContent().querySelectorAll('rect')].map((rect) => rect.id)
+    expect(ids[0]).toBe(id)
+    expect(ids[1]).toMatch(/^svg_\d+$/)
+  })
+
+  it.each(['__proto__', 'constructor'])('gives the copy of an element named %s a new id, and points what uses it there', (id) => {
+    sessionStorage.clear()
+    svgCanvas.setSvgString(
+      `<svg xmlns="${NS.SVG}" width="100" height="100"><g class="layer"><title>Layer 1</title><g id="r"><linearGradient id="${id}">${STOP}</linearGradient><rect width="9" height="9" fill="url(#${id})"/></g></g></svg>`
+    )
+    svgCanvas.selectOnly([svgCanvas.getElement('r')!])
+    svgCanvas.copySelectedElements()
+    svgCanvas.pasteElements('in_place')
+    const [grad, rect] = [...svgCanvas.getSelectedElements()[0]!.children]
+    expect(grad!.id).toMatch(/^svg_\d+$/)
+    expect(rect!.getAttribute('fill')).toBe(`url(#${grad!.id})`)
+  })
+
   it('looks inside each removed def once at most, however many ids are missing', () => {
     const NEEDED = 30
     const make = (tag: string, id: string): Element => Object.assign(document.createElementNS(NS.SVG, tag), { id })
