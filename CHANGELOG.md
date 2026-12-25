@@ -94,9 +94,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Changed (vite 8, vitest 5, jsdom 31 -- 2026-12-24)
 
 - The editor builds with vite 8. `Editor.js` is about a third smaller, `iife-Editor.js` about half.
+- `Editor.js` and `iife-Editor.js` keep the license notices of the libraries in them, which
+  vite 8 drops by default. `THIRD-PARTY-NOTICES.md` has the license texts of the bundled
+  libraries that carry no notice there.
 - The unit suite runs on vitest 5 and jsdom 31.2. jsdom 31.3 waits for the next vitest release.
-- Undo commands name their own type. The undo handler read class names, which vite 8 shortens,
-  so undo would have stopped restoring the canvas size and the layer list.
+
+### Fixed (undo in the built editor -- 2026-12-24)
+
+- Undo restores the canvas size, the layer list and blur positions again. The undo handler
+  compared class names, which the build shortens, so those steps never ran.
+- Undoing and redoing a move or an alignment puts every line and styled part of a text back
+  exactly. Parts with their own position used to stay where the move had put them.
+- Undo and redo of a layer or document title change keep the current layer, so the next shape
+  does not land in the top one. If the step removes the current layer, the top one takes over.
+- Pasting a deeply nested group, or undoing its deletion, no longer takes twice as much work
+  for each level of nesting.
 
 ### Fixed (flip buttons -- 2026-12-24)
 

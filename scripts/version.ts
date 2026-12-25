@@ -6,7 +6,7 @@
 //
 // Node runs this file as it is, with no packages installed, so a release job needs only Node.
 // Bump and check share SITES: a new place that holds the version is added there once.
-import { readFileSync, writeFileSync } from 'node:fs'
+import { readFileSync, realpathSync, writeFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
@@ -80,7 +80,10 @@ const UNRELEASED = '## [Unreleased]'
 /** Every file a bump rewrites. */
 export const BUMPED_FILES: readonly string[] = [...new Set(SITES.map(site => site.file)), CHANGELOG]
 
-const SEMVER = /^\d+\.\d+\.\d+(-[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*)?$/
+// SemVer 2.0.0 without build metadata: no number may have a leading zero.
+const NUMBER = '(?:0|[1-9]\\d*)'
+const IDENTIFIER = `(?:${NUMBER}|\\d*[A-Za-z-][0-9A-Za-z-]*)`
+const SEMVER = new RegExp(`^${NUMBER}\\.${NUMBER}\\.${NUMBER}(?:-${IDENTIFIER}(?:\\.${IDENTIFIER})*)?$`)
 
 export function checkSemver (version: string): string {
   if (!SEMVER.test(version)) throw new Error(`not a version: "${version}"`)
@@ -93,12 +96,41 @@ export function today (now: Date = new Date()): string {
   return `${now.getFullYear()}-${two(now.getMonth() + 1)}-${two(now.getDate())}`
 }
 
+const LINK_REFERENCE = /^\[[^\]]+\]:\s/
+
+/** Where the link references that close a changelog begin, or the end of the file. */
+function footer (lines: string[]): number {
+  let start = lines.length
+  for (let i = lines.length - 1; i >= 0; i--) {
+    const line = lines[i] ?? ''
+    if (LINK_REFERENCE.test(line)) start = i
+    else if (line.trim() !== '') break
+  }
+  return start
+}
+
+/** The same lines with fenced code blanked, so a sample is never taken for a heading. */
+function withoutFences (lines: string[]): string[] {
+  let open = ''
+  return lines.map(line => {
+    // Backticks with another one later in the line are inline code, not a fence.
+    const [, marks = '', rest = ''] = /^ {0,3}(`{3,}(?!.*`)|~{3,})(.*)$/.exec(line) ?? []
+    if (open === '') {
+      open = marks
+      return marks === '' ? line : ''
+    }
+    if (marks.startsWith(open) && rest.trim() === '') open = ''
+    return ''
+  })
+}
+
 /** The lines of one changelog section, without blank lines at either end, and where it sits. */
 function section (lines: string[], heading: (line: string) => boolean): { start: number; end: number; body: string[] } | undefined {
-  const start = lines.findIndex(heading)
+  const headings = withoutFences(lines)
+  const start = headings.findIndex(heading)
   if (start === -1) return undefined
-  const next = lines.findIndex((line, i) => i > start && line.startsWith('## '))
-  const end = next === -1 ? lines.length : next
+  const next = headings.findIndex((line, i) => i > start && line.startsWith('## '))
+  const end = next === -1 ? footer(lines) : next
   const body = lines.slice(start + 1, end)
   while (body[0]?.trim() === '') body.shift()
   while (body.at(-1)?.trim() === '') body.pop()
@@ -110,7 +142,7 @@ const versionHeading = (version: string) => (line: string): boolean => line.star
 /** Moves the Unreleased notes under a dated heading and leaves Unreleased empty. */
 export function releaseChangelog (text: string, version: string, date: string): string {
   const lines = text.split('\n')
-  if (lines.some(versionHeading(version))) throw new Error(`${CHANGELOG}: already has a section for ${version}`)
+  if (withoutFences(lines).some(versionHeading(version))) throw new Error(`${CHANGELOG}: already has a section for ${version}`)
   const notes = section(lines, line => line.trim() === UNRELEASED)
   if (notes === undefined) throw new Error(`${CHANGELOG}: no "${UNRELEASED}" section`)
   const released = [UNRELEASED, '', `## [${version}] - ${date}`, '']
@@ -172,7 +204,17 @@ function main ([command, argument]: string[]): void {
   }
 }
 
-if (process.argv[1] !== undefined && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+/** Whether Node was started with this file, and not with a program that imports it. */
+function isMain (): boolean {
+  try {
+    // Node resolves symlinks in import.meta.url, so the path it was started with needs the same.
+    return realpathSync(process.argv[1] ?? '') === fileURLToPath(import.meta.url)
+  } catch {
+    return false // Not a file: an argument of the program that imports this one.
+  }
+}
+
+if (isMain()) {
   try {
     main(process.argv.slice(2))
   } catch (error) {

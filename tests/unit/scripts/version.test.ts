@@ -1,8 +1,9 @@
 // @vitest-environment node
-import { cpSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { spawnSync } from 'node:child_process'
+import { cpSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { fileURLToPath } from 'node:url'
+import { fileURLToPath, pathToFileURL } from 'node:url'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { BUMPED_FILES, SITES, bump, checkSemver, mismatches, releaseChangelog, releaseNotes, today } from '../../../scripts/version.js'
 
@@ -26,6 +27,77 @@ beforeEach(() => {
   for (const file of BUMPED_FILES) cpSync(join(REPO, file), join(root, file))
 })
 afterEach(() => { rmSync(root, { recursive: true, force: true }) })
+
+// The ten places, written out: every other test takes its list from SITES, so this is
+// the one that notices when an entry goes missing.
+it('covers every place that holds the version', () => {
+  expect(SITES.map(site => `${site.file}: ${site.label}`)).toEqual([
+    'package.json: version',
+    'package.json: @svgedit/svgcanvas dependency',
+    'packages/svgcanvas/package.json: version',
+    'package-lock.json: root version',
+    'package-lock.json: root package version',
+    'package-lock.json: @svgedit/svgcanvas dependency',
+    'package-lock.json: svgcanvas workspace version',
+    'launcher/Cargo.toml: [package] version',
+    'launcher/Cargo.lock: svgedit crate version',
+    'src/editor/Editor.ts: SVGEDIT_VERSION'
+  ])
+})
+
+// What CI and the release run: the script itself, in plain Node.
+describe('the command line', () => {
+  const run = (script: string, ...args: string[]) => {
+    const { status, stdout, stderr } = spawnSync(process.execPath, [script, ...args], { encoding: 'utf8', cwd: tmpdir() })
+    return { status, stdout, stderr }
+  }
+  let script: string
+  beforeEach(() => {
+    script = join(root, 'scripts', 'version.ts')
+    cpSync(join(REPO, 'scripts', 'version.ts'), script)
+  })
+
+  it('bumps, checks and prints notes in the folder it sits in', () => {
+    expect(run(script, 'bump', NEW)).toMatchObject({ status: 0, stderr: '' })
+    expect(mismatches(root, NEW).problems).toEqual([])
+    expect(run(script, 'check')).toEqual({ status: 0, stdout: `Every site is at ${NEW}\n`, stderr: '' })
+    expect(run(script, 'check', `v${NEW}`)).toMatchObject({ status: 0, stderr: '' })
+    expect(run(script, 'notes', `v${NEW}`)).toEqual({ status: 0, stdout: releaseNotes(read('CHANGELOG.md'), NEW), stderr: '' })
+  })
+
+  it.each([
+    ['a tag the files do not match', ['check', 'v0.0.1'], 'package.json: version is'],
+    ['an invalid version', ['bump', '1.2'], 'not a version'],
+    ['a version with no notes', ['notes', '0.0.1'], 'no section for 0.0.1'],
+    ['no command', [], 'usage']
+  ])('exits 1 and says why for %s', (_name, args, message) => {
+    const before = snapshot()
+    const result = run(script, ...args)
+    expect(result).toMatchObject({ status: 1, stdout: '' })
+    expect(result.stderr).toContain(message)
+    expect(snapshot()).toEqual(before)
+  })
+
+  it('exits 1 when one file is out of step', () => {
+    edit('launcher/Cargo.toml', text => text.replace(/^version = ".*"$/m, 'version = "0.0.1"'))
+    const result = run(script, 'check')
+    expect(result.status).toBe(1)
+    expect(result.stderr).toContain('launcher/Cargo.toml: [package] version is 0.0.1')
+  })
+
+  it('works through a symlinked path', () => {
+    const link = join(root, 'link')
+    symlinkSync(join(root, 'scripts'), link, 'junction')
+    const result = run(join(link, 'version.ts'), 'check', 'v0.0.1')
+    expect(result).toMatchObject({ status: 1, stdout: '' })
+    expect(result.stderr).toContain('version: expected 0.0.1\n  package.json: version is')
+  })
+
+  it('only loads when another program imports it, whatever that program\'s arguments are', () => {
+    const load = `await import(${JSON.stringify(pathToFileURL(script).href)})`
+    expect(run('--input-type=module', '-e', load, 'no-such-file')).toEqual({ status: 0, stdout: '', stderr: '' })
+  })
+})
 
 describe('version check', () => {
   it('passes on the repo as it is', () => {
@@ -80,8 +152,17 @@ describe('version bump', () => {
     expect(snapshot()).toEqual(before)
   })
 
-  it.each(['', '1.2', 'v1.2.3', '1.2.3-', '1.2.3 ', '1.2.3"'])('refuses %j as a version', version => {
+  it.each([
+    '', '1.2', 'v1.2.3', '1.2.3-', '1.2.3 ', '1.2.3"', '01.2.3', '1.02.3', '1.2.03', '1.2.3-beta.01', '1.2.3-01', '1.2.3-beta..1', '1.2.3+build'
+  ])('refuses %j as a version, and a bump with it writes nothing', version => {
+    const before = snapshot()
     expect(() => checkSemver(version)).toThrow('not a version')
+    expect(() => { bump(root, version, DATE) }).toThrow('not a version')
+    expect(snapshot()).toEqual(before)
+  })
+
+  it.each(['0.0.0', '10.20.30', '8.0.0-beta.1', '8.0.0-0', '8.0.0-0a', '8.0.0-x-y.10'])('accepts %j', version => {
+    expect(checkSemver(version)).toBe(version)
   })
 })
 
@@ -96,6 +177,39 @@ describe('changelog', () => {
   it('works for the first release, and for one with no notes', () => {
     expect(releaseChangelog('## [Unreleased]\n\n- One.\n', '1.0.0', DATE)).toBe(`## [Unreleased]\n\n## [1.0.0] - ${DATE}\n\n- One.\n`)
     expect(releaseChangelog('## [Unreleased]\n', '1.0.0', DATE)).toBe(`## [Unreleased]\n\n## [1.0.0] - ${DATE}\n`)
+  })
+
+  const LINKS = '[Unreleased]: https://example.com/compare\n[1.0.0]: https://example.com/1.0.0\n'
+
+  it('leaves link references at the end of the file out of the notes', () => {
+    expect(releaseNotes(`${text}\n${LINKS}`, '1.0.0')).toBe('- Old.\n')
+    expect(releaseChangelog(`## [Unreleased]\n\n- One.\n\n${LINKS}`, '1.0.0', DATE))
+      .toBe(`## [Unreleased]\n\n## [1.0.0] - ${DATE}\n\n- One.\n\n${LINKS}`)
+    expect(releaseChangelog(`## [Unreleased]\n\n${LINKS}`, '1.0.0', DATE))
+      .toBe(`## [Unreleased]\n\n## [1.0.0] - ${DATE}\n\n${LINKS}`)
+  })
+
+  it.each(['```', '~~~~'])('does not take a line inside a %s fence for a heading', fence => {
+    const sample = `${fence}md\n## [Unreleased]\n\n## [0.9.0]\n${fence}`
+    const intro = `# Changelog\n\n${sample}\n\n`
+    const notes = `- One.\n\n${sample}\n\n- Two.\n`
+    const released = releaseChangelog(`${intro}## [Unreleased]\n\n${notes}`, '1.0.0', DATE)
+    expect(released).toBe(`${intro}## [Unreleased]\n\n## [1.0.0] - ${DATE}\n\n${notes}`)
+    expect(releaseNotes(released, '1.0.0')).toBe(notes)
+    expect(() => releaseNotes(released, '0.9.0')).toThrow('no section')
+  })
+
+  it('does not take a line that starts with inline code for a fence', () => {
+    const notes = '- One, in code:\n  ```md``` and more.\n'
+    const inline = `## [Unreleased]\n\n${notes}\n## [1.0.0] - 2029-01-01\n\n- Old.\n`
+    expect(releaseNotes(inline, 'Unreleased')).toBe(notes)
+    expect(releaseNotes(inline, '1.0.0')).toBe('- Old.\n')
+    expect(() => releaseChangelog(inline, '1.0.0', DATE)).toThrow('already has a section for 1.0.0')
+  })
+
+  it('keeps a link reference that has notes after it', () => {
+    const inner = '[docs]: https://example.com/docs'
+    expect(releaseNotes(`## [1.0.0] - 2029-01-01\n\n${inner}\n\n- See [docs].\n`, '1.0.0')).toBe(`${inner}\n\n- See [docs].\n`)
   })
 
   it('returns one version\'s notes, by version or tag', () => {

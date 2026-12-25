@@ -57,7 +57,7 @@ await loadExtensionTranslation(name, enLocale)
 ```
 
 The import must be static — **not** a variable dynamic
-`import('./locale/${lang}.js')`. Extensions are built as a separate rollup bundle
+`import('./locale/${lang}.js')`. Extensions are built as a separate Rolldown bundle
 (`scripts/build-extensions.ts`, `preserveModules`) in which
 `@rollup/plugin-dynamic-import-vars` cannot resolve the glob against the `.ts`
 sources, so a variable locale import is never emitted and 404s in the BUILT editor

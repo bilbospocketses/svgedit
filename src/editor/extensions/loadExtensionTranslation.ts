@@ -8,12 +8,12 @@ import { getSvgEditor } from '../svgEditorInstance.js'
  *   await loadExtensionTranslation(name, enLocale)
  *
  * The STATIC import is required — NOT a variable dynamic import. Extensions are
- * built as a separate rollup bundle (scripts/build-extensions.ts, preserveModules)
+ * built as a separate Rolldown bundle (scripts/build-extensions.ts, preserveModules)
  * in which `@rollup/plugin-dynamic-import-vars` cannot resolve
  * `import('./locale/<lang>.js')` against the `.ts` sources: the locale module is
  * never emitted and 404s at runtime, throwing out of init() and killing the
  * extension in the BUILT editor (the dev server hides this — #35). A static
- * import makes rollup emit `locale/en.js` as a sibling module that resolves.
+ * import makes Rolldown emit `locale/en.js` as a sibling module that resolves.
  *
  * Registration goes through the English-only i18next facade (locale.ts), which
  * ignores the language argument and deep-merges by namespace — so ext-opensave's

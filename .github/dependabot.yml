@@ -42,6 +42,11 @@ updates:
       - dependency-name: "typescript"
         update-types:
           - "version-update:semver-major"
+      # `jsdom` stays on 31.2: vitest 5.1.2 cannot read a Blob from 31.3
+      # (vitest-dev/vitest#12288). Remove this rule when a vitest release has the fix.
+      - dependency-name: "jsdom"
+        versions:
+          - ">=31.3.0"
 
   - package-ecosystem: github-actions
     directory: /
