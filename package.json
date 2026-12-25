@@ -70,7 +70,7 @@
   },
   "dependencies": {
     "@svgedit/svgcanvas": "7.4.1",
-    "browser-fs-access": "0.39.0",
+    "browser-fs-access": "0.40.0",
     "dompurify": "^3.4.0",
     "jspdf": "4.2.1",
     "lit": "^3.3.3",
