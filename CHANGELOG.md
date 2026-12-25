@@ -99,6 +99,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   position where the pointer is released is always the one applied.
 - The color picker no longer creates about 2 MB of temporary data each time it redraws its color
   map in the hue, saturation, value and alpha modes. The colors it draws are unchanged.
+
 ### Added (Windows and Linux packages -- 2026-12-24)
 
 - svgedit now builds as a Windows MSI, a Windows portable ZIP and a Linux AppImage. Each one
