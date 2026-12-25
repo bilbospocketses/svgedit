@@ -35,6 +35,8 @@ export interface Choice {
 /**
  * The errors that mean the registry refused, word for word as buildx prints them. Each one is also
  * what a registry may answer for a repository that does not exist yet.
+ *
+ * Accepted gap: a registry that alone has the version and denies only this lookup gets the new build.
  */
 const DENIED: readonly RegExp[] = [
   // The token does not cover the repository: Docker Hub
@@ -44,6 +46,9 @@ const DENIED: readonly RegExp[] = [
   // A token, but the registry's own "denied" for the tag. Without that word it could be anything.
   /^unexpected status from HEAD request to \S+: 403 Forbidden\ndenied(?:: .*)?$/
 ]
+
+const RATE_LIMIT = 'This is a limit on how often the registry may be asked, so running this again later is enough'
+const OTHER_ANSWER = 'After an outage, running this again later is enough. If the same answer comes back, scripts/docker-published.ts must learn it, and that takes a new version: a re-run uses the files of its own tag'
 
 type Answer = { kind: 'published'; digest: string } | { kind: 'missing' } | { kind: 'denied' | 'unclear'; text: string }
 
@@ -70,16 +75,17 @@ export function chooseImage (lookups: Lookup[]): Choice {
     }
   })
 
-  const unclear = results.filter(({ answer }) => answer.kind === 'unclear')
+  const unclear = results.flatMap(({ ref, answer }) => answer.kind === 'unclear' ? [{ ref, text: answer.text }] : [])
   if (unclear.length > 0) {
-    return { answers, stop: `no clear answer for ${unclear.map(({ ref }) => ref).join(' and ')}, so nothing is published. The registry's own words are above` }
+    const advice = unclear.every(({ text }) => text.includes(': 429 Too Many Requests')) ? RATE_LIMIT : OTHER_ANSWER
+    return { answers, stop: `no clear answer for ${unclear.map(({ ref }) => ref).join(' and ')}, so nothing is published. The registry's own words are above. ${advice}` }
   }
 
   const published = results.flatMap(({ ref, answer }) => answer.kind === 'published' ? [{ ref, digest: answer.digest }] : [])
   const [first] = published
   if (first === undefined) return { answers, source: NEW_BUILD }
   if (published.some(({ digest }) => digest !== first.digest)) {
-    return { answers, stop: `the registries hold different images of this version, so nothing is published: ${published.map(({ ref, digest }) => `${ref} is ${digest}`).join(', ')}` }
+    return { answers, stop: `the registries hold different images of this version, so nothing is published: ${published.map(({ ref, digest }) => `${ref} is ${digest}`).join(', ')}. Release a new version instead` }
   }
   return { answers, source: `${first.ref.slice(0, first.ref.lastIndexOf(':'))}@${first.digest}` }
 }

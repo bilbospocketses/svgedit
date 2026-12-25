@@ -94,6 +94,20 @@ describe('the image a version\'s tags get', () => {
     }
   })
 
+  it('says what to do when it stops', () => {
+    const stopAfter = (name: string, other = missing): string | undefined => choose(unclear.find(([title]) => title === name)?.[1] ?? missing, other).stop
+    const LATER = 'running this again later is enough'
+    for (const limit of ['a rate limit', 'a rate limit on the token']) {
+      expect(stopAfter(limit)).toContain(LATER)
+      expect(stopAfter(limit)).not.toContain('new version')
+    }
+    for (const stop of [stopAfter('a server error'), stopAfter('a rate limit', failed('ERROR: something new\n'))]) {
+      expect(stop).toContain(LATER)
+      expect(stop).toContain('If the same answer comes back, scripts/docker-published.ts must learn it, and that takes a new version')
+    }
+    expect(choose(published(A), published(B)).stop).toContain('Release a new version instead')
+  })
+
   it('shows the registry\'s own words when it stops', () => {
     expect(choose(missing, failed('WARNING: something else\nERROR: 503\nbusy\n')).answers[1]).toBe(`${HUB} gave no clear answer: WARNING: something else | ERROR: 503 | busy`)
     expect(choose(failed('', null), missing).answers[0]).toBe(`${GHCR} gave no clear answer: no output, exit status null`)

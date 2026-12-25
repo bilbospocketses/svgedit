@@ -92,6 +92,32 @@ describe('publishing the Docker image', () => {
     expect(step(publish, 'Publish every tag')).toContain('SOURCE: ${{ steps.published.outputs.source }}\n')
   })
 
+  // The answer for an image that does not exist yet must be known before the first tag.
+  it('logs a dry run in to GHCR as a release does, for the lookup only', () => {
+    const login = step(publish, 'Log in to GHCR')
+    expect(login).toContain('GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}\n')
+    expect(login).not.toMatch(/^ {8}(if|continue-on-error):/m)
+
+    const logout = step(publish, 'Log out of GHCR')
+    expect(logout).toMatch(/^.*\n {8}if: github\.event_name != 'push'\n {8}run: docker logout ghcr\.io\n\s*$/)
+    const at = steps(publish).indexOf(logout)
+    expect(steps(publish)[at - 1]).toBe(step(publish, 'Look for the version'))
+    expect(steps(publish).slice(at + 1).join('')).not.toContain('docker login')
+  })
+
+  it('gives the Docker Hub secrets to steps of a tag push only', () => {
+    const users = ['plan', 'image', 'publish'].flatMap(name => steps(job(name, text))).filter(lines => lines.includes('secrets.DOCKER_'))
+    expect(users.map(lines => lines.split('\n')[0])).toEqual(['name: Check the Docker Hub secrets are set', 'name: Log in to Docker Hub'])
+    expect(users.filter(lines => !/^ {8}if: github\.event_name == 'push'$/m.test(lines))).toEqual([])
+    expect(text.match(/secrets\.DOCKER_/g)).toHaveLength(4)
+  })
+
+  it('has one command that can push, in the step the tests below run', () => {
+    const PUSHES = /imagetools create|docker (?:image )?push|--push|type=registry|push=true/g
+    expect(['plan', 'image', 'publish'].flatMap(name => job(name, text).match(PUSHES) ?? [])).toEqual(['imagetools create'])
+    expect(step(publish, 'Publish every tag')).toContain('docker buildx imagetools create "${options[@]}"')
+  })
+
   let dir: string
   beforeEach(() => {
     dir = realpathSync(mkdtempSync(join(tmpdir(), 'svgedit-publish-')))
@@ -160,6 +186,15 @@ describe('publishing the Docker image', () => {
     // The built images are not there: GitHub keeps them for 7 days only.
     it.each([['push', []], ['workflow_dispatch', ['--dry-run']]])('copies the published image as it is on %s', (event, options) => {
       expect(publishing(event, { TAGS, SOURCE: PUBLISHED })).toMatchObject({ status: 0, docker: [...create, ...options, '--prefer-index=false', PUBLISHED] })
+    })
+
+    it.each(['workflow_dispatch', 'schedule', 'pull_request', ''])('never pushes on an event other than a tag push: "%s"', event => {
+      exported(NEW)
+      for (const SOURCE of ['new-build', PUBLISHED]) {
+        const { docker } = publishing(event, { TAGS, SOURCE })
+        expect(docker?.slice(0, 3)).toEqual(['buildx', 'imagetools', 'create'])
+        expect(docker).toContain('--dry-run')
+      }
     })
 
     it.each(['push', 'workflow_dispatch'])('stops without tags, or without a source, on %s', event => {

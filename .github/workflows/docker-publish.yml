@@ -182,9 +182,10 @@ jobs:
         env:
           RELEASE: ${{ needs.plan.outputs.release }}
 
-      # Both logins come before the first push, so a bad one publishes nothing.
+      # Both logins come before the first push, so a bad one publishes nothing. A dry run logs in here
+      # too, for the lookup below: GHCR may answer a login differently, and a token that may only
+      # read differently again. A tag's re-run uses that tag's own files, so it must be known before.
       - name: Log in to GHCR
-        if: github.event_name == 'push'
         run: printf '%s' "$GITHUB_TOKEN" | docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -202,6 +203,11 @@ jobs:
         run: bash .github/scripts/stall-watch.sh --name "Published image" -- node scripts/docker-published.ts "$RELEASE" "$GITHUB_OUTPUT"
         env:
           RELEASE: ${{ needs.plan.outputs.release }}
+
+      # From here on a dry run has no login, so nothing in it could push.
+      - name: Log out of GHCR
+        if: github.event_name != 'push'
+        run: docker logout ghcr.io
 
       - name: Fetch both platforms' images
         if: steps.published.outputs.source == 'new-build'

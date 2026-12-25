@@ -145,6 +145,10 @@ a release would publish, and says whether a registry already has the version:
 gh workflow run docker-publish.yml --ref <branch>
 ```
 
+Do one before the first release too. It logs in to GHCR for the lookup, as a release does, and logs
+out again before the last step. Only that shows what GHCR answers while the image does not exist yet.
+If the run stops there, fix it before you tag: a tag's run always uses the files of that tag.
+
 ## Build a package by hand
 
 On the system the package is for, with Rust, the .NET SDK and, on Linux, `mksquashfs`:
@@ -189,7 +193,8 @@ version's image was never published. The log of the `Docker image` run says whic
 
 A published version keeps its Docker image. Re-running its run only copies that image to the tags and
 the registry that miss it. New Debian fixes need a new version. The run stops when the two registries
-hold different images of the version, or when one of them gives no clear answer.
+hold different images of the version, or when one of them gives no clear answer. The log shows the
+answer and says what to do.
 
 Re-running only a failed publish job works for 7 days, the time GitHub keeps the built images. After
 that, use "Re-run all jobs".
