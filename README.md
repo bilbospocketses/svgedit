@@ -37,7 +37,8 @@ npm test           # lint + vitest unit suite + Playwright e2e
 
 - `npm run build:launcher` — build the native Velopack launcher (`launcher/`, Rust). Optional;
   not needed for the web app.
-- [`docs/RELEASING.md`](./docs/RELEASING.md) — how the Windows and Linux packages are built and released.
+- [`docs/RELEASING.md`](./docs/RELEASING.md) — how the Windows and Linux packages and
+  the Docker image are built and released.
 
 ## Run with Docker
 
