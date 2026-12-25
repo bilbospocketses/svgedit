@@ -225,30 +225,34 @@ const mouseMoveEvent = (evt: MouseEvent): void => {
     case 'select': {
       // Insert dummy transform on first mouse move (drag start), not on click.
       // This avoids creating multiple transforms that trigger unwanted flattening.
-      if (!svgCanvas.hasDragStartTransform && selectedElements.length > 0) {
-        // Store original transforms BEFORE adding the drag transform (for undo).
-        // mouseDownEvent already stored the one of the element under the mouse.
-        const startTransforms = svgCanvas.dragStartTransforms ??= new Map<Element, string>()
-        // Cache each element's local bbox at drag start: it is invariant under the
-        // translate applied while dragging, so the selector can be resized from it
-        // without a getBBox re-measure on every move (audit #29 perf #72).
-        svgCanvas.dragStartBBoxes = new Map()
-        for (const selectedElement of selectedElements) {
-          if (!selectedElement) { continue }
-          // Capture the transform attribute before we modify it
-          if (!startTransforms.has(selectedElement)) {
-            startTransforms.set(selectedElement, selectedElement.getAttribute('transform') ?? '')
-          }
-          const startBBox = getBBox(selectedElement)
-          if (startBBox) { svgCanvas.dragStartBBoxes.set(selectedElement, startBBox) }
-          const slist = getTransformList(selectedElement)
-          if (!slist) { continue }
-          if (slist.numberOfItems) {
-            slist.insertItemBefore(svgRoot.createSVGTransform(), 0)
-          } else {
-            slist.appendItem(svgRoot.createSVGTransform())
-          }
+      // Cache each element's local bbox at drag start: it is invariant under the
+      // translate applied while dragging, so the selector can be resized from it
+      // without a getBBox re-measure on every move (audit #29 perf #72).
+      const isFirstMove = !svgCanvas.hasDragStartTransform
+      const startBBoxes: NonNullable<typeof svgCanvas.dragStartBBoxes> =
+        (isFirstMove ? undefined : svgCanvas.dragStartBBoxes) ?? new Map()
+      const startTransforms = svgCanvas.dragStartTransforms ?? new Map<Element, string>()
+      for (const selectedElement of selectedElements) {
+        // Every move looks for new elements, as a key can select more of them in mid-drag. On the
+        // first, the one under the mouse has its transform stored by mouseDownEvent, but no more.
+        if (!selectedElement || (!isFirstMove && startTransforms.has(selectedElement))) { continue }
+        // Store the original transform BEFORE adding the drag transform (for undo)
+        if (!startTransforms.has(selectedElement)) {
+          startTransforms.set(selectedElement, selectedElement.getAttribute('transform') ?? '')
         }
+        const startBBox = getBBox(selectedElement)
+        if (startBBox) { startBBoxes.set(selectedElement, startBBox) }
+        const slist = getTransformList(selectedElement)
+        if (!slist) { continue }
+        if (slist.numberOfItems) {
+          slist.insertItemBefore(svgRoot.createSVGTransform(), 0)
+        } else {
+          slist.appendItem(svgRoot.createSVGTransform())
+        }
+      }
+      if (selectedElements.length > 0) {
+        svgCanvas.dragStartTransforms = startTransforms
+        svgCanvas.dragStartBBoxes = startBBoxes
         svgCanvas.hasDragStartTransform = true
       }
       // we temporarily use a translate on the element(s) being dragged
@@ -620,7 +624,7 @@ const releaseOnCanvas = (evt: MouseEvent): void => {
     metaKey: evt?.metaKey ?? false,
     shiftKey: evt?.shiftKey ?? false
   })
-  svgCanvas.$id('svgcanvas')?.dispatchEvent(event)
+  svgCanvas.getContainer().dispatchEvent(event)
 }
 
 const mouseOutEvent = (evt: MouseEvent): void => {
@@ -635,9 +639,8 @@ const mouseOutEvent = (evt: MouseEvent): void => {
  */
 const windowMouseUpEvent = (evt: MouseEvent): void => {
   if (evt.button !== 0 || svgCanvas.getCurrentMode() !== 'select' || !svgCanvas.getStarted()) { return }
-  const container = svgCanvas.$id('svgcanvas')
   // The canvas hears its own releases, the copy below included.
-  if (!container || evt.composedPath().includes(container)) { return }
+  if (evt.composedPath().includes(svgCanvas.getContainer())) { return }
   // Only the copy goes on: a layer name, for one, would take the release for a click.
   evt.stopPropagation()
   releaseOnCanvas(evt)
@@ -1271,8 +1274,8 @@ const mouseDownEvent = (evt: MouseEvent): void => {
   svgCanvas.setStartTransform(startTransform)
   // For undo, so before the transform list is merged below.
   svgCanvas.dragStartTransforms = new Map(mouseTarget ? [[mouseTarget, startTransform ?? '']] : [])
-  // Still set after a drag that ended where it began, or outside the canvas. The next move would
-  // then not store the other selected elements.
+  // Still set after a drag that ended on the pixel it began on, or whose end no one heard. The
+  // next move would then take the element under the mouse for one that is ready to be dragged.
   svgCanvas.hasDragStartTransform = false
 
   const tlist = getTransformList(mouseTarget!)
