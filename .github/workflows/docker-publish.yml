@@ -19,7 +19,8 @@
 # newer release of that channel, so an older release that is published again leaves them alone.
 #
 # A published version keeps its image. Running this again for it only copies that image to the names
-# and the registry that miss it, so new Debian fixes need a new version.
+# and the registry that miss it, so new Debian fixes need a new version. When a registry does not say
+# clearly whether it has the version, nothing is published.
 #
 # No job has a time limit; see the note at the top of ci.yml.
 
@@ -197,10 +198,11 @@ jobs:
           DOCKER_USERNAME: ${{ secrets.DOCKER_USERNAME }}
           DOCKER_PAT: ${{ secrets.DOCKER_PAT }}
 
-      # After both logins: a registry that then denies this lookup denies the push as well.
+      # Inside the lock and after both logins. "Denied" counts as "not there" for the first release only,
+      # by the tags on GitHub: the registry that denies may hold an image the push below cannot see.
       - name: Look for the version in both registries
         id: published
-        run: bash .github/scripts/stall-watch.sh --name "Published image" -- node scripts/docker-published.ts "$RELEASE" "$GITHUB_OUTPUT"
+        run: bash .github/scripts/stall-watch.sh --name "Published image" -- node scripts/docker-published.ts "$RELEASE" origin "$GITHUB_OUTPUT"
         env:
           RELEASE: ${{ needs.plan.outputs.release }}
 

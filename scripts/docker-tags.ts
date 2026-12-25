@@ -40,6 +40,20 @@ export function versionTags (releaseTag: string): string[] {
   return IMAGES.map(image => `${image}:${version}`)
 }
 
+const releasesIn = (gitTags: string[]): Release[] =>
+  gitTags.filter(tag => tag.startsWith('v')).flatMap(tag => parse(tag) ?? [])
+
+/**
+ * The first release in `gitTags`, when that is not `releaseTag` itself. First is the lowest version,
+ * not the oldest tag: a release that is tagged while this one waits is newer, so it changes nothing.
+ * auto-release.yml makes only versions newer than the last, and git tells no times without a clone.
+ */
+export function earlierRelease (releaseTag: string, gitTags: string[]): string | undefined {
+  const { version: own } = releaseOf(releaseTag)
+  const first = releasesIn(gitTags).reduce((lowest, { version }) => compareVersions(version, lowest) < 0 ? version : lowest, own)
+  return first === own ? undefined : `v${first}`
+}
+
 export interface DockerTags {
   /** The full image references to publish. */
   tags: string[]
@@ -53,8 +67,7 @@ export interface DockerTags {
  */
 export function dockerTags (releaseTag: string, gitTags: string[]): DockerTags {
   const own = releaseOf(releaseTag)
-  const versions = gitTags.filter(tag => tag.startsWith('v')).map(parse)
-    .flatMap(release => release?.channel === own.channel ? [release.version] : [])
+  const versions = releasesIn(gitTags).filter(({ channel }) => channel === own.channel).map(({ version }) => version)
   const newest = versions.reduce((best, version) => compareVersions(version, best) > 0 ? version : best, own.version)
   const channelNames = CHANNEL_NAMES[own.channel]
   const names = newest === own.version ? [own.version, ...channelNames] : [own.version]
@@ -64,8 +77,8 @@ export function dockerTags (releaseTag: string, gitTags: string[]): DockerTags {
   }
 }
 
-/** Fails when git does: without the list, every release would look like the newest. */
-function releaseTags (repository: string): string[] {
+/** Fails when git does: without the list, every release would look like the first and the newest. */
+export function releaseTags (repository: string): string[] {
   const refs = execFileSync('git', ['ls-remote', '--tags', '--refs', '--', repository, 'refs/tags/v*'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] })
   return refs.split('\n').flatMap(line => line.split('\trefs/tags/').slice(1))
 }

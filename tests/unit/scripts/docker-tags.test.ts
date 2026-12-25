@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
-import { IMAGES, dockerTags, versionTags } from '../../../scripts/docker-tags.js'
+import { IMAGES, dockerTags, earlierRelease, versionTags } from '../../../scripts/docker-tags.js'
 
 const SCRIPT = fileURLToPath(new URL('../../../scripts/docker-tags.ts', import.meta.url))
 const GHCR = 'ghcr.io/bilbospocketses/svgedit'
@@ -80,6 +80,25 @@ describe('publishing beside other releases', () => {
   ])('gives %s only its own name beside %j', (tag, gitTags, left) => {
     const version = tag.slice(1)
     expect(dockerTags(tag, gitTags)).toEqual({ tags: [`${GHCR}:${version}`, `${HUB}:${version}`], left })
+  })
+})
+
+describe('the first release', () => {
+  it.each([
+    ['nothing', 'v8.0.0-beta.1', []],
+    ['its own tag', 'v8.0.0-beta.1', ['v8.0.0-beta.1']],
+    ['releases tagged while it waits', 'v8.0.0-beta.2', ['v8.0.0-beta.10', 'v8.0.0', 'v8.0.0-beta.2', 'v9.0.0-beta.1']],
+    ['tags that are no release', 'v8.0.0', ['pre-cleanup', 'v7', 'v7.0.0-rc.1', '7.4.1', 'x/v7.4.1', '']]
+  ])('has none before it beside %s', (_name, tag, gitTags) => {
+    expect(earlierRelease(tag, gitTags)).toBeUndefined()
+  })
+
+  it.each([
+    ['v8.0.0-beta.10', ['v8.0.0-beta.10', 'v8.0.0-beta.9', 'v8.0.0-beta.2'], 'v8.0.0-beta.2'],
+    ['v8.0.1', ['v8.0.1', 'v8.0.0', 'v8.0.0-beta.1'], 'v8.0.0-beta.1'],
+    ['v8.1.0-beta.1', ['v9.0.0', 'v8.0.10', 'v8.0.9'], 'v8.0.9']
+  ])('is named for a later one, whatever its channel: %s beside %j', (tag, gitTags, first) => {
+    expect(earlierRelease(tag, gitTags)).toBe(first)
   })
 })
 

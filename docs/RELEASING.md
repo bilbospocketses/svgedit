@@ -57,6 +57,10 @@ gh workflow run auto-release.yml -f version=8.0.0-beta.1
 Until that bump is merged, don't put a release label on any PR. After it, `release:beta` makes
 `8.0.0-beta.2`, and `release:stable` makes `8.0.0`.
 
+After it is published, check that the image on GHCR is public, because a new package can start as
+private. On your GitHub profile, open **Packages** > `svgedit`. If it is private, open **Package
+settings**, click **Change visibility** under "Danger Zone" and select **Public**. This is permanent.
+
 ## One-time setup
 
 The repository owner does this once, before the first release.
@@ -195,6 +199,18 @@ A published version keeps its Docker image. Re-running its run only copies that 
 the registry that miss it. New Debian fixes need a new version. The run stops when the two registries
 hold different images of the version, or when one of them gives no clear answer. The log shows the
 answer and says what to do.
+
+A registry may answer "denied" while the repository does not exist yet. Only the first release goes
+on after that, so a later one stops when the first image was never published. Re-run the
+`Docker image` run of the first version, then the later one. GitHub allows that for 30 days. After
+that, or when the first version cannot be built, create the repository by hand and re-run the later
+version:
+
+- **Docker Hub:** open **My Hub** > **Repositories** > **Create repository**. The name is `svgedit`,
+  the visibility **Public**.
+- **GHCR:** the first push creates it. Log in with a classic token that has `write:packages`, and push
+  any image as `svgedit`, with a tag that is no version, such as `setup`. In its **Package settings**,
+  under "Manage Actions access", add this repository with the role **Write**.
 
 Re-running only a failed publish job works for 7 days, the time GitHub keeps the built images. After
 that, use "Re-run all jobs".

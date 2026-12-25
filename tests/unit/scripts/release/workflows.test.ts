@@ -85,7 +85,7 @@ describe('publishing the Docker image', () => {
     expect(order).toEqual([...order].sort((a, b) => a - b))
 
     const look = step(publish, 'Look for the version')
-    expect(look).toContain(' -- node scripts/docker-published.ts "$RELEASE" "$GITHUB_OUTPUT"\n')
+    expect(look).toContain(' -- node scripts/docker-published.ts "$RELEASE" origin "$GITHUB_OUTPUT"\n')
     expect(look).toContain('id: published\n')
     expect(look).not.toMatch(/^ {8}(if|continue-on-error):/m)
     expect(step(publish, 'Fetch both platforms')).toContain("if: steps.published.outputs.source == 'new-build'\n")
