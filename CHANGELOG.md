@@ -7,6 +7,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added (Docker image -- 2026-12-24)
+
+- svgedit runs from a Docker image for amd64 and arm64: `bilbospocketses/svgedit` on Docker Hub, and
+  the same image on GHCR. The README has the command.
+- `docker-publish.yml` publishes it from each `v*` tag, once both platforms have started, served the
+  editor and passed a vulnerability scan. A beta never moves `latest` or `stable`.
+- Publishing an older release again gives it only its own version's tag. `latest`, `stable` and `beta`
+  stay on the newer one.
+- A published version keeps its image. Publishing it again only adds the tags that are missing.
+- Run by hand, the workflow does all of that without publishing. On a PR that changes what the image
+  is made from, it builds and tests the amd64 image.
+- `docker-images.json` lists every Docker image the code names and why. CI fails when one is missing.
+- The image does not include the pages and canvas sources that the build adds for the browser tests.
+- The image installs only the packages the server needs, the same ones as the Windows and Linux packages.
+- The server refuses to start with API handlers while its Host header check is off, as in the image.
+
 ### Security (references to other files -- 2026-12-24)
 
 - Opening a drawing no longer fetches another file through a paint, filter, marker, mask or clip path,

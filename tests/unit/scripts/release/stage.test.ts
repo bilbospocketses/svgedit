@@ -22,7 +22,7 @@ afterEach(() => { rmSync(dir, { recursive: true, force: true }) })
 
 describe('the server\'s packages', () => {
   it('lists every package the server imports, and no other', () => {
-    const files = readdirSync(join(REPO, 'src/server')).filter(file => file.endsWith('.ts'))
+    const files = readdirSync(join(REPO, 'src/server'), { encoding: 'utf8', recursive: true }).filter(file => file.endsWith('.ts'))
     const imports = files.flatMap(file =>
       [...readFileSync(join(REPO, 'src/server', file), 'utf8').matchAll(/(?:from|import\()\s*'([^'.][^']*)'/g)].map(match => match[1] ?? ''))
     expect(new Set(imports.filter(name => !name.startsWith('node:')))).toEqual(new Set(SERVER_DEPENDENCIES))

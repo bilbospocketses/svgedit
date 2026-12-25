@@ -8,6 +8,11 @@
 //   seed/node/node[.exe]    Node
 //   dist/server             the server, with package.json and node_modules
 //   dist/editor             the files it serves
+//
+// The Docker image needs only the server's package.json and package-lock.json. This writes those
+// two, and needs nothing built:
+//
+//   node scripts/release/stage.ts --manifests <folder>
 import { execFileSync } from 'node:child_process'
 import { chmodSync, copyFileSync, cpSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { join, relative } from 'node:path'
@@ -78,6 +83,15 @@ export function serverLock (lock: Lock): Lock & { requires: boolean } {
   return { name, version, lockfileVersion, requires: true, packages: { '': { version, dependencies }, ...kept } }
 }
 
+/** Writes the package.json and package-lock.json from which `npm ci` installs the server's packages. */
+export function writeManifests (root: string, folder: string): void {
+  const read = <T>(file: string): T => JSON.parse(readFileSync(join(root, file), 'utf8')) as T
+  const write = (file: string, value: unknown): void => { writeFileSync(join(folder, file), `${JSON.stringify(value, null, 2)}\n`) }
+  mkdirSync(folder, { recursive: true })
+  write('package.json', serverPackage(read<PackageJson>('package.json')))
+  write('package-lock.json', serverLock(read<Lock>('package-lock.json')))
+}
+
 /** npm is a script on Windows, which Node starts only through cmd.exe. */
 export function npmCommand (platform: Platform, args: string[]): [string, string[]] {
   return platform === 'win32' ? ['cmd.exe', ['/c', 'npm.cmd', ...args]] : ['npm', args]
@@ -92,7 +106,8 @@ export interface StageOptions {
   seed: (dest: string) => Promise<void>
 }
 
-const NOTICES = ['LICENSE', 'LICENSE-MIT.txt', 'AUTHORS', 'THIRD-PARTY-NOTICES.md']
+/** The license texts and what they refer to. The Docker image ships them too. */
+export const NOTICES: readonly string[] = ['LICENSE', 'LICENSE-MIT.txt', 'AUTHORS', 'THIRD-PARTY-NOTICES.md']
 
 export async function stage ({ root, stageDir, platform, target, install, seed }: StageOptions): Promise<void> {
   const exe = exeName(platform)
@@ -117,17 +132,20 @@ export async function stage ({ root, stageDir, platform, target, install, seed }
   cpSync(editor, join(stageDir, 'dist', 'editor'), { recursive: true, filter: from => relative(editor, from) !== browserTests })
   for (const notice of NOTICES) copyFileSync(join(root, notice), join(stageDir, notice))
 
-  const read = <T>(file: string): T => JSON.parse(readFileSync(join(root, file), 'utf8')) as T
-  const write = (file: string, value: unknown): void => { writeFileSync(join(stageDir, file), `${JSON.stringify(value, null, 2)}\n`) }
-  write('package.json', serverPackage(read<PackageJson>('package.json')))
-  write('package-lock.json', serverLock(read<Lock>('package-lock.json')))
+  writeManifests(root, stageDir)
   install(stageDir)
   await seed(join(stageDir, 'seed', 'node'))
 }
 
 await runAsScript(import.meta.url, 'stage', async () => {
   const platform = platformOf(process.platform)
-  const { values } = parseArgs({ options: { target: { type: 'string', default: TARGETS[platform] }, out: { type: 'string' } } })
+  const { values } = parseArgs({
+    options: { target: { type: 'string', default: TARGETS[platform] }, out: { type: 'string' }, manifests: { type: 'string' } }
+  })
+  if (values.manifests !== undefined) {
+    writeManifests(ROOT, values.manifests)
+    return
+  }
   const { cache, stage: stageDir } = outFolders(values.out)
   mkdirSync(cache, { recursive: true })
   await stage({

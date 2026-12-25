@@ -1,7 +1,7 @@
 # CI: build + unit on every push/PR, then e2e shards in parallel.
 #
 # Three jobs:
-#   build-and-unit  -- American spelling, version check, lint, typecheck, build, vitest, upload dist/editor artifact
+#   build-and-unit  -- American spelling, declared Docker images, version check, lint, typecheck, build, vitest, upload dist/editor artifact
 #   e2e-chromium    -- download artifact, run e2e --project chromium (in Playwright container)
 #   e2e-firefox     -- download artifact, run e2e --project firefox (in Playwright container)
 #
@@ -89,6 +89,27 @@ jobs:
         # Keeps the gate's files out of the tree the later steps lint, build and test.
         run: rm -rf .american-spelling
 
+      # Docker images. The cross-repo checker from bilbospocketses/docker-keeps fails
+      # on an image the code names that docker-images.json does not declare, and on a
+      # declared one nothing names any more. Steps here for the same reason as above.
+      # A Dependabot bump of the Dockerfile's base fails it until docker-images.json
+      # holds the new reference too. It does not read `container:`, so the e2e jobs
+      # name their image again in a `docker-keep` comment, which it does read.
+      - name: Check out the docker-keeps checker
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: bilbospocketses/docker-keeps
+          ref: 034462d0b093b2e916984cdec88a6e3653807944 # v1.0.0
+          path: .docker-keeps
+          persist-credentials: false
+      - name: Check the declared Docker images
+        # The runner's own Python 3; the checker is stdlib-only.
+        run: >-
+          bash .github/scripts/stall-watch.sh --name "Check the declared Docker images" --
+          python3 .docker-keeps/docker_keeps.py check --repo . --ref HEAD --name svgedit
+      - name: Remove the checker checkout
+        run: rm -rf .docker-keeps
+
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: '24'
@@ -127,7 +148,7 @@ jobs:
   e2e-chromium:
     needs: build-and-unit
     runs-on: ubuntu-latest
-    container: mcr.microsoft.com/playwright:v1.57.0-noble
+    container: mcr.microsoft.com/playwright:v1.57.0-noble # docker-keep: mcr.microsoft.com/playwright:v1.57.0-noble
     env:
       # Firefox refuses to launch when $HOME isn't owned by the current user
       # (Playwright-in-Docker quirk). Setting HOME=/root sidesteps it.
@@ -166,7 +187,7 @@ jobs:
   e2e-firefox:
     needs: build-and-unit
     runs-on: ubuntu-latest
-    container: mcr.microsoft.com/playwright:v1.57.0-noble
+    container: mcr.microsoft.com/playwright:v1.57.0-noble # docker-keep: mcr.microsoft.com/playwright:v1.57.0-noble
     env:
       # Firefox refuses to launch when $HOME isn't owned by the current user
       # (Playwright-in-Docker quirk). Setting HOME=/root sidesteps it.

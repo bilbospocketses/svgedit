@@ -37,7 +37,35 @@ npm test           # lint + vitest unit suite + Playwright e2e
 
 - `npm run build:launcher` — build the native Velopack launcher (`launcher/`, Rust). Optional;
   not needed for the web app.
-- [`docs/RELEASING.md`](./docs/RELEASING.md) — how the Windows and Linux packages are built and released.
+- [`docs/RELEASING.md`](./docs/RELEASING.md) — how the Windows and Linux packages and
+  the Docker image are built and released.
+
+## Run with Docker
+
+Each release publishes an image for amd64 and arm64 to Docker Hub (`bilbospocketses/svgedit`) and
+GHCR (`ghcr.io/bilbospocketses/svgedit`).
+
+```sh
+docker run -d --name svgedit --restart unless-stopped \
+  -p 127.0.0.1:8100:8100 -v svgedit-data:/data bilbospocketses/svgedit:beta
+```
+
+Until 8.0.0 is out there are only betas, so the command asks for `:beta`. After that, leave it out to
+get the newest stable release.
+
+Open `http://localhost:8100/`. The server always uses port 8100 inside the container; to use another
+port, change the middle number, as in `-p 127.0.0.1:9000:8100`.
+
+- **Network access:** `127.0.0.1:` keeps the editor on this computer. Leave it out to reach it from
+  other machines. The image has no login and no HTTPS, and answers to any host name, so put a
+  reverse proxy in front of it before exposing it further.
+- **Data:** `/data` holds only the server's own settings. Your drawings are not stored there: they
+  stay in the browser until you save them to a file. If you mount a folder instead of a volume, user
+  1000 must be able to write to it.
+- **Tags:** `latest` and `stable` are the newest stable release, `beta` the newest beta, and each
+  version has its own tag, such as `8.0.0`.
+- **Updates:** the container does not update itself. Pull the new image, remove the container
+  (`docker rm -f svgedit`) and run the command again.
 
 ## Repository layout
 

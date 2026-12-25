@@ -1,12 +1,13 @@
 # Releasing svgedit
 
-A release is a label on a pull request. Two workflows do the rest:
+A release is a label on a pull request. Three workflows do the rest:
 
 1. Merge a PR with the label `release:beta` or `release:stable`.
 2. `auto-release.yml` opens a PR titled `chore: bump to vX.Y.Z`. It sets the version everywhere,
    dates the changelog's Unreleased notes, and merges by itself when CI is green.
 3. That merge makes `auto-release.yml` tag the commit `vX.Y.Z`.
-4. The tag starts `release.yml`, which builds the packages and publishes the GitHub release.
+4. The tag starts `release.yml`, which builds the packages and publishes the GitHub release. It also
+   starts `docker-publish.yml`, which publishes the Docker image. Neither waits for the other.
 
 A PR without either label releases nothing. Its notes wait under `## [Unreleased]`.
 
@@ -56,6 +57,16 @@ gh workflow run auto-release.yml -f version=8.0.0-beta.1
 Until that bump is merged, don't put a release label on any PR. After it, `release:beta` makes
 `8.0.0-beta.2`, and `release:stable` makes `8.0.0`.
 
+If the first `Docker image` run stops before its step "Publish every tag" starts, nothing was
+published, and re-running it is right. Once that step has started, don't re-run it: a registry may not
+say that it already has the image, and a second run could then publish two different images under one
+version. Create the repository that is missing by hand first, as described under
+[When a release fails](#when-a-release-fails), and then release the next version.
+
+After it is published, check that the image on GHCR is public, because a new package can start as
+private. On your GitHub profile, open **Packages** > `svgedit`. If it is private, open **Package
+settings**, click **Change visibility** under "Danger Zone" and select **Public**. This is permanent.
+
 ## One-time setup
 
 The repository owner does this once, before the first release.
@@ -63,9 +74,11 @@ The repository owner does this once, before the first release.
 1. **Create a GitHub App** (Settings > Developer settings > GitHub Apps). It needs no webhook, and
    two repository permissions: **Contents: read and write** and **Pull requests: read and write**.
    Install it on this repository only.
-2. **Add two secrets** (repository Settings > Secrets and variables > Actions):
+2. **Add four secrets** (repository Settings > Secrets and variables > Actions):
    - `RELEASE_APP_ID`: the app's ID.
    - `RELEASE_APP_PRIVATE_KEY`: a private key made on the app's page, the whole `.pem` text.
+   - `DOCKER_USERNAME`: the Docker Hub account that can push to `bilbospocketses/svgedit`.
+   - `DOCKER_PAT`: an access token of that account that may read and write.
 3. **Create the two labels:**
 
    ```bash
@@ -77,8 +90,9 @@ The app is needed because GitHub starts no workflow for what the built-in `GITHU
 bump PR would get no CI, and the tag no build. GitHub also signs the commits an app makes through
 its API, and `master` takes only signed commits.
 
-Without the secrets, ordinary merges still pass. A merge that asks for a release fails, and the
-error names the missing secret.
+Without the app's secrets, ordinary merges still pass. A merge that asks for a release fails, and the
+error names the missing secret. Without the Docker secrets, the GitHub release still goes out, but no
+image does, not even to GHCR.
 
 ## What a release contains
 
@@ -134,6 +148,17 @@ after any change to `scripts/release/`, `launcher/` or the workflow. CI builds n
 run is the only check of the MSI and its install folder. Install the MSI on a clean Windows machine
 and start the AppImage on a clean Linux one.
 
+The Docker image has a dry run of its own. It builds, tests and scans both platforms, lists the tags
+a release would publish, and says whether a registry already has the version:
+
+```bash
+gh workflow run docker-publish.yml --ref <branch>
+```
+
+Do one before the first release too. It logs in to GHCR for the lookup, as a release does, and logs
+out again before the last step. Only that shows what GHCR answers while the image does not exist yet.
+If the run stops there, fix it before you tag: a tag's run always uses the files of that tag.
+
 ## Build a package by hand
 
 On the system the package is for, with Rust, the .NET SDK and, on Linux, `mksquashfs`:
@@ -157,7 +182,8 @@ Nothing is published until every build has passed. `gh run list --workflow relea
 
 - **The PR was merged without its label.** Add the label to the merged PR, then re-run the
   `Auto Release` run of its merge.
-- **The secrets are missing.** Add them, then re-run the failed `Auto Release` run.
+- **The secrets are missing.** Add them, then re-run the failed `Auto Release` run, or the
+  `Docker image` run when it is a Docker secret.
 - **The bump PR does not merge.** If CI failed, fix the cause on `master` first. Then re-run the
   `Auto Release` run that opened the PR. It moves the same PR to a fresh commit on the newest
   `master`, which also clears a changelog conflict. Do this only while the bump PR is open: after
@@ -172,6 +198,30 @@ Nothing is published until every build has passed. `gh run list --workflow relea
 An older release can still be published this way after a newer one. GitHub's "Latest" mark then stays
 with the newer version, betas included.
 
+The Docker image of an older release gets only its own version's tag. `stable` and `latest`, or
+`beta`, stay where they are as soon as git has a newer tag of the same channel, even if that
+version's image was never published. The log of the `Docker image` run says which names it left.
+
+A published version keeps its Docker image. Re-running its run only copies that image to the tags and
+the registry that miss it. New Debian fixes need a new version. The run stops when the two registries
+hold different images of the version, or when one of them gives no clear answer. The log shows the
+answer and says what to do.
+
+A registry may answer "denied" while the repository does not exist yet. Only the first release goes
+on after that, so a later one stops while a repository is missing. If the first version's
+`Docker image` run never started its step "Publish every tag", re-run it, then the later one. GitHub
+allows that for 30 days. If the step had started, or if a re-run cannot work, create the repository
+by hand and re-run the later version:
+
+- **Docker Hub:** open **My Hub** > **Repositories** > **Create repository**. The name is `svgedit`,
+  the visibility **Public**.
+- **GHCR:** the first push creates it. Log in with a classic token that has `write:packages`, and push
+  any image as `svgedit`, with a tag that is no version, such as `setup`. In its **Package settings**,
+  under "Manage Actions access", add this repository with the role **Write**.
+
+Re-running only a failed publish job works for 7 days, the time GitHub keeps the built images. After
+that, use "Re-run all jobs".
+
 **A published release is bad.** GitHub locks a release once it is published: its files and its tag
 can no longer be changed. Only the title, the notes, and the pre-release and "Latest" marks can.
 Don't delete it, because some users already have it, and its tag name can never be used again.
@@ -183,13 +233,14 @@ gh release edit vX.Y.Z --prerelease
 
 ## Pinned versions
 
-Dependabot does not see these. Each is written in one place:
+Dependabot does not see these. Each is written only where the table says:
 
 | What | Where | How to update |
 | --- | --- | --- |
 | vpk, Velopack's packaging tool | `scripts/release/vpk.ts` | Match the `velopack` crate in `launcher/Cargo.lock`. A unit test fails when vpk is older than the crate. Take the hash as shown below |
 | Node | `scripts/release/seed-node.ts` | Take both hashes from `SHASUMS256.txt.asc` in `https://nodejs.org/dist/<version>/`, after checking its signature against [the release keys](https://github.com/nodejs/release-keys) |
 | AppImage runtime | `scripts/release/appimage-runtime.ts` | Use a dated release of [type2-runtime](https://github.com/AppImage/type2-runtime/releases), never `continuous`. Check `runtime-x86_64.sig` |
+| Grype, which scans the Docker image | `.github/scripts/docker-scan.sh` and `docker-images.json` | Pick one of [its releases](https://github.com/anchore/grype/releases). `docker buildx imagetools inspect` prints the digest of its image. Then do a dry run of the Docker image |
 
 A new vpk can change the MSI. Read its release notes, and do a dry run. To get its hash:
 
@@ -220,6 +271,9 @@ These are trusted without a pin of ours:
 
 - the tools on GitHub's runners, and what they install: Rust through `rustup`, and apt packages
 - the actions, which are pinned by commit, and the Node and .NET SDK that two of them install
+- `moby/buildkit:buildx-stable-1`, which builds the Docker image, and
+  `docker/buildkit-syft-scanner:stable-1`, which lists the packages in it: they come with Docker's own
+  build tool and follow its version
 
 npm and Cargo check their packages against the hashes in `package-lock.json` and
 `launcher/Cargo.lock`.
