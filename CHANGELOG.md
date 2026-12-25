@@ -7,6 +7,44 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed (Linux and Windows behave alike -- 2026-12-24)
+
+- Launcher on Linux: a normal and an elevated instance use separate locks, as on Windows. With one
+  shared file, a file root had created left a normal user with no instance guard.
+- Launcher on Linux: each user's lock has a folder of its own, open to that user alone. An instance
+  holds a lock in each place that can have one: the runtime folder, the data root and `/tmp`. Two
+  starts in different environments, such as a desktop session and cron, thus still see each other.
+- Launcher on Linux: a relative `XDG_RUNTIME_DIR` is ignored, and a first start under a strict umask
+  no longer leaves a lock folder that later starts cannot use.
+- Launcher on Linux: a lock folder that is a link or belongs to someone else is refused, and a lock
+  file that is a link is not followed. The effective user id decides if an instance is elevated.
+- CI watchdog on Linux: a step's own output, CPU use and I/O count as progress, as on Windows.
+  Data the runner receives counts only while the step runs a process as another user.
+- CI watchdog on Linux: work still counts after a process leaves the step's process group or session
+  and its parent exits.
+- CI watchdog: every limit may be a fraction, and none above 0 is rounded down to 0. On Linux a
+  setting that is not a number stops the step at once with a message.
+- CI watchdog: setting the clock, or a machine that sleeps, no longer makes a healthy step look
+  stalled or hides a real stall. Quiet time is counted in polls instead of read from the clock.
+- CI watchdog on Linux: if a finished step leaves processes behind and one holds its output open,
+  they get 30 quiet seconds to end before they are stopped, as on Windows.
+- CI watchdog on Linux: a stall stops the step's processes wherever they are, not only its process
+  group. A process number that has gone to another process is never signaled.
+- CI watchdog on Windows: a process stays part of the step when its parent has ended, as on Linux.
+  Its CPU use and I/O count as progress, and it is stopped with what it starts. Its number and its
+  start time must both match, and a process that started before its parent is not taken for a child,
+  so an unrelated process with a reused number is left alone.
+- CI watchdog on Windows: a network count that cannot be read no longer ends the watchdog while the
+  step goes on. The duration notice then says "at least", or that the amount is unknown.
+- CI watchdog: a process that is still running after that is named in a warning, by number and
+  program. On Linux this can be a root process under `sudo` that ignores TERM; on Windows, one that
+  the user may not end.
+- CI watchdog: the duration notice says "at least" before the CPU and I/O a step used, because work
+  done between a process's last poll and its end is not seen.
+- CI watchdog on Linux: the temporary log it makes when no `--log` is given is removed at the end.
+- CI watchdog: a stall stops only containers with the step's own label, and on Windows a failed
+  process-list read no longer skips the kill.
+
 ### Changed (tests -- perf specs run on Chromium only -- 2026-12-24)
 
 - The three perf specs belong to the Chromium e2e run alone, so the Firefox run lists no skips.
