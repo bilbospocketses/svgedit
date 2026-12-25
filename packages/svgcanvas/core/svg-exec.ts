@@ -317,7 +317,7 @@ const svgToString = (elem: Element, indent: number): string => {
             break
           case 3: {
             // text node
-            const str = (child.nodeValue ?? '').replace(/^\s+|\s+$/g, '')
+            const str = (child.nodeValue ?? '').trim()
             if (str !== '') {
               bOneLine = true
               out.push(String(toXml(str)))

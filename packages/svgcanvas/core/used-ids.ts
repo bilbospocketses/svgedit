@@ -40,10 +40,21 @@ const decodeUtf8 = (run: string): string => {
   }
 }
 
+/**
+ * Drops ASCII spaces and control characters at both ends, as URLs do, and no other space.
+ * A pattern for the end would start again at every blank inside, which is slow for a long run.
+ */
+const trimUrl = (url: string): string => {
+  let start = 0
+  let end = url.length
+  while (start < end && url.charCodeAt(start) <= 0x20) start++
+  while (end > start && url.charCodeAt(end - 1) <= 0x20) end--
+  return url.slice(start, end)
+}
+
 /** The ids an `href` can mean. Empty for anything but a `#fragment`. */
 export const readHrefIds = (href: string | null | undefined): string[] => {
-  // URLs drop ASCII spaces and control characters at both ends, and no other space.
-  const text = (href ?? '').replace(/^[\0- ]+|[\0- ]+$/g, '')
+  const text = trimUrl(href ?? '')
   if (!text.startsWith('#')) return []
   const id = text.slice(1)
   return [...new Set([id.replace(PERCENT_RUN, decodeUtf8), id.replace(PERCENT_RUN, decodeLatin1), id])]

@@ -31,6 +31,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Blur works on a shape whose id holds a space or another character that a `url()` has to encode.
 - Saving scans the drawing once, however many unused defs refer to each other. One call to
   `removeUnusedDefElems()` now removes them all; it used to take one call per link in the chain.
+- Opening and saving stay fast on a drawing with a very long run of blanks inside a reference or a text.
 
 ### Fixed (lost gradient edits -- 2026-12-24)
 
