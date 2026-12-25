@@ -230,6 +230,52 @@ test.describe('Moving, resizing and undo', () => {
     }
   })
 
+  for (const [name, before] of Object.entries({
+    // Let go on the very pixel it was pressed on, so nothing counts as moved.
+    'a click that wobbled': async (page: Page, x: number, y: number) => {
+      await page.mouse.move(x + 2, y + 1)
+      await page.mouse.move(x, y)
+      await page.mouse.up()
+    },
+    // The canvas never hears of that release, so the shapes follow the mouse until the next press.
+    'a drag released outside the canvas': async (page: Page, x: number, y: number) => {
+      await page.mouse.move(x + 30, y + 10, { steps: 3 })
+      const tools = (await page.locator('#tools_left').boundingBox())!
+      await page.mouse.move(tools.x + tools.width / 2, tools.y + tools.height / 2)
+      await page.mouse.up()
+      await page.mouse.move(x + 40, y + 30, { steps: 3 })
+    }
+  })) {
+    test(`undoing a drag of two shapes brings both back after ${name}`, async ({ page }) => {
+      await load(page, `${SHAPES.rect}<rect id="other" x="200" y="250" width="100" height="40" ${PAINT}/>`)
+      const ids = ['t', 'other']
+      const drawn = () => Promise.all(ids.map(id => outlines(page, id)))
+      const middle = async () => {
+        const box = (await page.locator('#t').boundingBox())!
+        return [Math.round(box.x + box.width / 2), Math.round(box.y + box.height / 2)] as const
+      }
+      await select(page, ids)
+      const pressed = await middle()
+      await page.mouse.move(...pressed)
+      await page.mouse.down()
+      await before(page, ...pressed)
+
+      const start = await drawn()
+      const [x, y] = await middle()
+      await page.mouse.move(x, y)
+      await page.mouse.down()
+      await page.mouse.move(x + 25, y + 10, { steps: 3 })
+      await page.mouse.move(x + 50, y + 20, { steps: 3 })
+      await page.mouse.up()
+      const zoom = await page.evaluate(() => window.svgEditor.svgCanvas.getZoom())
+      for (const [i, id] of ids.entries()) {
+        await expectDrawn(page, shift(start[i]!, 50 / zoom, 20 / zoom), `drag ${id}`, id)
+      }
+      await undo(page)
+      for (const [i, id] of ids.entries()) await expectDrawn(page, start[i]!, `undo ${id}`, id)
+    })
+  }
+
   test('selecting shapes with a rubber band changes nothing that undo could take back', async ({ page }) => {
     const transforms = { t: 'rotate(20 250 170)', other: 'translate(10 20)' }
     await load(page, SHAPES.rect!.replace('id="t"', `id="t" transform="${transforms.t}"`) +

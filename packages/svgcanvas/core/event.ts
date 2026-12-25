@@ -1252,6 +1252,9 @@ const mouseDownEvent = (evt: MouseEvent): void => {
   svgCanvas.setStartTransform(startTransform)
   // For undo, so before the transform list is merged below.
   svgCanvas.dragStartTransforms = new Map(mouseTarget ? [[mouseTarget, startTransform ?? '']] : [])
+  // Still set after a drag that ended where it began, or outside the canvas. The next move would
+  // then not store the other selected elements.
+  svgCanvas.hasDragStartTransform = false
 
   const tlist = getTransformList(mouseTarget!)
 
