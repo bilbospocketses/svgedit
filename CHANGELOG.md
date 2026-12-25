@@ -9,18 +9,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Security (references to other files -- 2026-12-24)
 
-- Opening a drawing no longer fetches another file through a `url()` with an escaped name, such as
-  `u\72l(...)`, or one in capitals. Attributes, inline styles, `<style>` and `@import` are covered.
+- Opening a drawing no longer fetches another file through a paint, filter, marker, mask or clip path,
+  however the reference is written. Attributes, inline styles, `<style>` and `@import` are covered.
+- The editor's background color no longer accepts a reference to another file, however it is written.
 
 ### Fixed (defs lost on save -- 2026-12-24)
 
 - Saving keeps a gradient, filter, marker or symbol that only the drawing's root element, a `<style>`
   rule or an inline style uses. It used to delete them from the open drawing too.
 - Saving also keeps an unused symbol that holds a gradient or shape used elsewhere in the drawing.
+- Saving keeps an `<svg>` nested in a symbol, group, pattern or mask. An imported file with one used
+  to lose that artwork from both the open drawing and the saved file, and undo could not restore it.
 - Saving keeps a def whose reference is escaped or percent-encoded, such as `url(#a\:b)` or
   `url(#a%20b)`. References are now read the way browsers read them.
 - Import, paste, ungroup, clip paths, blur, markers and the gradient editor read them the same way.
   An imported shape kept the old reference and lost its fill, and the editor showed white.
+- Undo after a save, flips and path edits read them that way too.
+- An imported shape keeps every filter in its list, and the color to fall back on after a gradient.
+  Only the first reference used to stay.
 - Importing a drawing with an id or a reference named `constructor` no longer fails.
 - Blur works on a shape whose id holds a space or another character that a `url()` has to encode.
 - Saving scans the drawing once, however many unused defs refer to each other. One call to
@@ -49,6 +55,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A radial gradient that takes its stops from a linear one, as Inkscape writes them, keeps its colors.
 - The editor reads percentages, named colors and inline stop styles, and its preview now draws the
   focus point and the transform.
+
+### Fixed (source dialog buttons -- 2026-12-24)
+
+- Apply Changes and Cancel stay clear of the text box when a label needs a second line, as it does
+  with a wide font or in a narrow window. The text box used to cover part of the buttons.
 
 ### Fixed (missing image at startup -- 2026-12-24)
 
