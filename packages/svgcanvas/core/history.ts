@@ -123,10 +123,11 @@ export class Command {
   }
 
   /**
-    * Returns the command class name for display/debugging.
+    * The command's type. The undo handler (undo.ts) compares it, so each command names
+    * its own: a bundler may rename classes, which makes `constructor.name` unusable.
   */
   type (): string {
-    return this.constructor.name
+    return 'Command'
   }
 }
 
@@ -134,6 +135,8 @@ export class Command {
  * History command for an element that had its DOM position changed.
 */
 export class MoveElementCommand extends Command {
+  override type (): string { return 'MoveElementCommand' }
+
   oldNextSibling: Node | null
   oldParent: Node
   newNextSibling: Node | null
@@ -188,6 +191,8 @@ export class MoveElementCommand extends Command {
 * History command for an element that was added to the DOM.
 */
 export class InsertElementCommand extends Command {
+  override type (): string { return 'InsertElementCommand' }
+
   parent: Node | null
   nextSibling: Node | null
 
@@ -233,6 +238,8 @@ export class InsertElementCommand extends Command {
 * History command for an element removed from the DOM.
 */
 export class RemoveElementCommand extends Command {
+  override type (): string { return 'RemoveElementCommand' }
+
   nextSibling: Node | null
   parent: Node
 
@@ -282,6 +289,8 @@ export type CommandAttributes = Record<string, string | null>
 * Usually an attribute change, but can also be textcontent.
 */
 export class ChangeElementCommand extends Command {
+  override type (): string { return 'ChangeElementCommand' }
+
   newValues: CommandAttributes
   oldValues: CommandAttributes
 
@@ -386,6 +395,8 @@ function unwrapTextChange (cmd: Command): ChangeElementCommand | null {
 * History command that can contain/execute multiple other commands.
 */
 export class BatchCommand extends Command {
+  override type (): string { return 'BatchCommand' }
+
   stack: Command[]
 
   /**

@@ -607,6 +607,8 @@ class SvgCanvas implements ISvgCanvas {
       cleanup()
     }
     this.listenerCleanups = []
+    // Another canvas's listeners can still ask this one, the canvas made last, whether a drag is going on.
+    this.setStarted(false)
   }
 
   getSvgOption (): { round_digits: number; apply?: boolean; images?: string } {
@@ -1195,27 +1197,18 @@ class SvgCanvas implements ISvgCanvas {
 
   /** Re-append any defs elements referenced by elem (and its descendants) that were previously removed */
   restoreRefElements (elem: Element): void {
-    const attrs: Record<string, string | null> = {}
-    refAttrs.forEach((item, _) => {
-      attrs[item] = elem.getAttribute(item)
-    })
-    Object.values(attrs).forEach(val => {
-      if (val?.startsWith('url(')) {
+    for (const el of [elem, ...elem.querySelectorAll('*')]) {
+      for (const attr of refAttrs) {
+        const val = el.getAttribute(attr)
+        if (!val?.startsWith('url(')) continue
         const urlRef = getUrlFromAttr(val)
-        if (!urlRef) return
+        if (!urlRef) continue
         const id = urlRef.slice(1)
         const removed = this.removedElements[id]
         if (removed && !getElement(id)) {
           findDefs().append(removed)
           delete this.removedElements[id]
         }
-      }
-    })
-    const childs = elem.getElementsByTagName('*')
-
-    if (childs.length) {
-      for (let i = 0, l = childs.length; i < l; i++) {
-        this.restoreRefElements(childs[i] as Element)
       }
     }
   }

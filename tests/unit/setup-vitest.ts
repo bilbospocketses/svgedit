@@ -228,7 +228,6 @@ win.SVGPathElement = win.SVGElement || function SVGPathElement () {}
 
 // Matrix/transform helpers.
 win.SVGMatrix = win.SVGMatrix || SVGMatrixPolyfill
-win.DOMMatrix = win.DOMMatrix || SVGMatrixPolyfill
 win.SVGTransform = win.SVGTransform || SVGTransformPolyfill
 win.SVGTransformList = win.SVGTransformList || SVGTransformListPolyfill
 

@@ -23,6 +23,7 @@ import {
 } from './math.js'
 import { mergeDeep } from '../common/util.js'
 
+import type { CommandAttributes } from './history.js'
 import type { ISvgCanvas } from './svgcanvas-types.js'
 
 let svgCanvas = null as unknown as ISvgCanvas
@@ -174,6 +175,15 @@ export const readGeometry = (elem: Element): Record<string, unknown> => {
   ))
 }
 
+/** What `remapElement` can change on a text and its tspans, with the text first; empty for any other element. */
+const readTextAttributes = (elem: Element): Array<{ elem: Element, attrs: CommandAttributes }> =>
+  ['text', 'tspan'].includes(elem.tagName)
+    ? [elem, ...Array.from(elem.children).filter(child => child.tagName === 'tspan')].map(elem => ({
+        elem,
+        attrs: Object.fromEntries(['x', 'y', 'font-size'].map(attr => [attr, elem.getAttribute(attr)]))
+      }))
+    : []
+
 /**
  * Recalculates the dimensions and transformations of a selected element.
  * @function module:recalculate.recalculateDimensions
@@ -299,6 +309,8 @@ export const recalculateDimensions = (selected: Element): InstanceType<typeof Ba
       initial[attr] = convertToNum(attr, typeof val === 'string' ? val : (typeof val === 'number' ? String(val) : ''))
     }
   }
+  const [text, ...tspans] = readTextAttributes(selected)
+  Object.assign(initial, text?.attrs)
   // Save the start transform value
   initial.transform = svgCanvas.getStartTransform() || ''
   const paint = { fill: selected.getAttribute('fill'), stroke: selected.getAttribute('stroke') }
@@ -503,6 +515,10 @@ export const recalculateDimensions = (selected: Element): InstanceType<typeof Ba
 
   // Record the changes for undo functionality
   batchCmd.addSubCommand(new ChangeElementCommand(selected, initial as Record<string, string | null>))
+  for (const { elem, attrs } of tspans) {
+    const changed = Object.entries(attrs).filter(([attr, value]) => elem.getAttribute(attr) !== value)
+    if (changed.length) batchCmd.addSubCommand(new ChangeElementCommand(elem, Object.fromEntries(changed)))
+  }
 
   return batchCmd
 }

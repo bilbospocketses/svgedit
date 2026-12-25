@@ -17,7 +17,7 @@ if the work is substantial.
 
 ## Prerequisites
 
-- **Node ≥ 22.18** (the development tools need it; the built server runs on Node ≥ 20)
+- **Node 22.22.2+, 24.15+ or 26+** (the development tools need it; the built server runs on Node ≥ 20)
 - A modern Chromium-based browser for testing manually. Playwright tests run Chromium + Firefox automatically.
 
 ## Setup

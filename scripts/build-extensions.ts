@@ -89,13 +89,12 @@ await build({
     // would be publicly fetchable under the served dist/editor/extensions/ tree.
     sourcemap: false,
     minify: false, // keep exports intact
-    rollupOptions: {
+    rolldownOptions: {
       treeshake: false,
       preserveEntrySignatures: 'strict',
       input: entries,
       output: {
         format: 'es',
-        inlineDynamicImports: false,
         preserveModules: true,
         preserveModulesRoot: extensionsRoot,
         entryFileNames: '[name].js',
