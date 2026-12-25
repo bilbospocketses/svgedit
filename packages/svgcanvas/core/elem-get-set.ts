@@ -16,7 +16,7 @@ import {
   convertToNum
 } from './units.js'
 import { getParents } from '../common/util.js'
-import { isSafeImageHref } from './sanitize.js'
+import { cssMatches, isSafeImageHref } from './sanitize.js'
 import { findSameGradient } from './same-gradient.js'
 import { writeUrl } from './used-ids.js'
 import { warn } from '../common/logger.js'
@@ -896,7 +896,7 @@ const setBackgroundMethod = (color: string, url: string): void => {
   let bgImg: Element | null = getElement('background_image')
   let bgPattern: Element | null = getElement('background_pattern')
   const fillVal = color === 'chessboard' ? '#fff' : color
-  if (UNSAFE_PAINT.test(fillVal)) {
+  if (cssMatches(UNSAFE_PAINT, fillVal)) {
     warn(`unsafe background color ignored (${fillVal})`, null, 'elem-get-set')
   } else {
     border.setAttribute('fill', fillVal)

@@ -45,6 +45,25 @@ test.describe('Escaped and percent-encoded references', () => {
     expect(outside).toEqual([])
   })
 
+  test('a reference to another file next to other CSS makes the editor fetch nothing', async ({ page, baseURL }) => {
+    const outside: string[] = []
+    page.on('request', (request) => { if (request.url().includes('/outside/')) outside.push(request.url()) })
+    const values = [
+      (url: string) => `/**/url(${url})`, (url: string) => `/*url(#*/url(${url})`, (url: string) => `/*url("#*/url(${url})`,
+      (url: string) => `blur(1px) url(${url})`, (url: string) => `image-set("${url}" 1x)`,
+      (url: string) => `-webkit-image-set("${url}" 1x)`, (url: string) => `im\\61ge-set("${url}" 1x)`
+    ]
+    const shapes = ['clip-path', 'fill', 'filter', 'mask', 'stroke'].flatMap((attr) => values.flatMap((write, i) => {
+      const value = write(`${baseURL}/outside/${attr}-${i}.svg#x`).replaceAll('"', '&quot;')
+      return [`<rect width="9" height="9" ${attr}="${value}"/>`, `<rect width="9" height="9" style="${attr}:${value}"/>`]
+    }))
+    await setSvgSource(page, file(shapes.join('')))
+    await expect(page.locator('#svgcontent rect')).toHaveCount(shapes.length)
+    await page.waitForLoadState('networkidle')
+    expect(outside).toEqual([])
+    expect(await page.locator('#svgcontent').evaluate((root) => root.outerHTML)).not.toContain('/outside/')
+  })
+
   for (const [id, fill] of FILLS) {
     test(`an imported shape keeps its fill: ${fill}`, async ({ page }) => {
       await page.evaluate((source) => {

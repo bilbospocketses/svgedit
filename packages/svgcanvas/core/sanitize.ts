@@ -6,7 +6,7 @@
  */
 
 import { getReverseNS, NS } from './namespaces.js'
-import { getHref, getRefElem, setHref } from './utilities.js'
+import { getHref, setHref } from './utilities.js'
 import { decodeCss, readHrefIds, readUrlIds } from './used-ids.js'
 import { warn } from '../common/logger.js'
 
@@ -21,8 +21,10 @@ const SAFE_DATA_NAME = /^(?:se:[A-Za-z][\w-]*|data-[a-z][\w.:-]*)$/
 // CSS value constructs that fetch or script — never promote/keep these (#3, #42).
 const UNSAFE_STYLE_VALUE = /url\s*\(|expression\s*\(|image-set\s*\(|javascript:/i
 const UNSAFE_IMPORT = /@import/i
+// Never needed in a reference inside the drawing. A harmless comment is dropped along with it.
+const UNSAFE_REFERENCE = /image-set\s*\(|\/\*/i
 /** Whether the CSS matches, as written or once its escapes are read the way browsers read them. */
-const cssMatches = (pattern: RegExp, css: string): boolean => pattern.test(css) || pattern.test(decodeCss(css))
+export const cssMatches = (pattern: RegExp, css: string): boolean => pattern.test(css) || pattern.test(decodeCss(css))
 
 // Todo: Split out into core attributes, presentation attributes, etc. so consistent
 /**
@@ -305,31 +307,13 @@ export const sanitizeSvg = (node: Node): void => {
       elem.remove()
       return
     }
-    // For <use> elements with missing width/height, derive defaults from referenced viewBox/size for proper sizing/selection
-    if (elem.nodeName === 'use') {
-      const ref = getRefElem(getHref(elem))
-      if (ref) {
-        const refViewBox = ref.getAttribute('viewBox')
-        const viewBoxParts = refViewBox ? refViewBox.split(/[\s,]+/).map(Number) : null
-        const refWidth = Number(ref.getAttribute('width'))
-        const refHeight = Number(ref.getAttribute('height'))
-        if (!elem.hasAttribute('width')) {
-          const width = viewBoxParts?.[2] ?? refWidth
-          if (width) elem.setAttribute('width', String(width))
-        }
-        if (!elem.hasAttribute('height')) {
-          const height = viewBoxParts?.[3] ?? refHeight
-          if (height) elem.setAttribute('height', String(height))
-        }
-      }
-    }
     // if the element has attributes pointing to a non-local reference,
     // need to remove the attribute
     ;['clip-path', 'fill', 'filter', 'marker-end', 'marker-mid', 'marker-start', 'mask', 'stroke'].forEach((attr) => {
       const val = elem.getAttribute(attr)
-      if (readUrlIds(val).some((ids) => !ids.length)) {
+      if (val && (readUrlIds(val).some((ids) => !ids.length) || cssMatches(UNSAFE_REFERENCE, val))) {
         elem.setAttribute(attr, '')
-        warn(`attribute ${attr} in element ${elem.nodeName} pointing to a non-local reference (${val}) is removed: ${elem.outerHTML}`, null, 'sanitize')
+        warn(`attribute ${attr} in element ${elem.nodeName} with an unsafe or non-local reference (${val}) is removed: ${elem.outerHTML}`, null, 'sanitize')
         elem.removeAttribute(attr)
       }
     })

@@ -294,4 +294,29 @@ describe('sanitizeSvg — url() to another file, however the name is written', (
   it.each(names)('keeps %s(#x), a reference inside the file', (name) => {
     expect(parse(`<rect fill="${name}(#x)"/>`).firstElementChild!.getAttribute('fill')).toBe(`${name}(#x)`)
   })
+
+  const attrs = ['clip-path', 'fill', 'filter', 'marker-end', 'marker-mid', 'marker-start', 'mask', 'stroke']
+  const inMarkup = (value: string): string => value.replaceAll('&', '&amp;').replaceAll('"', '&quot;')
+
+  it.each(attrs)('removes a %s that names another file next to other CSS', (attr) => {
+    const FILE = 'http://example.invalid/a.svg#x'
+    const values = [
+      `/**/url(${FILE})`, `/*url(#*/url(${FILE})`, `/*url("#*/url(${FILE})`, `/*url('#x')*/ url("${FILE}")`,
+      `url(#x) url(${FILE})`, `blur(1px) url(${FILE})`,
+      `image-set("${FILE}" 1x)`, `-webkit-image-set("${FILE}" 1x)`, `IMAGE-SET( "${FILE}" 1x)`, `im\\61ge-set("${FILE}" 1x)`
+    ]
+    for (const value of values) {
+      const inAttribute = parse(`<path ${attr}="${inMarkup(value)}"/>`).firstElementChild!
+      expect(inAttribute.hasAttribute(attr), value).toBe(false)
+      const inStyle = parse(`<path style="${attr}:${inMarkup(value)}"/>`)
+      expect(inStyle.firstElementChild!.hasAttribute(attr), `style, ${value}`).toBe(false)
+      expect(inStyle.outerHTML, `style, ${value}`).not.toContain('example.invalid')
+    }
+  })
+
+  it.each(attrs)('keeps a %s that names only what is in the file', (attr) => {
+    for (const value of ['none', '#ff0000', 'url(#x)', 'url("#x") red', 'blur(2px) url(#x)', 'url(#x) url(#y)']) {
+      expect(parse(`<path ${attr}="${inMarkup(value)}"/>`).firstElementChild!.getAttribute(attr), value).toBe(value)
+    }
+  })
 })
