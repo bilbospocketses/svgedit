@@ -115,3 +115,18 @@ export async function dragOnCanvas (page: Page, start: { x: number; y: number },
   await page.mouse.move(endX, endY)
   await page.mouse.up()
 }
+
+/** The color drawn at a point of an element, as fractions of its box: the center unless given. */
+export async function drawnColor (page: Page, selector: string, x = 0.5, y = 0.5): Promise<number[]> {
+  const box = (await page.locator(selector).boundingBox())!
+  const clip = { x: Math.round(box.x + box.width * x), y: Math.round(box.y + box.height * y), width: 1, height: 1 }
+  const png = (await page.screenshot({ clip })).toString('base64')
+  return page.evaluate(async (png) => {
+    const image = new Image()
+    image.src = 'data:image/png;base64,' + png
+    await image.decode()
+    const context = document.createElement('canvas').getContext('2d')!
+    context.drawImage(image, 0, 0)
+    return [...context.getImageData(0, 0, 1, 1).data].slice(0, 3)
+  }, png)
+}

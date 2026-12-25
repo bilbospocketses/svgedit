@@ -222,6 +222,34 @@ describe('flipSelectedElements', () => {
     }
   }
 
+  // Browsers read each of these as url(#paint).
+  for (const fill of ['URL(#paint)', 'u\\72l(#paint)', " url( '#paint' )"]) {
+    const addPaint = (tag: string): Element => {
+      const defs = document.createElementNS('http://www.w3.org/2000/svg', 'defs')
+      const paint = document.createElementNS('http://www.w3.org/2000/svg', tag)
+      paint.id = 'paint'
+      defs.append(paint)
+      svgCanvas.getSvgContent().prepend(defs)
+      return add('rect', { x: 10, y: 10, width: 40, height: 20, fill })
+    }
+
+    it(`a gradient named by ${fill} mirrors with the shape`, () => {
+      const rect = addPaint('linearGradient')
+      flip(rect, -1, 1)
+      expect(getTransformList(rect)!.numberOfItems).toBe(0)
+      expect(rect.getAttribute('fill')).toMatch(/^url\(#svg_\d+\)$/)
+      const mirrored = document.getElementById(rect.getAttribute('fill')!.slice(5, -1))!
+      expect(['x1', 'x2'].map(name => mirrored.getAttribute(name))).toEqual(['100%', '0%'])
+    })
+
+    it(`a pattern named by ${fill} flips through a matrix`, () => {
+      const rect = addPaint('pattern')
+      flip(rect, -1, 1)
+      expect(rect.getAttribute('fill')).toBe(fill)
+      expect(getMatrix(rect)).toMatchObject({ a: -1, b: 0, c: 0, d: 1, e: 60, f: 0 })
+    })
+  }
+
   it('markers on a shape that draws none, and dashes without a stroke, do not matter', () => {
     const rect = add('rect', { x: 10, y: 10, width: 40, height: 20, 'marker-start': 'url(#arrow)' })
     flip(rect, -1, 1)

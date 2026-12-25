@@ -26,6 +26,7 @@ import {
   changeSelectedAttributeNoUndoMethod,
   changeSelectedAttributeMethod
 } from './core/undo.js'
+import { getUsedIds } from './core/used-ids.js'
 import { init as selectionInit } from './core/selection.js'
 import { init as textActionsInit, textActionsMethod } from './core/text-actions.js'
 import { init as eventInit } from './core/event.js'
@@ -406,7 +407,8 @@ class SvgCanvas implements ISvgCanvas {
     this.saveOptions = { round_digits: 2 }
     this.importIds = {}
     this.extensions = {}
-    this.removedElements = {}
+    // No prototype: the keys are ids from the drawing, which can be any text.
+    this.removedElements = Object.create(null) as Record<string, Element>
     this.started = false
     this.startTransform = null
     this.currentMode = 'select'
@@ -1195,20 +1197,34 @@ class SvgCanvas implements ISvgCanvas {
     this.undoMgr.addCommandToHistory(cmd)
   }
 
-  /** Re-append any defs elements referenced by elem (and its descendants) that were previously removed */
+  /**
+   * Re-append every removed def that elem or its descendants use, and what those defs use in turn.
+   * Saving removes unused defs, so this must find uses the way {@link findUnusedDefs} does.
+   */
   restoreRefElements (elem: Element): void {
-    for (const el of [elem, ...elem.querySelectorAll('*')]) {
-      for (const attr of refAttrs) {
-        const val = el.getAttribute(attr)
-        if (!val?.startsWith('url(')) continue
-        const urlRef = getUrlFromAttr(val)
-        if (!urlRef) continue
-        const id = urlRef.slice(1)
-        const removed = this.removedElements[id]
-        if (removed && !getElement(id)) {
-          findDefs().append(removed)
-          delete this.removedElements[id]
+    // Which removed def holds an id, for the ids that are not a def's own. Read once, when first needed.
+    let holders: Map<string, string> | undefined
+    const findHolder = (id: string): string | undefined => {
+      if (!holders) {
+        holders = new Map()
+        for (const [key, def] of Object.entries(this.removedElements)) {
+          for (const inner of def.querySelectorAll('[id]')) {
+            if (!holders.has(inner.id)) holders.set(inner.id, key)
+          }
         }
+      }
+      return holders.get(id)
+    }
+    const pending = [elem]
+    for (const root of pending) {
+      for (const id of [root, ...root.querySelectorAll('*')].flatMap(getUsedIds)) {
+        if (!id || getElement(id)) continue
+        const key = Object.hasOwn(this.removedElements, id) ? id : findHolder(id)
+        const def = key === undefined ? undefined : this.removedElements[key]
+        if (key === undefined || !def) continue
+        findDefs().append(def)
+        delete this.removedElements[key]
+        pending.push(def)
       }
     }
   }

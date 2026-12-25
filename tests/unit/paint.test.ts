@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import Paint from '../../packages/svgcanvas/core/paint.js'
+import { NS } from '../../packages/svgcanvas/core/namespaces.js'
 
 const createLinear = (id: string) => {
   const grad = document.createElementNS('http://www.w3.org/2000/svg', 'linearGradient')
@@ -279,10 +280,29 @@ describe('Paint', () => {
     top.setAttribute('href', '#baseMismatchGrad')
 
     const paint = new Paint({ radialGradient: top })
-    // Should not inherit from mismatched type
     expect(paint.radialGradient?.id).toBe('topMismatchGrad')
+    // A linear gradient's line means nothing to a radial one
+    expect(paint.radialGradient?.hasAttribute('x1')).toBe(false)
 
     base.remove()
+  })
+
+  it('takes stops and shared attributes from a gradient of the other type, as SVG does', () => {
+    const svg = document.createElementNS(NS.SVG, 'svg')
+    svg.innerHTML =
+      '<radialGradient id="crossRoot" r="0.3" gradientTransform="scale(2)"/>' +
+      '<linearGradient id="crossMid" href="#crossRoot" x1="0.2" spreadMethod="reflect"><stop offset="0" stop-color="#123456"/></linearGradient>' +
+      '<radialGradient id="crossTop" href="#crossMid" cx="0.1"/>'
+    document.body.append(svg)
+
+    const grad = new Paint({ radialGradient: svg.lastElementChild as SVGRadialGradientElement }).radialGradient!
+    expect(grad.querySelector('stop')?.getAttribute('stop-color')).toBe('#123456')
+    expect(grad.getAttribute('spreadMethod')).toBe('reflect')
+    expect(grad.getAttribute('gradientTransform')).toBe('scale(2)')
+    expect([grad.getAttribute('cx'), grad.getAttribute('r')]).toEqual(['0.1', '0.3'])
+    expect(grad.hasAttribute('x1')).toBe(false)
+
+    svg.remove()
   })
 
   it('should handle circular gradient references', () => {

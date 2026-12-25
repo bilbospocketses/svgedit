@@ -7,6 +7,83 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Security (references to other files -- 2026-12-24)
+
+- Opening a drawing no longer fetches another file through a paint, filter, marker, mask or clip path,
+  however the reference is written. Attributes, inline styles, `<style>` and `@import` are covered.
+  An `<image>` with a web address still loads its picture, as before.
+- The editor's background color no longer accepts a reference to another file, however it is written.
+
+### Fixed (defs lost on save -- 2026-12-24)
+
+- Saving keeps a gradient, filter, marker or symbol that only the drawing's root element uses. It used
+  to delete them from the open drawing too. The same goes for one that only a `<style>` rule or an
+  inline style in the open drawing uses, but opening a file still drops such a reference first.
+- Saving also keeps an unused symbol that holds a gradient or shape used elsewhere in the drawing.
+- Saving keeps an `<svg>` nested in a symbol, group, pattern or mask. An imported file with one used
+  to lose that artwork from both the open drawing and the saved file, and undo could not restore it.
+- Saving keeps a def whose reference is escaped or percent-encoded, such as `url(#a\:b)` or
+  `url(#a%20b)`. References are now read the way browsers read them.
+- Import, paste, ungroup, clip paths, blur, markers and the gradient editor read them the same way.
+  An imported shape kept the old reference and lost its fill, and the editor showed white.
+- Undo after a save, flips and path edits read them that way too.
+- An imported shape keeps every filter in its list, and the color to fall back on after a gradient.
+  Only the first reference used to stay.
+- Importing a drawing with an id or a reference named `constructor` no longer fails.
+- Blur works on a shape whose id holds a space or another character that a `url()` has to encode.
+- Saving scans the drawing once, however many unused defs refer to each other. One call to
+  `removeUnusedDefElems()` now removes them all; it used to take one call per link in the chain.
+- Opening and saving stay fast on a drawing with a very long run of blanks inside a reference or a text,
+  and opening stays fast when very many shapes share one gradient.
+
+### Fixed (markers -- 2026-12-24)
+
+- Choosing another marker, or none, for one line no longer takes an arrowhead away from the other
+  lines that share it, as they do in drawings from Inkscape.
+- Undo brings back the marker the line had before. Choosing none had no undo step at all, so undo
+  took back whatever came before it.
+
+### Fixed (lost gradient edits -- 2026-12-24)
+
+- Changing only a gradient's spread method, angle or ellipticity now applies. The editor used to
+  reuse the old gradient, because it compared only the coordinates and stops.
+- OK in the gradient editor keeps a loaded gradient exactly as it was, unless the gradient itself
+  was edited. That includes what the editor cannot show, such as a transform on a linear gradient.
+
+### Fixed (undo after a save -- 2026-12-24)
+
+- Undo and redo bring back the gradient, filter, marker or symbol an attribute refers to, after a
+  save dropped it as unused. Changing a gradient fill to a plain color no longer loses the gradient.
+- Undoing a delete after saving or viewing the source brings back everything the shape needs: the
+  symbol it draws, its gradient, and any gradient that one builds on.
+- Undoing the delete of a shape whose gradient is missing no longer adds the text "undefined" to
+  the drawing.
+
+### Fixed (loaded gradients in the gradient editor -- 2026-12-24)
+
+- Editing a loaded gradient changes only what was edited. The editor used to rebuild the gradient,
+  which dropped a linear gradient's transform and turned named stop colors black.
+- A radial gradient that takes its stops from a linear one, as Inkscape writes them, keeps its colors.
+- The editor reads percentages, named colors and inline stop styles, and its preview now draws the
+  focus point and the transform.
+
+### Fixed (source dialog buttons -- 2026-12-24)
+
+- Apply Changes and Cancel stay clear of the text box when a label needs a second line, as it does
+  with a wide font or in a narrow window. The text box used to cover part of the buttons.
+
+### Fixed (missing image at startup -- 2026-12-24)
+
+- The editor no longer requests `./images/` with no file name at startup, which returned a 404. The
+  rectangle and ellipse tool buttons asked for their icon before they knew its name.
+
+### Changed (gradient and color pickers -- 2026-12-24)
+
+- Dragging a marker or a stop in the gradient editor redraws it at most once per frame. The
+  position where the pointer is released is always the one applied.
+- The color picker no longer creates about 2 MB of temporary data each time it redraws its color
+  map in the hue, saturation, value and alpha modes. The colors it draws are unchanged.
+
 ### Added (Windows and Linux packages -- 2026-12-24)
 
 - svgedit now builds as a Windows MSI, a Windows portable ZIP and a Linux AppImage. Each one

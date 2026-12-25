@@ -65,8 +65,8 @@ export const updateClipPath = (attr: string, tx: number, ty: number, elem?: Elem
   if (elem && clipPath.id) {
     const svgContent = svgCanvas.getSvgContent?.() as Element | null
     if (svgContent) {
-      const refSelector = `[clip-path="url(#${clipPath.id})"]`
-      const users = svgContent.querySelectorAll(refSelector)
+      const users = [...svgContent.querySelectorAll('[clip-path]')]
+        .filter((user) => getRefElem(user.getAttribute('clip-path')) === clipPath)
       if (users.length > 1) {
         const newClipPath = clipPath.cloneNode(true) as Element
         newClipPath.id = svgCanvas.getNextId()

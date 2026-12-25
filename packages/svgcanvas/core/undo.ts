@@ -13,6 +13,7 @@ import {
 import {
   isGecko
 } from '../common/browser.js'
+import { readUrlIds } from './used-ids.js'
 
 import type { ISvgCanvas } from './svgcanvas-types.js'
 
@@ -73,9 +74,11 @@ export const getUndoManager = (): InstanceType<typeof UndoManager> => {
           }
         }
         if (cmd instanceof hstry.ChangeElementCommand) {
-          // Saving drops unused gradients from <defs>, so a restored fill or stroke may have lost its own.
-          const { fill, stroke } = isApply ? cmd.newValues : cmd.oldValues
-          if (fill?.startsWith('url(') || stroke?.startsWith('url(')) svgCanvas.restoreRefElements(cmd.elem)
+          // Saving drops unused defs, so a value that refers to one may have lost it.
+          const values = Object.entries(isApply ? cmd.newValues : cmd.oldValues)
+          if (values.some(([attr, value]) => attr === '#href' || readUrlIds(String(value)).length > 0)) {
+            svgCanvas.restoreRefElements(cmd.elem)
+          }
         }
         // A text's tspans have commands of their own, but the text is what the user sees change.
         const elems = [...new Set(cmd.elements().map(elem =>

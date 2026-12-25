@@ -5,6 +5,7 @@
  *
  */
 
+import { findById, readHrefIds, readUrlIds } from './used-ids.js'
 import { NS } from './namespaces.js'
 import { getTypeMap, shortFloat } from './units.js'
 import {
@@ -1109,14 +1110,12 @@ export let getRotationAngle = (elem?: Element | null, toRad?: boolean): number =
   return getRotationAngleFromTransformList(tlist, toRad)
 }
 
-/** Get the reference element associated with the given attribute value. */
-export const getRefElem = (attrVal: string | null | undefined): Element | null => {
-  if (!attrVal) return null
-  const url = getUrlFromAttr(attrVal)
-  if (!url) return null
-  const id = url[0] === '#' ? url.slice(1) : url
-  return getElement(id)
-}
+/** Get the element that the first `url(...)` in the given attribute value refers to. */
+export const getRefElem = (attrVal: string | null | undefined): Element | null =>
+  findById(readUrlIds(attrVal)[0] ?? [], getElement)
+
+/** Get the element that the given element's `href` refers to. */
+export const getHrefElem = (elem: Element): Element | null => findById(readHrefIds(getHref(elem)), getElement)
 
 /**
  * The value a CSS property has on an element in the document, whether it comes from the attribute of
