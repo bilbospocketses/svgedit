@@ -46,6 +46,7 @@ describe('SvgCanvas destroy()', () => {
     // The global 'storage' listener is the real leak: window outlives the instance
     // and its handler closes over `this`.
     assert.ok(windowRemove.mock.calls.some((c) => c[0] === 'storage'))
+    assert.ok(windowRemove.mock.calls.some((c) => c[0] === 'mouseup' && c[2] === true))
 
     // Every container listener wired by the constructor is detached too.
     const removed = (containerRemove.mock.calls as unknown as Array<Parameters<HTMLElement['removeEventListener']>>).map((c) => c[0])

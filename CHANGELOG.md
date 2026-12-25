@@ -37,6 +37,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   longer jump when they are moved that way.
 - Undoing a resize keeps the flip or move a shape had before it. Undoing a drag of several
   shapes gives each one its own transform back.
+- Letting go of a dragged shape outside the canvas ends the drag, and undo takes it back. The
+  shape used to follow the mouse until the next click.
 - Selecting shapes with a rubber band no longer adds an undo step. Undoing that step took
   away their rotation.
 - A path with relative, horizontal, vertical or arc segments keeps its shape when a

@@ -45,6 +45,7 @@ export const init = (canvas: ISvgCanvas): void => {
   svgCanvas.dblClickEvent = dblClickEvent
   svgCanvas.mouseUpEvent = mouseUpEvent
   svgCanvas.mouseOutEvent = mouseOutEvent
+  svgCanvas.windowMouseUpEvent = windowMouseUpEvent
   svgCanvas.DOMMouseScrollEvent = DOMMouseScrollEvent
 }
 
@@ -605,23 +606,41 @@ const mouseMoveEvent = (evt: MouseEvent): void => {
   })
 } // mouseMove()
 
+/** Hands the canvas a copy of an event that ends a drag, as if the button came up on it. */
+const releaseOnCanvas = (evt: MouseEvent): void => {
+  const event = new MouseEvent('mouseup', {
+    bubbles: true,
+    cancelable: true,
+    clientX: evt?.clientX ?? 0,
+    clientY: evt?.clientY ?? 0,
+    button: evt?.button ?? 0,
+    buttons: evt?.buttons ?? 0,
+    altKey: evt?.altKey ?? false,
+    ctrlKey: evt?.ctrlKey ?? false,
+    metaKey: evt?.metaKey ?? false,
+    shiftKey: evt?.shiftKey ?? false
+  })
+  svgCanvas.$id('svgcanvas')?.dispatchEvent(event)
+}
+
 const mouseOutEvent = (evt: MouseEvent): void => {
-  const { $id } = svgCanvas
   if (svgCanvas.getCurrentMode() !== 'select' && svgCanvas.getStarted()) {
-    const event = new MouseEvent('mouseup', {
-      bubbles: true,
-      cancelable: true,
-      clientX: evt?.clientX ?? 0,
-      clientY: evt?.clientY ?? 0,
-      button: evt?.button ?? 0,
-      buttons: evt?.buttons ?? 0,
-      altKey: evt?.altKey ?? false,
-      ctrlKey: evt?.ctrlKey ?? false,
-      metaKey: evt?.metaKey ?? false,
-      shiftKey: evt?.shiftKey ?? false
-    })
-    $id('svgcanvas')?.dispatchEvent(event)
+    releaseOnCanvas(evt)
   }
+}
+
+/**
+ * Ends a move whose button comes up outside the canvas. Unlike every other drag, a move does not end
+ * at the edge of the canvas. Runs on the window in the capture phase, so ahead of any panel.
+ */
+const windowMouseUpEvent = (evt: MouseEvent): void => {
+  if (evt.button !== 0 || svgCanvas.getCurrentMode() !== 'select' || !svgCanvas.getStarted()) { return }
+  const container = svgCanvas.$id('svgcanvas')
+  // The canvas hears its own releases, the copy below included.
+  if (!container || evt.composedPath().includes(container)) { return }
+  // Only the copy goes on: a layer name, for one, would take the release for a click.
+  evt.stopPropagation()
+  releaseOnCanvas(evt)
 }
 
 /** Apply stroke/fill properties from the selected element. Text also gets font props. */
