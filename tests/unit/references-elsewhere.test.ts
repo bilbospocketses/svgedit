@@ -104,6 +104,15 @@ describe('following a reference that is escaped or percent-encoded', () => {
     expect(byId('base').hasAttribute('gradientUnits')).toBe(false)
   })
 
+  it.each(['URL(#g)', 'u\\72l(#g)', " url( '#g' )"])('a gradient named by %s stays in place when a move goes into the shape', (fill) => {
+    load(`<linearGradient id="g">${STOPS}</linearGradient>`, '<rect id="r" x="0" y="0" width="10" height="10"/>')
+    byId('r').setAttribute('fill', fill)
+    svgCanvas.reorientGrads(byId('r'), Object.assign(svgCanvas.getSvgRoot().createSVGMatrix(), { e: 5 }))
+    const moved = svgCanvas.getRefElem(byId('r').getAttribute('fill'))!
+    expect(moved).not.toBe(byId('g'))
+    expect(['x1', 'x2'].map((name) => moved.getAttribute(name))).toEqual(['0.5', '1.5'])
+  })
+
   it.each(['url(#a%20b)', 'url(#a\\ b)', "url('#a b') red"])('paste points the copy at the copied def, from %s', (fill) => {
     load('', `<g id="grp"><linearGradient id="a b">${STOPS}</linearGradient><rect id="r" width="5" height="5" fill="${fill}" style="stroke: url(#a%20b)"/><use id="u" href="#%72"/></g>`)
     byId('r').setAttribute('style', 'stroke: url(#a%20b)')

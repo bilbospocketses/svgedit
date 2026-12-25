@@ -55,6 +55,7 @@ describe('undoing a delete after a save', () => {
 
   it.each([
     ['fill', 'url(#d)', '#ff0000', 'linearGradient'],
+    ['stroke', 'u\\72l(#d)', '#ff0000', 'linearGradient'],
     ['filter', 'url(#d)', '', 'filter'],
     ['marker-end', 'url(#d)', '', 'marker'],
     ['href', '#d', '#other', 'symbol']

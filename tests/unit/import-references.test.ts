@@ -101,4 +101,20 @@ describe('references after an import', () => {
     svgCanvas.uniquifyElems(group)
     expect(group.lastElementChild!.getAttribute('style')).toBe(`stroke:red;fill:url('#${group.firstElementChild!.id}') blue`)
   })
+
+  it('renames every reference in a list and keeps what is around them', () => {
+    const values: [attr: string, value: string, renamed: (a: string, b: string) => string][] = [
+      ['filter', 'url(#a) url(#b)', (a, b) => `${a} ${b}`],
+      ['filter', 'url("#b") url( \'#a\' )', (a, b) => `${b} ${a}`],
+      ['filter', 'blur(2px) url(#a)', (a) => `blur(2px) ${a}`],
+      ['filter', 'url(#a) blur(2px) url(#gone)', (a) => `${a} blur(2px) url(#gone)`],
+      ['fill', 'url(#a) red', (a) => `${a} red`],
+      ['fill', 'url(#a', (a) => a]
+    ]
+    for (const [attr, value, renamed] of values) {
+      svgCanvas = createSvgCanvasFixture()
+      importFile(el('defs', {}, def('filter', 'a', 'a'), def('filter', 'b', 'b')), el('rect', { 'data-note': 'user', [attr]: value }))
+      expect(noted('user').getAttribute(attr), value).toBe(renamed(urlOf('a'), urlOf('b')))
+    }
+  })
 })

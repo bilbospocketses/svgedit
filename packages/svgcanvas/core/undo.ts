@@ -13,6 +13,7 @@ import {
 import {
   isGecko
 } from '../common/browser.js'
+import { readUrlIds } from './used-ids.js'
 
 import type { ISvgCanvas } from './svgcanvas-types.js'
 
@@ -59,7 +60,7 @@ export const getUndoManager = (): InstanceType<typeof UndoManager> => {
         if (cmd instanceof hstry.ChangeElementCommand) {
           // Saving drops unused defs, so a value that refers to one may have lost it.
           const values = Object.entries(isApply ? cmd.newValues : cmd.oldValues)
-          if (values.some(([attr, value]) => attr === '#href' || /url\(/i.test(String(value)))) {
+          if (values.some(([attr, value]) => attr === '#href' || readUrlIds(String(value)).length > 0)) {
             svgCanvas.restoreRefElements(cmd.elem)
           }
         }

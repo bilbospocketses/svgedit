@@ -52,7 +52,9 @@ const EFFECTS = `
   <mask id="mask" maskUnits="userSpaceOnUse" x="0" y="0" width="640" height="480">
     <path d="M90,90 L190,120 L110,160z" fill="#ffffff"/></mask>
   <linearGradient id="gradient" x1="0" y1="0.2" x2="1" y2="0.7">
-    <stop offset="0" stop-color="#ff0000"/><stop offset="1" stop-color="#00ff00"/></linearGradient>`
+    <stop offset="0" stop-color="#ff0000"/><stop offset="1" stop-color="#00ff00"/></linearGradient>
+  <pattern id="pattern" patternUnits="userSpaceOnUse" x="50" y="50" width="200" height="200">
+    <path d="M50,50H150L50,96z" fill="#ff0000"/></pattern>`
 
 /** Renders the drawing, mirrored first if asked to, and keeps its pixels in the page under a name. */
 async function keepPixels (page: Page, name: string, flipped?: { axis: Axis, center: Point }) {
@@ -313,7 +315,9 @@ test.describe('Flip buttons', () => {
     'a dash pattern': { property: 'stroke-dasharray', value: '30,7' },
     'a clip path': { property: 'clip-path', value: 'url(#clip)' },
     'a mask': { property: 'mask', value: 'url(#mask)' },
-    'a gradient': { property: 'fill', value: 'url(#gradient)' }
+    'a gradient': { property: 'fill', value: 'url(#gradient)' },
+    'a gradient named in capitals': { property: 'fill', value: 'URL(#gradient)' },
+    'a pattern named in capitals': { property: 'fill', value: 'URL(#pattern)' }
   })) {
     test(`${name} flips with the shape, from an attribute, a style or a group`, async ({ page }) => {
       const inherited = ['marker-start', 'marker-end', 'stroke-dasharray', 'fill'].includes(property)

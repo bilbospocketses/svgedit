@@ -37,7 +37,7 @@ import { NS } from './namespaces.js'
 import * as draw from './draw.js'
 import { recalculateDimensions } from './recalculate.js'
 import { findUnusedDefs } from './unused-defs.js'
-import { findById, readHrefIds, readUrlIds, renameUrlIds } from './used-ids.js'
+import { findById, readHrefIds, renameUrlIds } from './used-ids.js'
 import { getParents, getClosest } from '../common/util.js'
 
 const {
@@ -1007,8 +1007,8 @@ const uniquifyElemsMethod = (g: Element): void => {
 
   for (const el of elems) {
     svgCanvas.getRefAttrs().forEach((attr: string) => {
-      const newId = newIdFor(readUrlIds(el.getAttribute(attr))[0] ?? [])
-      if (newId) el.setAttribute(attr, `url(#${newId})`)
+      const value = el.getAttribute(attr)
+      if (value) el.setAttribute(attr, renameUrlIds(value, newIdFor, true))
     })
     const style = el.getAttribute('style')
     if (style) el.setAttribute('style', renameUrlIds(style, newIdFor))

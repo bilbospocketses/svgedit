@@ -174,9 +174,8 @@ export const remapElement = (selected: Element, changes: RemapChanges, m: SVGMat
 
   // Handle gradients and patterns
   ;['fill', 'stroke'].forEach(type => {
-    const attrVal = selected.getAttribute(type)
-    if (attrVal?.startsWith('url(') && (m.a < 0 || m.d < 0)) {
-      const grad = getRefElem(attrVal)
+    if (m.a < 0 || m.d < 0) {
+      const grad = getRefElem(selected.getAttribute(type))
       if (!grad) return
 
       const tagName = (grad.tagName || '').toLowerCase()

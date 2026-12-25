@@ -11,9 +11,10 @@ import { NS } from './namespaces.js'
 // CSS also reads an escaped name as `url`, such as `u\72l` or `\url`.
 const URL_NAME = [['u', '[57]5'], ['r', '[57]2'], ['l', '[46]c']]
   .map(([letter, hex]) => `(?:\\\\?${letter}|\\\\0{0,4}${hex}(?:\\r\\n|\\s)?)`).join('')
-// Quotes, escapes and a missing `)` follow CSS; the `g` flag finds every value in a list.
+// Quotes, escapes and a missing `)` follow CSS; the `g` flag finds every value in a list. The groups
+// are the double-quoted, single-quoted or bare reference, and what closes it.
 const CSS_URL = new RegExp(
-  URL_NAME + String.raw`\(\s*(?:"((?:[^"\\]|\\[\s\S])*)|'((?:[^'\\]|\\[\s\S])*)|((?:[^)\\]|\\[\s\S])*))`, 'gi'
+  URL_NAME + String.raw`\(\s*(?:"((?:[^"\\]|\\[\s\S])*)|'((?:[^'\\]|\\[\s\S])*)|((?:[^)\\]|\\[\s\S])*))(["']?\s*\)?)`, 'gi'
 )
 // A hex code with one optional space after it, an escaped line break, or any other character.
 const CSS_ESCAPE = /\\(?:([\da-f]{1,6})(?:\r\n|\s)?|(\r\n|[\n\r\f])|([\s\S]))/gi
@@ -57,12 +58,17 @@ export const readUrlIds = (text: string | null | undefined): string[][] => {
   return [...text.matchAll(CSS_URL)].map(([, double, single, bare]) => readWritten(double ?? single ?? bare ?? ''))
 }
 
-/** Rewrites each local `url(...)` in the text to the id `rename` returns, and keeps the rest as written. */
-export const renameUrlIds = (text: string, rename: (ids: string[]) => string | undefined): string =>
-  text.replace(CSS_URL, (all, double?: string, single?: string, bare?: string) => {
+/**
+ * Rewrites each local `url(...)` in the text to the id `rename` returns, and keeps the rest as written.
+ * With `plain`, a rewritten one also loses its quotes and escapes and becomes `url(#id)`.
+ */
+export const renameUrlIds = (text: string, rename: (ids: string[]) => string | undefined, plain = false): string =>
+  text.replace(CSS_URL, (all, double?: string, single?: string, bare?: string, close?: string) => {
     const written = double ?? single ?? bare ?? ''
     const id = rename(readWritten(written))
-    return id === undefined ? all : `${all.slice(0, all.length - written.length)}#${id}`
+    if (id === undefined) return all
+    const end = close ?? ''
+    return plain ? `url(#${id})` : `${all.slice(0, all.length - written.length - end.length)}#${id}${end}`
   })
 
 /** Writes a `url(...)` that every browser reads as `id`, whatever characters the id holds. */
