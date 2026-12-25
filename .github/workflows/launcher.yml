@@ -123,6 +123,12 @@ jobs:
         if: runner.os == 'Windows'
         shell: pwsh
         run: pwsh -NoProfile -File ../.github/scripts/stall-watch.ps1 "cargo build" cargo build --release --target ${{ matrix.target }}
+      # Only here does stall-watch.ps1 read a real Windows process list. ci.yml tests its Linux
+      # twin, with the other unit tests.
+      - name: Test stall-watch.ps1
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: pwsh -NoProfile -File ../.github/scripts/stall-watch.ps1 "stall-watch.ps1 tests" pwsh -NoProfile -File ../tests/unit/ci/stall-watch.test.ps1
       - name: Verify Linux binary is static
         if: matrix.target == 'x86_64-unknown-linux-musl'
         run: |

@@ -30,9 +30,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   they get 30 quiet seconds to end before they are stopped, as on Windows.
 - CI watchdog on Linux: a stall stops the step's processes wherever they are, not only its process
   group. A process number that has gone to another process is never signaled.
+- CI watchdog on Windows: a process of the step is stopped also when its parent has ended, as on
+  Linux. Its number and its start time must both match, and a process that started before its parent
+  is not taken for a child, so an unrelated process with a reused number is left alone.
 - CI watchdog: a process that is still running after that is named in a warning, by number and
-  program. On Linux this can be a root process under `sudo` that ignores TERM; on Windows, one
-  whose parent ended.
+  program. On Linux this can be a root process under `sudo` that ignores TERM; on Windows, one that
+  the user may not end.
 - CI watchdog: the duration notice says "at least" before the CPU and I/O a step used, because work
   done between a process's last poll and its end is not seen.
 - CI watchdog on Linux: the temporary log it makes when no `--log` is given is removed at the end.
