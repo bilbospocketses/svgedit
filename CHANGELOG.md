@@ -55,6 +55,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Every open `npm audit` finding is cleared, including minimatch, `@vitest/mocker`,
   nanoid, parse5 and semver. A katex override covers the one its parent still pins.
+- Four dependency overrides are gone. `glob` and `ws` matched nothing, and markdownlint-cli2
+  now gets the `js-yaml` 5 and `markdown-it` 15 it asks for.
 
 ### Fixed (tests -- SVGMatrix stand-in flips -- 2026-12-24)
 
