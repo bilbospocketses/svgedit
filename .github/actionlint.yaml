@@ -1,6 +1,7 @@
 # Settings for actionlint. 1.7.12 does not know `queue` yet, which GitHub's workflow syntax has:
 # https://docs.github.com/en/actions/reference/workflows-and-actions/workflow-syntax#concurrency
 paths:
-  "**/*release.yml":
+  "**/*release.yml": &queue
     ignore:
       - 'unexpected key "queue" for "concurrency" section'
+  "**/docker-publish.yml": *queue

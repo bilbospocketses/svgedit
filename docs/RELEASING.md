@@ -183,6 +183,12 @@ Nothing is published until every build has passed. `gh run list --workflow relea
 An older release can still be published this way after a newer one. GitHub's "Latest" mark then stays
 with the newer version, betas included.
 
+The Docker image of an older release gets only its own version's tag. `stable` and `latest`, or
+`beta`, stay where they are as soon as git has a newer tag of the same channel, even if that
+version's image was never published. The log of the `Docker image` run says which names it left.
+Re-running all jobs of a run builds the image again, and the new one replaces the image already
+published under that version. Re-running only a failed publish job uses the image that was tested.
+
 **A published release is bad.** Don't delete it, because some users already have it. Release a fix.
 To take the bad one out of the "Latest" spot until then:
 

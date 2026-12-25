@@ -93,7 +93,8 @@ jobs:
       # on an image the code names that docker-images.json does not declare, and on a
       # declared one nothing names any more. Steps here for the same reason as above.
       # A Dependabot bump of the Dockerfile's base fails it until docker-images.json
-      # holds the new reference too.
+      # holds the new reference too. It does not read `container:`, so the e2e jobs
+      # name their image again in a `docker-keep` comment, which it does read.
       - name: Check out the docker-keeps checker
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -147,7 +148,7 @@ jobs:
   e2e-chromium:
     needs: build-and-unit
     runs-on: ubuntu-latest
-    container: mcr.microsoft.com/playwright:v1.57.0-noble
+    container: mcr.microsoft.com/playwright:v1.57.0-noble # docker-keep: mcr.microsoft.com/playwright:v1.57.0-noble
     env:
       # Firefox refuses to launch when $HOME isn't owned by the current user
       # (Playwright-in-Docker quirk). Setting HOME=/root sidesteps it.
@@ -186,7 +187,7 @@ jobs:
   e2e-firefox:
     needs: build-and-unit
     runs-on: ubuntu-latest
-    container: mcr.microsoft.com/playwright:v1.57.0-noble
+    container: mcr.microsoft.com/playwright:v1.57.0-noble # docker-keep: mcr.microsoft.com/playwright:v1.57.0-noble
     env:
       # Firefox refuses to launch when $HOME isn't owned by the current user
       # (Playwright-in-Docker quirk). Setting HOME=/root sidesteps it.

@@ -1,6 +1,6 @@
 // @vitest-environment node
 // What can be checked about the image without Docker. docker-smoke.sh checks the rest.
-import { spawnSync } from 'node:child_process'
+import { execFileSync, spawnSync } from 'node:child_process'
 import { mkdtempSync, readFileSync, readdirSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, matchesGlob } from 'node:path'
@@ -97,15 +97,37 @@ describe('the health check', () => {
   })
 })
 
-describe('.dockerignore', () => {
-  /** Docker's rule: the last pattern that matches the path, or a folder it is in, decides. */
-  const ignored = (path: string): boolean => {
-    const parts = path.split('/')
-    const paths = parts.map((_part, i) => parts.slice(0, i + 1).join('/'))
-    const last = linesOf(read('.dockerignore')).findLast(line => paths.some(entry => matchesGlob(entry, line.replace(/^!/, ''))))
-    return last !== undefined && !last.startsWith('!')
-  }
+/** Docker's rule: the last pattern that matches the path, or a folder it is in, decides. */
+const ignored = (path: string): boolean => {
+  const parts = path.split('/')
+  const paths = parts.map((_part, i) => parts.slice(0, i + 1).join('/'))
+  const last = linesOf(read('.dockerignore')).findLast(line => paths.some(entry => matchesGlob(entry, line.replace(/^!/, ''))))
+  return last !== undefined && !last.startsWith('!')
+}
 
+describe('the pull requests that build the image', () => {
+  const [, paths = ''] = /^ {2}pull_request:\n {4}paths:\n((?: {6}- .*\n)+)/m.exec(read('.github/workflows/docker-publish.yml')) ?? []
+  const patterns = paths.trimEnd().split('\n').map(line => line.replace(/^ *- /, ''))
+  const starts = (path: string): boolean => patterns.some(pattern => matchesGlob(path, pattern))
+
+  it('are those that change a file the Dockerfile names', () => {
+    const sources = only('COPY').filter(line => !line.includes('--from=')).flatMap(line => line.split(/\s+/).slice(1, -1))
+    expect(sources).toContain('packages/svgcanvas/package.json')
+    expect(['Dockerfile', '.dockerignore', ...sources].filter(file => file !== '.' && !starts(file))).toEqual([])
+  })
+
+  // `COPY . .` sends the rest. A new file must be added to the paths, or here when no build step reads it.
+  it('are those that change a file the build reads', () => {
+    const root = fileURLToPath(new URL('../../../', import.meta.url))
+    const files = execFileSync('git', ['-C', root, 'ls-files', '-z'], { encoding: 'utf8' }).split('\0').filter(file => file !== '')
+    expect(files.filter(file => !ignored(file) && !starts(file))).toEqual([
+      '.editorconfig', '.gitattributes', '.gitignore', '.markdownlint-cli2.jsonc', '.markdownlint.jsonc', '.npmignore',
+      'AUTHORS', 'eslint.config.js', 'playwright.config.mjs'
+    ])
+  })
+})
+
+describe('.dockerignore', () => {
   it.each(['.env', '.env.local', 'server.pem', 'tls.key', 'src/server/.env', 'packages/svgcanvas/.env.production', 'src/server/tls.key'])('leaves %s out', path => {
     expect(ignored(path)).toBe(true)
   })

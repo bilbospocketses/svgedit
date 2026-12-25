@@ -15,6 +15,9 @@
 # write to one. Each platform runs on its own kind of runner, so nothing is emulated. Plain
 # docker commands stand in for Docker's actions, which this repository does not allow.
 #
+# A version always gets its own tag. `stable` and `latest`, or `beta`, move only when git has no
+# newer release of that channel, so an older release that is published again leaves them alone.
+#
 # No job has a time limit; see the note at the top of ci.yml.
 
 name: Docker image
@@ -23,6 +26,7 @@ on:
   push:
     tags: ['v*']
   workflow_dispatch:
+  # The paths hold everything the build reads. A unit test fails when one is missing.
   pull_request:
     paths:
       - Dockerfile
@@ -30,26 +34,32 @@ on:
       - docker-images.json
       - package.json
       - package-lock.json
-      - src/server/**
-      - scripts/docker-tags.ts
-      - scripts/release/product.ts
-      - scripts/release/stage.ts
+      - tsconfig*.json
+      - vite.config.mjs
+      - src/**
+      - packages/**
+      - scripts/**
+      - tests/e2e/fixtures/embed-host.html
+      - LICENSE*
+      - THIRD-PARTY-NOTICES.md
       - .github/scripts/docker-*.sh
       - .github/workflows/docker-publish.yml
 
 permissions:
   contents: read
 
-# Only a pull request's superseded run is canceled, never one that publishes.
+# Only a pull request's superseded run is canceled, never one that publishes. The event is in the
+# group because GitHub also cancels a waiting run when another one joins it, and a dry run can be
+# started on a tag.
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
+  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   plan:
     runs-on: ubuntu-latest
     outputs:
-      tags: ${{ steps.tags.outputs.tags }}
+      release: ${{ steps.release.outputs.tag }}
     steps:
       - name: Check the Docker Hub secrets are set
         if: github.event_name == 'push'
@@ -77,14 +87,15 @@ jobs:
         if: github.event_name == 'push'
         run: node scripts/version.ts check "$GITHUB_REF_NAME"
 
-      - name: Work out the Docker tags
-        id: tags
+      # A tag that is no release stops here, before anything is built. The Docker tags it prints are
+      # a preview: the publish job works them out again.
+      - name: Work out the release tag
+        id: release
         run: |
           tag=$RELEASE_TAG
           if [ -z "$tag" ]; then tag="v$(jq --raw-output .version package.json)"; fi
-          node scripts/docker-tags.ts "$tag" | tee "$RUNNER_TEMP/tags"
-          cat "$RUNNER_TEMP/tags" >> "$GITHUB_OUTPUT"
-        shell: bash
+          bash .github/scripts/stall-watch.sh --name "Docker tags" -- node scripts/docker-tags.ts "$tag" origin
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
         env:
           RELEASE_TAG: ${{ github.event_name == 'push' && github.ref_name || '' }}
 
@@ -139,15 +150,31 @@ jobs:
     needs: [plan, image]
     if: github.event_name != 'pull_request'
     runs-on: ubuntu-latest
+    # One at a time, whatever the version, so that no other run moves a name between the check for
+    # a newer release and the publishing. Without `queue: max` GitHub keeps only the newest waiting one.
+    concurrency:
+      group: docker-publish
+      queue: max
     permissions:
       contents: read
       packages: write # to push to GHCR
-    env:
-      TAGS: ${{ needs.plan.outputs.tags }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '24'
+          package-manager-cache: false
+
+      - name: Work out the Docker tags
+        id: names
+        run: |
+          bash .github/scripts/stall-watch.sh --log "$RUNNER_TEMP/names" --name "Docker tags" -- node scripts/docker-tags.ts "$RELEASE" origin
+          cat "$RUNNER_TEMP/names" >> "$GITHUB_OUTPUT"
+        env:
+          RELEASE: ${{ needs.plan.outputs.release }}
 
       - name: Fetch both platforms' images
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
@@ -178,6 +205,7 @@ jobs:
             echo "Dry run, nothing is pushed. A release would publish: $TAGS"
             options+=(--dry-run)
           fi
+          if [ -n "$LEFT" ]; then echo "Not moved: $LEFT"; fi
           # By digest: without one, buildx looks for an image named "latest" in each folder
           sources=()
           for arch in amd64 arm64; do
@@ -185,6 +213,9 @@ jobs:
             sources+=("oci-layout://$PWD/images/image-$arch@$digest")
           done
           bash .github/scripts/stall-watch.sh --name Publish -- docker buildx imagetools create "${options[@]}" "${sources[@]}"
+        env:
+          TAGS: ${{ steps.names.outputs.tags }}
+          LEFT: ${{ steps.names.outputs.left }}
 
       - name: Check every tag serves the same image
         if: github.event_name == 'push'
@@ -199,3 +230,7 @@ jobs:
               exit 1
             fi
           done
+          if [ -n "$LEFT" ]; then echo "Not moved: $LEFT"; fi
+        env:
+          TAGS: ${{ steps.names.outputs.tags }}
+          LEFT: ${{ steps.names.outputs.left }}

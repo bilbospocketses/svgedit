@@ -12,6 +12,11 @@
       "purpose": "the vulnerability scanner that must pass before an image is published (.github/scripts/docker-scan.sh)"
     },
     {
+      "ref": "mcr.microsoft.com/playwright:v1.57.0-noble",
+      "kind": "pin",
+      "purpose": "the container of ci.yml's two browser test jobs, e2e-chromium and e2e-firefox"
+    },
+    {
       "ref": "svgedit:ci",
       "kind": "build",
       "purpose": "the app image docker-publish.yml builds, tests and scans before publishing it as bilbospocketses/svgedit",

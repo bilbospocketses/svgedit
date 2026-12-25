@@ -13,6 +13,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the same image on GHCR. The README has the command.
 - `docker-publish.yml` publishes it from each `v*` tag, once both platforms have started, served the
   editor and passed a vulnerability scan. A beta never moves `latest` or `stable`.
+- Publishing an older release again gives it only its own version's tag. `latest`, `stable` and `beta`
+  stay on the newer one.
 - Run by hand, the workflow does all of that without publishing. On a PR that changes what the image
   is made from, it builds and tests the amd64 image.
 - `docker-images.json` lists every Docker image the code names and why. CI fails when one is missing.

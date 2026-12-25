@@ -1,8 +1,13 @@
 // Turns a release tag into the Docker tags it publishes, on every registry.
 //
-//   node scripts/docker-tags.ts <tag>    print them as a `tags=` line for $GITHUB_OUTPUT
+//   node scripts/docker-tags.ts <tag> <repository>
+//
+// It reads the release tags of <repository>, a git remote or URL, and prints two lines for
+// $GITHUB_OUTPUT: `tags=`, and `left=` with the names that stay on a newer release and why.
 //
 // Node runs this file as it is, with no packages installed.
+import { execFileSync } from 'node:child_process'
+import { compareVersions } from './release/auto-release.ts'
 import { runAsScript } from './release/product.ts'
 
 export const IMAGES: readonly string[] = [
@@ -12,19 +17,51 @@ export const IMAGES: readonly string[] = [
 
 // The two channels a release can have. Anything else is refused, not guessed at: a prerelease
 // tagged `latest` reaches everyone who runs the image without naming a tag.
-const RELEASE = /^v?(\d+\.\d+\.\d+(-beta(?:\.\d+)?)?)$/
+const NUMBER = '(?:0|[1-9]\\d*)'
+const RELEASE = new RegExp(`^v?(${NUMBER}\\.${NUMBER}\\.${NUMBER}(-beta(?:\\.${NUMBER})?)?)$`)
+const CHANNEL_NAMES = { stable: ['stable', 'latest'], beta: ['beta'] } as const
 
-/** The full image references to publish. A beta moves only `beta`. */
-export function dockerTags (releaseTag: string): string[] {
-  const match = RELEASE.exec(releaseTag)
-  const version = match?.[1]
-  if (version === undefined) {
-    throw new Error(`not a release tag: "${releaseTag}" (expected v1.2.3 or v1.2.3-beta.4)`)
+interface Release { version: string; channel: keyof typeof CHANNEL_NAMES }
+
+function parse (tag: string): Release | undefined {
+  const [, version, beta] = RELEASE.exec(tag) ?? []
+  return version === undefined ? undefined : { version, channel: beta === undefined ? 'stable' : 'beta' }
+}
+
+export interface DockerTags {
+  /** The full image references to publish. */
+  tags: string[]
+  /** The channel names that stay where they are, and why. Empty when they all move. */
+  left: string
+}
+
+/**
+ * The version's own tag always, and its channel's names only when `gitTags`, the repository's tags,
+ * has no newer release of that channel: an older release can be published again later.
+ */
+export function dockerTags (releaseTag: string, gitTags: string[]): DockerTags {
+  const own = parse(releaseTag)
+  if (own === undefined) throw new Error(`not a release tag: "${releaseTag}" (expected v1.2.3 or v1.2.3-beta.4)`)
+  const versions = gitTags.filter(tag => tag.startsWith('v')).map(parse)
+    .flatMap(release => release?.channel === own.channel ? [release.version] : [])
+  const newest = versions.reduce((best, version) => compareVersions(version, best) > 0 ? version : best, own.version)
+  const channelNames = CHANNEL_NAMES[own.channel]
+  const names = newest === own.version ? [own.version, ...channelNames] : [own.version]
+  return {
+    tags: IMAGES.flatMap(image => names.map(name => `${image}:${name}`)),
+    left: newest === own.version ? '' : `${channelNames.join(', ')} (v${newest} is newer)`
   }
-  const names = match?.[2] === undefined ? [version, 'stable', 'latest'] : [version, 'beta']
-  return IMAGES.flatMap(image => names.map(name => `${image}:${name}`))
+}
+
+/** Fails when git does: without the list, every release would look like the newest. */
+function releaseTags (repository: string): string[] {
+  const refs = execFileSync('git', ['ls-remote', '--tags', '--refs', '--', repository, 'refs/tags/v*'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] })
+  return refs.split('\n').flatMap(line => line.split('\trefs/tags/').slice(1))
 }
 
 await runAsScript(import.meta.url, 'docker-tags', () => {
-  process.stdout.write(`tags=${dockerTags(process.argv[2] ?? '').join(' ')}\n`)
+  const [tag, repository] = process.argv.slice(2)
+  if (tag === undefined || repository === undefined) throw new Error('usage: docker-tags.ts <tag> <repository>')
+  const { tags, left } = dockerTags(tag, releaseTags(repository))
+  process.stdout.write(`tags=${tags.join(' ')}\nleft=${left}\n`)
 })
