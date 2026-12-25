@@ -90,9 +90,9 @@ error names the missing secret.
 | `SvgEdit-<version>-*-full.nupkg`, `releases.*.json` | Velopack's update files, one set per system |
 | `SHA256SUMS` | Checksums of all of the above |
 
-A beta has `beta` in place of `stable`. Every package carries its own Node and always runs
-that one, so users install nothing else. The packages are not code-signed, so Windows SmartScreen
-warns about the MSI.
+A beta has `beta` in place of `stable`. Every package carries its own Node and runs that one, so
+users install nothing else. The one exception is a user who sets `SVGEDIT_DEPS_PATH` to a folder
+with another Node. The packages are not code-signed, so Windows SmartScreen warns about the MSI.
 
 Each file has a build attestation, which proves that this repository's workflow made it:
 
@@ -160,19 +160,22 @@ Nothing is published until every build has passed. `gh run list --workflow relea
 - **The secrets are missing.** Add them, then re-run the failed `Auto Release` run.
 - **The bump PR does not merge.** If CI failed, fix the cause on `master` first. Then re-run the
   `Auto Release` run that opened the PR. It moves the same PR to a fresh commit on the newest
-  `master`, which also clears a changelog conflict.
+  `master`, which also clears a changelog conflict. Do this only while the bump PR is open: after
+  it has merged, a re-run releases the next version.
 - **The tag job failed.** Re-run it. It makes the tag only if it is missing, and only if every
   file holds that version.
 - **A build failed for a temporary reason,** such as a download that stopped. Re-run the failed jobs
-  of the `Release` run. Finished builds are kept.
+  of the `Release` run. Finished builds are kept for 7 days. After that, re-run all jobs.
 - **A build failed because of the code.** That version is used up. Fix it in a PR with a release
   label, and the next version goes out. The changelog section of the failed version stays.
 
 An older release can still be published this way after a newer one. GitHub's "Latest" mark then stays
 with the newer version, betas included.
 
-**A published release is bad.** Don't delete it, because some users already have it. Release a fix.
-To take the bad one out of the "Latest" spot until then:
+**A published release is bad.** GitHub locks a release once it is published: its files and its tag
+can no longer be changed. Only the title, the notes, and the pre-release and "Latest" marks can.
+Don't delete it, because some users already have it, and its tag name can never be used again.
+Release a fix. To take the bad one out of the "Latest" spot until then:
 
 ```bash
 gh release edit vX.Y.Z --prerelease
