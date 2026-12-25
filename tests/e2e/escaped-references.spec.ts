@@ -1,3 +1,5 @@
+import { createServer } from 'node:http'
+import type { AddressInfo } from 'node:net'
 import { test, expect } from './fixtures.js'
 import { drawnColor, setSvgSource, visitAndApproveStorage } from './helpers.js'
 
@@ -63,6 +65,47 @@ test.describe('Escaped and percent-encoded references', () => {
     expect(outside).toEqual([])
     expect(await page.locator('#svgcontent').evaluate((root) => root.outerHTML)).not.toContain('/outside/')
   })
+
+  // What each drawing asks the other server for. It may have the image, and nothing else.
+  const DRAWINGS: Record<string, (other: string) => string> = {
+    'a <style>': (other) => [
+      `@im<g>x</g>port "${other}/1.css";`, `@im <!--c--> port "${other}/2.css";`, `@im <![CDATA[port "${other}/3.css";]]>`,
+      `.s{mask:u<g>x</g>rl(${other}/4.svg#x)}`, `.s{filter:u <!--c--> rl(${other}/5.svg#x)}`
+    ].map((css) => `<style>${css}</style>`).join('') + '<rect class="s" width="9" height="9"/>',
+    'an attribute': (other) => '<style>path{--a: ;}</style>' +
+      ['clip-path', 'fill', 'filter', 'marker-end', 'marker-mid', 'marker-start', 'mask', 'stroke'].flatMap((attr) => [
+        `env(safe-area-inset-top, 'url(&quot;#') url(${other}/${attr}-1.svg#x)`,
+        `var(--a, 'url(&quot;#') url(${other}/${attr}-2.svg#x)`
+      ].map((value) => `<path d="M0,0L9,9L0,9L5,0" ${attr}="${value}"/>`)).join('')
+  }
+  for (const [holder, draw] of Object.entries(DRAWINGS)) {
+    for (const way of ['opening', 'importing'] as const) {
+      test(`${way} a drawing asks another server for no file that ${holder} names`, async ({ page }) => {
+        const asked: string[] = []
+        const server = createServer((request, response) => {
+          asked.push(request.url!)
+          response.setHeader('access-control-allow-origin', '*')
+          response.setHeader('content-type', request.url!.endsWith('.css') ? 'text/css' : 'image/svg+xml')
+          response.end(request.url!.endsWith('.css') ? '' : '<svg xmlns="http://www.w3.org/2000/svg" width="1" height="1"/>')
+        })
+        await new Promise<void>((resolve) => { server.listen(0, '127.0.0.1', resolve) })
+        try {
+          const other = `http://127.0.0.1:${(server.address() as AddressInfo).port}`
+          const source = file(`${draw(other)}<image width="9" height="9" href="${other}/allowed.svg"/>`)
+          if (way === 'opening') await setSvgSource(page, source)
+          else await page.evaluate((source) => { window.svgEditor.svgCanvas.importSvgString(source) }, source)
+          await expect.poll(() => asked).toContain('/allowed.svg')
+          // Browsers ask for a file at the latest when they draw what uses it.
+          await page.evaluate(() => new Promise((resolve) => { requestAnimationFrame(() => requestAnimationFrame(resolve)) }))
+          await page.waitForLoadState('networkidle')
+          expect(new Set(asked)).toEqual(new Set(['/allowed.svg']))
+        } finally {
+          server.closeAllConnections()
+          server.close()
+        }
+      })
+    }
+  }
 
   for (const [id, fill] of FILLS) {
     test(`an imported shape keeps its fill: ${fill}`, async ({ page }) => {

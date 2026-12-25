@@ -1193,13 +1193,25 @@ class SvgCanvas implements ISvgCanvas {
    * Saving removes unused defs, so this must find uses the way {@link findUnusedDefs} does.
    */
   restoreRefElements (elem: Element): void {
+    // Which removed def holds an id, for the ids that are not a def's own. Read once, when first needed.
+    let holders: Map<string, string> | undefined
+    const findHolder = (id: string): string | undefined => {
+      if (!holders) {
+        holders = new Map()
+        for (const [key, def] of Object.entries(this.removedElements)) {
+          for (const inner of def.querySelectorAll('[id]')) {
+            if (!holders.has(inner.id)) holders.set(inner.id, key)
+          }
+        }
+      }
+      return holders.get(id)
+    }
     const pending = [elem]
     for (const root of pending) {
       for (const id of [root, ...root.querySelectorAll('*')].flatMap(getUsedIds)) {
         if (!id || getElement(id)) continue
-        const removed = Object.entries(this.removedElements)
-        const [key, def] = removed.find(([defId]) => defId === id) ??
-          removed.find(([, other]) => [...other.querySelectorAll('[id]')].some((inner) => inner.id === id)) ?? []
+        const key = Object.hasOwn(this.removedElements, id) ? id : findHolder(id)
+        const def = key === undefined ? undefined : this.removedElements[key]
         if (key === undefined || !def) continue
         findDefs().append(def)
         delete this.removedElements[key]

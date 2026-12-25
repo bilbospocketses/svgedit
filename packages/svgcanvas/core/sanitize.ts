@@ -7,7 +7,7 @@
 
 import { getReverseNS, NS } from './namespaces.js'
 import { getHref, setHref } from './utilities.js'
-import { decodeCss, readHrefIds, readUrlIds } from './used-ids.js'
+import { decodeCss, hasOnlyLocalUrls, readHrefIds } from './used-ids.js'
 import { warn } from '../common/logger.js'
 
 const REVERSE_NS = getReverseNS()
@@ -311,7 +311,7 @@ export const sanitizeSvg = (node: Node): void => {
     // need to remove the attribute
     ;['clip-path', 'fill', 'filter', 'marker-end', 'marker-mid', 'marker-start', 'mask', 'stroke'].forEach((attr) => {
       const val = elem.getAttribute(attr)
-      if (val && (readUrlIds(val).some((ids) => !ids.length) || cssMatches(UNSAFE_REFERENCE, val))) {
+      if (val && (!hasOnlyLocalUrls(val) || cssMatches(UNSAFE_REFERENCE, val))) {
         elem.setAttribute(attr, '')
         warn(`attribute ${attr} in element ${elem.nodeName} with an unsafe or non-local reference (${val}) is removed: ${elem.outerHTML}`, null, 'sanitize')
         elem.removeAttribute(attr)
@@ -323,10 +323,10 @@ export const sanitizeSvg = (node: Node): void => {
     // preserving benign rules (#3).
     if (elem.nodeName === 'style') {
       const css = elem.textContent ?? ''
-      if (cssMatches(UNSAFE_STYLE_VALUE, css) || cssMatches(UNSAFE_IMPORT, css)) {
-        warn(`unsafe CSS in <style> is removed: ${css}`, null, 'sanitize')
-        elem.textContent = ''
-      }
+      const isUnsafe = cssMatches(UNSAFE_STYLE_VALUE, css) || cssMatches(UNSAFE_IMPORT, css)
+      if (isUnsafe) warn(`unsafe CSS in <style> is removed: ${css}`, null, 'sanitize')
+      // What stays is exactly the text that was checked.
+      elem.textContent = isUnsafe ? '' : css
     }
 
     // recurse to children

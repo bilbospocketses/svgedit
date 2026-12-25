@@ -173,4 +173,28 @@ describe('following a reference that is escaped or percent-encoded', () => {
     expect(byId('mkr_end_r').firstElementChild!.getAttribute('stroke')).toBe('#ff0000')
     expect(byId('r').getAttribute('marker-end')).toBe(ref)
   })
+
+  it.each([
+    ['url(#arrow)', 'box'], ['url(#arrow)', 'nomarker'], ["url('#arrow')", 'box'], ["url('#arrow')", 'nomarker']
+  ])('a line with the marker %s that gets %s instead leaves the old one to the other lines, and undo gives it back', async (ref, choice) => {
+    load('<marker id="arrow"><path d="M0,0L9,9"/></marker>',
+      `<path id="r" d="M0,0L9,9" stroke="#ff0000" marker-end="${ref}"/><path id="other" d="M0,9L9,0" stroke="#ff0000" marker-end="${ref}"/>`)
+    const markers = (await import('../../src/editor/extensions/ext-markers/ext-markers.js')).default
+    const panel = document.createElement('div')
+    panel.id = 'tools_top'
+    document.body.append(panel)
+    markers.init().callback()
+    svgCanvas.selectOnly([byId('r')])
+    document.getElementById('end_marker_list_opts')!.dispatchEvent(new CustomEvent('change', { detail: { value: choice } }))
+    expect(byId('r').getAttribute('marker-end')).toBe(choice === 'box' ? 'url(#mkr_end_r)' : null)
+    expect(byId('arrow')).not.toBeNull()
+    expect(svgCanvas.getRefElem(byId('other').getAttribute('marker-end'))).toBe(byId('arrow'))
+
+    svgCanvas.undoMgr.undo()
+    expect(byId('r').getAttribute('marker-end')).toBe(ref)
+    expect(byId('mkr_end_r')).toBeNull()
+    svgCanvas.undoMgr.redo()
+    expect(byId('r').getAttribute('marker-end')).toBe(choice === 'box' ? 'url(#mkr_end_r)' : null)
+    expect(byId('mkr_end_r')?.getAttribute('se_type')).toBe(choice === 'box' ? 'box' : undefined)
+  })
 })

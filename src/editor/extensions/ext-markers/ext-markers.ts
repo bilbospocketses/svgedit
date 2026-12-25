@@ -35,7 +35,7 @@ export default {
   init () {
     const svgEditor = getSvgEditor()
     const svgCanvas = svgEditor.svgCanvas
-    const { BatchCommand, RemoveElementCommand, InsertElementCommand } = svgCanvas.history
+    const { BatchCommand, ChangeElementCommand, RemoveElementCommand, InsertElementCommand } = svgCanvas.history
     const { $id, addSVGElementsFromJson: addElem } = svgCanvas
     const mtypes = ['start', 'mid', 'end']
     const markerElems = ['line', 'path', 'polyline', 'polygon']
@@ -187,20 +187,31 @@ export default {
       const markerName = 'marker-' + pos
       const el = selElems[0]
       if (!el) return
-      const marker = getLinked(el, markerName)
-      if (marker) { marker.remove() }
-      el.removeAttribute(markerName)
-      let val = markerType
-      if (val === '') { val = 'nomarker' }
-      if (val === 'nomarker') {
-        svgCanvas.call('changed', selElems)
-        return
-      }
-      // Set marker on element
-      if (el.id && !isSafeDomId(el.id)) { return }
+      const val = markerType === '' ? 'nomarker' : markerType
+      if (val !== 'nomarker' && el.id && !isSafeDomId(el.id)) { return }
       const id = 'mkr_' + pos + '_' + el.id
-      addMarker(id, val)
-      svgCanvas.changeSelectedAttribute(markerName, 'url(#' + id + ')')
+      const oldValue = el.getAttribute(markerName)
+      const batchCmd = new BatchCommand('Change marker')
+      const steps = []
+      // Only a marker made for this line goes. Any other one may belong to more lines.
+      const own = svgCanvas.getElement(id)
+      if (own?.tagName === 'marker') {
+        steps.push(new RemoveElementCommand(own, own.nextSibling, own.parentNode!))
+        own.remove()
+      }
+      if (val === 'nomarker') {
+        el.removeAttribute(markerName)
+      } else {
+        const marker = addMarker(id, val)
+        if (marker) { steps.push(new InsertElementCommand(marker)) }
+        el.setAttribute(markerName, 'url(#' + id + ')')
+      }
+      // Undo runs backwards, so the line gets its old value once the old marker is back.
+      if (oldValue !== el.getAttribute(markerName)) {
+        batchCmd.addSubCommand(new ChangeElementCommand(el, { [markerName]: oldValue }))
+      }
+      steps.forEach((step) => { batchCmd.addSubCommand(step) })
+      if (!batchCmd.isEmpty()) { svgCanvas.addCommandToHistory(batchCmd) }
       if (el.tagName === 'line' && pos === 'mid') {
         convertline(el)
       }

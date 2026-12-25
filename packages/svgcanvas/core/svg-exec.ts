@@ -1075,7 +1075,10 @@ const convertGradientsMethod = (elem: Element): void => {
   const paintedWith = new Map<Element, Element[]>()
   for (const el of svgContent.querySelectorAll('[fill],[stroke]')) {
     for (const grad of new Set([getRefElem(el.getAttribute('fill')), getRefElem(el.getAttribute('stroke'))])) {
-      if (grad) paintedWith.set(grad, [...(paintedWith.get(grad) ?? []), el])
+      if (!grad) continue
+      const shapes = paintedWith.get(grad)
+      if (shapes) shapes.push(el)
+      else paintedWith.set(grad, [el])
     }
   }
   const firstReferrer = new Map<Element, Element>()

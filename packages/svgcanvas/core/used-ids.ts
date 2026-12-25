@@ -16,6 +16,7 @@ const URL_NAME = [['u', '[57]5'], ['r', '[57]2'], ['l', '[46]c']]
 const CSS_URL = new RegExp(
   URL_NAME + String.raw`\(\s*(?:"((?:[^"\\]|\\[\s\S])*)|'((?:[^'\\]|\\[\s\S])*)|((?:[^)\\]|\\[\s\S])*))(["']?\s*\)?)`, 'gi'
 )
+const CSS_URL_START = new RegExp(URL_NAME + String.raw`\(`, 'gi')
 // A hex code with one optional space after it, an escaped line break, or any other character.
 const CSS_ESCAPE = /\\(?:([\da-f]{1,6})(?:\r\n|\s)?|(\r\n|[\n\r\f])|([\s\S]))/gi
 const PERCENT_RUN = /(?:%[\da-f]{2})+/gi
@@ -67,6 +68,12 @@ const readWritten = (written: string): string[] =>
 export const readUrlIds = (text: string | null | undefined): string[][] => {
   if (!text?.includes('(')) return []
   return [...text.matchAll(CSS_URL)].map(([, double, single, bare]) => readWritten(double ?? single ?? bare ?? ''))
+}
+
+/** Whether every `url(...)` in the text can only mean an id in the drawing. True for a text without one. */
+export const hasOnlyLocalUrls = (text: string): boolean => {
+  const urls = readUrlIds(text)
+  return urls.every((ids) => ids.length > 0) && urls.length === (text.match(CSS_URL_START)?.length ?? 0)
 }
 
 /**

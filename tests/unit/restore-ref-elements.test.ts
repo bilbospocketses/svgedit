@@ -91,4 +91,38 @@ describe('undoing a delete after a save', () => {
     const content = deleteSaveUndo('', `<rect id="r" width="9" height="9" fill="url(#${id})"/>`)
     expect(content.querySelector('defs')?.textContent ?? '').toBe('')
   })
+
+  it('looks inside each removed def once at most, however many ids are missing', () => {
+    const NEEDED = 30
+    const make = (tag: string, id: string): Element => Object.assign(document.createElementNS(NS.SVG, tag), { id })
+    let searches = 0
+    for (let i = 0; i < 10; i++) {
+      const def = make('symbol', `def${i}`)
+      def.append(make('path', `inner${i}`))
+      const { querySelectorAll } = def
+      def.querySelectorAll = ((selector: string) => {
+        if (selector === '[id]') searches++
+        return querySelectorAll.call(def, selector)
+      }) as typeof def.querySelectorAll
+      svgCanvas.setRemovedElements(def.id, def)
+    }
+    const group = document.createElementNS(NS.SVG, 'g')
+    const use = (id: string): void => {
+      const shape = document.createElementNS(NS.SVG, 'use')
+      shape.setAttribute('href', `#${id}`)
+      group.append(shape)
+    }
+
+    use('def0')
+    svgCanvas.restoreRefElements(group)
+    expect(searches, 'for the id of a def itself').toBe(0)
+
+    for (let i = 0; i < NEEDED; i++) use(`gone${i}`)
+    use('inner3')
+    use('inner7')
+    svgCanvas.restoreRefElements(group)
+    expect(searches).toBe(9)
+    const restored = [...svgCanvas.getSvgContent().querySelectorAll('symbol')].map((symbol) => symbol.id)
+    expect(restored).toEqual(['def0', 'def3', 'def7'])
+  })
 })

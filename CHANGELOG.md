@@ -11,12 +11,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Opening a drawing no longer fetches another file through a paint, filter, marker, mask or clip path,
   however the reference is written. Attributes, inline styles, `<style>` and `@import` are covered.
+  An `<image>` with a web address still loads its picture, as before.
 - The editor's background color no longer accepts a reference to another file, however it is written.
 
 ### Fixed (defs lost on save -- 2026-12-24)
 
-- Saving keeps a gradient, filter, marker or symbol that only the drawing's root element, a `<style>`
-  rule or an inline style uses. It used to delete them from the open drawing too.
+- Saving keeps a gradient, filter, marker or symbol that only the drawing's root element uses. It used
+  to delete them from the open drawing too. The same goes for one that only a `<style>` rule or an
+  inline style in the open drawing uses, but opening a file still drops such a reference first.
 - Saving also keeps an unused symbol that holds a gradient or shape used elsewhere in the drawing.
 - Saving keeps an `<svg>` nested in a symbol, group, pattern or mask. An imported file with one used
   to lose that artwork from both the open drawing and the saved file, and undo could not restore it.
@@ -31,7 +33,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Blur works on a shape whose id holds a space or another character that a `url()` has to encode.
 - Saving scans the drawing once, however many unused defs refer to each other. One call to
   `removeUnusedDefElems()` now removes them all; it used to take one call per link in the chain.
-- Opening and saving stay fast on a drawing with a very long run of blanks inside a reference or a text.
+- Opening and saving stay fast on a drawing with a very long run of blanks inside a reference or a text,
+  and opening stays fast when very many shapes share one gradient.
+
+### Fixed (markers -- 2026-12-24)
+
+- Choosing another marker, or none, for one line no longer takes an arrowhead away from the other
+  lines that share it, as they do in drawings from Inkscape.
+- Undo brings back the marker the line had before. Choosing none had no undo step at all, so undo
+  took back whatever came before it.
 
 ### Fixed (lost gradient edits -- 2026-12-24)
 

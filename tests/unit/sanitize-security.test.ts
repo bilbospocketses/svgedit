@@ -314,8 +314,41 @@ describe('sanitizeSvg — url() to another file, however the name is written', (
     }
   })
 
+  it.each([
+    '@im<g>x</g>port "http://example.invalid/a.css";',
+    '@im <!--c--> port "http://example.invalid/a.css";',
+    '@im <![CDATA[port "http://example.invalid/a.css";]]>',
+    'rect{fill:u<g>x</g>rl(http://example.invalid/a.svg#x)}',
+    'rect{fill:u <!--c--> rl(http://example.invalid/a.svg#x)}'
+  ])('leaves no reference to another file in <style>, form %#', (css) => {
+    const style = parse(`<style>${css}</style>`).querySelector('style')!
+    const read = [...style.childNodes].map((node) => node instanceof CharacterData && !(node instanceof Comment) ? node.data : '').join('')
+    expect(read).not.toMatch(/@import|url\(/i)
+  })
+
+  it.each([
+    ['.a{fill:red}', '.a{fill:red}'],
+    ['<![CDATA[.a > .b{fill:red}]]>', '.a > .b{fill:red}'],
+    ['.a{fill:red}<!--c-->.b{fill:blue}', '.a{fill:red}.b{fill:blue}']
+  ])('keeps the harmless rules of a <style> as one text, form %#', (css, kept) => {
+    const style = parse(`<style>${css}</style>`).querySelector('style')!
+    expect([...style.childNodes].map((node) => [node.nodeType, node.nodeValue])).toEqual([[3, kept]])
+  })
+
+  it.each(attrs)('removes a %s that names another file, more forms', (attr) => {
+    const FILE = 'url(http://example.invalid/a.svg#x)'
+    const values = [
+      ...['env(safe-area-inset-top, \'url("#\')', 'var(--a, \'url("#\')', 'var(--a, "url(\'#")'].map((before) => `${before} ${FILE}`),
+      `if(media(print): "url('#"; else: ${FILE})`, `var(--a, "url('#", u\\72l(http://example.invalid/a.svg#x))`
+    ]
+    for (const value of values) {
+      expect(parse(`<path ${attr}="${inMarkup(value)}"/>`).firstElementChild!.hasAttribute(attr), value).toBe(false)
+    }
+  })
+
   it.each(attrs)('keeps a %s that names only what is in the file', (attr) => {
-    for (const value of ['none', '#ff0000', 'url(#x)', 'url("#x") red', 'blur(2px) url(#x)', 'url(#x) url(#y)']) {
+    for (const value of ['none', '#ff0000', 'url(#x)', 'url("#x") red', 'blur(2px) url(#x)', 'url(#x) url(#y)',
+      "url( '#x' )", 'URL(#x)', 'u\\72l(#x)', 'url(#a%20b)', 'url(#a\\:b)', 'var(--a, url(#x))', 'var(--a, red)']) {
       expect(parse(`<path ${attr}="${inMarkup(value)}"/>`).firstElementChild!.getAttribute(attr), value).toBe(value)
     }
   })
