@@ -103,7 +103,7 @@ jobs:
         run: bash .github/scripts/stall-watch.sh --name Lint -- npm run lint
 
       - name: Type check
-        run: bash .github/scripts/stall-watch.sh --name "Type check" -- npx tsc --build
+        run: bash .github/scripts/stall-watch.sh --name "Type check" -- npm run tsc -- --build
 
       - name: Type check (tests)
         run: bash .github/scripts/stall-watch.sh --name "Type check (tests)" -- npm run typecheck:tests

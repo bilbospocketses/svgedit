@@ -20,6 +20,7 @@ import {
   findDefs,
   getRotationAngle,
   getRefElem,
+  getShownValue,
   getBBox as utilsGetBBox,
   walkTreePost,
   assignAttributes,
@@ -29,9 +30,13 @@ import {
   transformPoint,
   matrixMultiply,
   transformListToTransform,
-  getTransformList
+  getTransformList,
+  getMatrix,
+  isIdentity
 } from './math.js'
-import { recalculateDimensions } from './recalculate.js'
+import type { XYObject } from './math.js'
+import { canMirrorPaint, remapElement } from './coords.js'
+import { readGeometry, recalculateDimensions } from './recalculate.js'
 import { isGecko } from '../common/browser.js'
 import { getParents } from '../common/util.js'
 
@@ -207,7 +212,11 @@ const moveSelectedElements = (dx: number | number[], dy: number | number[], undo
         }
       }
 
+      // recalculateDimensions records the start transform as the one undo restores
+      const prevStartTransform = svgCanvas.getStartTransform()
+      svgCanvas.setStartTransform(existingTransform)
       const cmd = recalculateDimensions(selected)
+      svgCanvas.setStartTransform(prevStartTransform)
       if (cmd) {
         batchCmd.addSubCommand(cmd)
       } else if ((selected.getAttribute('transform') ?? '') !== existingTransform) {
@@ -583,63 +592,128 @@ const deleteSelectedElements = (): void => {
   svgCanvas.clearSelection()
 }
 
+/** The combined matrix of the groups around an element, up to the drawing itself. */
+const getParentMatrix = (elem: Element): SVGMatrix => {
+  const content = svgCanvas.getSvgContent()
+  let matrix: SVGMatrix = svgCanvas.getSvgRoot().createSVGMatrix()
+  for (let node: Element | null = elem.parentElement; node && node !== content; node = node.parentElement) {
+    matrix = matrixMultiply(getMatrix(node), matrix)
+  }
+  return matrix
+}
+
+/** Shapes whose own attributes can hold their mirror image. */
+const MIRRORABLE_SHAPES = new Set(['path', 'rect', 'circle', 'ellipse', 'line', 'polygon', 'polyline'])
+
+/** Shapes that draw markers. */
+const MARKER_SHAPES = new Set(['path', 'line', 'polygon', 'polyline'])
+
 /**
- * Flips selected elements horizontally or vertically.
+ * Whether new geometry alone gives the element's mirror image. A clip path, a mask, a filter, markers
+ * and the start of a dash pattern would keep the side they are on.
+ */
+const canMirrorGeometry = (elem: Element): boolean => {
+  const shows = (name: string): boolean => !['', 'none'].includes(getShownValue(elem, name))
+  return MIRRORABLE_SHAPES.has(elem.tagName) && canMirrorPaint(elem) &&
+    !['clip-path', 'mask', 'filter'].some(shows) &&
+    !(MARKER_SHAPES.has(elem.tagName) && ['marker-start', 'marker-mid', 'marker-end'].some(shows)) &&
+    !(shows('stroke-dasharray') && shows('stroke'))
+}
+
+/**
+ * `matrix` with its offset replaced so that it sends `from` to `to`. Browsers may store matrix
+ * values as 32-bit floats, so scale factors and offsets that close to a whole number are rounded.
+ */
+const anchorMatrix = (matrix: SVGMatrix, from: XYObject, to: XYObject): SVGMatrix => {
+  const tidy = (value: number, noise: number): number => {
+    const whole = Math.round(value)
+    return Math.abs(value - whole) < noise ? whole : value
+  }
+  const [a, b, c, d] = [matrix.a, matrix.b, matrix.c, matrix.d].map(value => tidy(value, 1e-6)) as [number, number, number, number]
+  return Object.assign(svgCanvas.getSvgRoot().createSVGMatrix(), {
+    a,
+    b,
+    c,
+    d,
+    e: tidy(to.x - a * from.x - c * from.y, 1e-4),
+    f: tidy(to.y - b * from.x - d * from.y, 1e-4)
+  })
+}
+
+/**
+ * Mirrors one element on screen about the center of its own box.
+ *
+ * The mirror image of a shape rotated by A is the mirrored shape rotated by -A. So a shape that can
+ * hold its mirror image gets new geometry and the opposite rotation, which the angle field still
+ * shows. Text, images, groups and shapes with a part that would stay behind keep the mirroring in a
+ * matrix after the rotation.
+ * @returns The undo command, or null if the element has no box or no transform list
+ */
+const flipElement = (elem: Element, scaleX: number, scaleY: number): hstry.Command | null => {
+  const bbox = utilsGetBBox(elem)
+  const tlist = getTransformList(elem)
+  if (!bbox || !tlist) { return null }
+
+  const svgRoot = svgCanvas.getSvgRoot()
+  const inGeometry = canMirrorGeometry(elem)
+  const geometry = inGeometry ? readGeometry(elem) : {}
+  const before: CommandAttributes = {}
+  for (const attr of [...Object.keys(geometry), 'fill', 'stroke', 'transform']) {
+    before[attr] = elem.getAttribute(attr)
+  }
+
+  const center = { x: bbox.x + bbox.width / 2, y: bbox.y + bbox.height / 2 }
+  const current = transformListToTransform(tlist).matrix
+  const parent = getParentMatrix(elem)
+  // The point the mirroring leaves where it is, in the parent's coordinates.
+  const anchor = transformPoint(center.x, center.y, current)
+
+  // A rotated parent tilts the mirror line, which turns the element by twice the parent's angle.
+  const parentTurn = Math.atan2(parent.b, parent.a) * Math.sign(parent.a * parent.d - parent.b * parent.c)
+  const angle = -getRotationAngle(elem) - Math.round(parentTurn * 360 / Math.PI * 1e4) / 1e4
+  const rotation = svgRoot.createSVGTransform()
+  rotation.setRotate(angle - 360 * Math.round(angle / 360), anchor.x, anchor.y)
+
+  // scaleNonUniform, not scale: browsers return an SVGMatrix here, and its
+  // scale() takes one factor and applies it to both axes.
+  const mirror = svgRoot.createSVGMatrix().scaleNonUniform(scaleX, scaleY)
+  const mirrored = matrixMultiply(rotation.matrix.inverse(), parent.inverse(), mirror, parent, current)
+  let rest = anchorMatrix(
+    inGeometry ? matrixMultiply(mirrored, mirror) : mirrored,
+    center,
+    anchor
+  )
+  if (inGeometry) {
+    const isTranslation = rest.a === 1 && rest.b === 0 && rest.c === 0 && rest.d === 1
+    remapElement(elem, geometry, anchorMatrix(mirror, center, isTranslation ? anchor : center), false)
+    if (isTranslation) { rest = svgRoot.createSVGMatrix() }
+  }
+
+  tlist.clear()
+  if (rotation.angle) { tlist.appendItem(rotation) }
+  if (!isIdentity(rest)) {
+    const transform = svgRoot.createSVGTransform()
+    transform.setMatrix(rest)
+    tlist.appendItem(transform)
+  }
+  if (!tlist.numberOfItems) { elem.removeAttribute('transform') }
+
+  return new ChangeElementCommand(elem, before)
+}
+
+/**
+ * Flips each selected element horizontally or vertically, in place.
  */
 const flipSelectedElements = (scaleX: number, scaleY: number): void => {
   const selectedElements: (Element | null)[] = svgCanvas.getSelectedElements()
   const batchCmd = new BatchCommand('Flip Elements')
-  const svgRoot = svgCanvas.getSvgRoot()
 
   selectedElements.forEach(selected => {
     if (!selected) { return }
 
-    const bbox = getStrokedBBoxDefaultVisible([selected])
-    if (!bbox) { return }
-
-    const cx = bbox.x + bbox.width / 2
-    const cy = bbox.y + bbox.height / 2
-    const existingTransform = selected.getAttribute('transform') ?? ''
-
-    const flipMatrix = svgRoot
-      .createSVGMatrix()
-      .translate(cx, cy)
-      .scale(scaleX, scaleY)
-      .translate(-cx, -cy)
-
-    const tlist = getTransformList(selected)
-    if (!tlist) { return }
-    const combinedMatrix = matrixMultiply(
-      transformListToTransform(tlist).matrix,
-      flipMatrix
-    )
-
-    const flipTransform = svgRoot.createSVGTransform()
-    flipTransform.setMatrix(combinedMatrix)
-
-    tlist.clear()
-    tlist.appendItem(flipTransform)
-
-    const prevStartTransform = svgCanvas.getStartTransform
-      ? svgCanvas.getStartTransform()
-      : null
-    if (svgCanvas.setStartTransform) {
-      svgCanvas.setStartTransform(existingTransform)
-    }
-
-    const cmd = recalculateDimensions(selected)
-
-    if (svgCanvas.setStartTransform) {
-      svgCanvas.setStartTransform(prevStartTransform)
-    }
-
-    if (cmd) {
-      batchCmd.addSubCommand(cmd)
-    } else if ((selected.getAttribute('transform') ?? '') !== existingTransform) {
-      batchCmd.addSubCommand(
-        new ChangeElementCommand(selected, { transform: existingTransform })
-      )
-    }
+    const cmd = flipElement(selected, scaleX, scaleY)
+    if (!cmd) { return }
+    batchCmd.addSubCommand(cmd)
 
     svgCanvas
       .getSelectorManager()
@@ -648,6 +722,10 @@ const flipSelectedElements = (scaleX: number, scaleY: number): void => {
   })
 
   if (!batchCmd.isEmpty()) {
+    // Only a single selection shows grips, and their cursors follow its angle.
+    if (selectedElements.length === 1) {
+      svgCanvas.getSelector().updateGripCursors(getRotationAngle(selectedElements[0]))
+    }
     svgCanvas.addCommandToHistory(batchCmd)
     svgCanvas.call('changed', selectedElements.filter((e): e is Element => e !== null))
   }

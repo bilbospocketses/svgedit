@@ -1118,6 +1118,13 @@ export const getRefElem = (attrVal: string | null | undefined): Element | null =
   return getElement(id)
 }
 
+/**
+ * The value a CSS property has on an element in the document, whether it comes from the attribute of
+ * that name, a style or a group around it.
+ */
+export const getShownValue = (elem: Element, name: string): string =>
+  getComputedStyle(elem).getPropertyValue(name)
+
 /** Get a feGaussianBlur child of an element, if present. */
 export const getFeGaussianBlur = (ele: Element | null | undefined): Element | null => {
   if (ele && (ele.firstChild as Element | null)?.tagName === 'feGaussianBlur') {

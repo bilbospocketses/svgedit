@@ -48,6 +48,7 @@ npm run typecheck  # tsc --build — packages/svgcanvas ONLY (see below)
 npm run typecheck:editor  # svgcanvas decls + editor (src/editor + src/server) typecheck — self-contained
 npm run typecheck:server  # server (src/server) typecheck via tsconfig.server.json
 npm run typecheck:tests   # tests/** strict (tsc -p tests/tsconfig.json); gated in CI build-and-unit
+npm run tsc -- <args>     # the TypeScript 7 compiler itself (see "Two TypeScript versions")
 ```
 
 ## Launcher (0b)
@@ -59,6 +60,20 @@ build`, so the editor build needs no Rust toolchain. Tests: `cargo test
 (`launcher/.cargo/config.toml`), Linux `x86_64-unknown-linux-musl`. Packaging
 (`vpk pack`, seed-Node bundling) is a later #7 milestone.
 
+## Two TypeScript versions
+
+Two compilers are installed on purpose:
+
+- **`@typescript/native`** (an alias of `typescript` 7) does every typecheck and build. All
+  scripts and CI reach it through `npm run tsc -- <args>`.
+- **`typescript`** (6.0) is there only for typescript-eslint, which needs the older compiler
+  API and accepts `typescript` below 6.1.
+
+Don't call a bare `tsc` or `npx tsc`: both packages ship a `tsc` command, and which one npm
+links is not guaranteed. Dependabot skips `npm:` aliases, so bump `@typescript/native` by
+hand. When typescript-eslint supports TypeScript 7, bump `typescript`,
+then drop the alias and the `typescript` ignore rule in `.github/dependabot.yml`.
+
 ## Typecheck scope (gotcha)
 
 `npm run typecheck` builds and typechecks **only `packages/svgcanvas`**. It does **not**
@@ -66,13 +81,13 @@ cover the editor (`src/editor/**`), and neither does `npm test` (vitest transpil
 without type-checking). To typecheck the editor, run:
 
 ```bash
-npm run typecheck:editor   # = tsc --build packages/svgcanvas && tsc --noEmit -p tsconfig.json
+npm run typecheck:editor   # = npm run typecheck, then npm run tsc -- --noEmit -p tsconfig.json
 ```
 
 This script is self-contained because the editor typecheck needs `packages/svgcanvas`'s
 `.d.ts` built first — **and `npm run build` clobbers them** (its `vite build packages/svgcanvas`
-step overwrites `dist/`), so a bare `tsc --noEmit -p tsconfig.json` after a build throws ~50
-spurious `TS6305` "output not built" errors until you re-run `tsc --build packages/svgcanvas`.
+step overwrites `dist/`), so running only `npm run tsc -- --noEmit -p tsconfig.json` after a build throws
+~50 spurious `TS6305` "output not built" errors until you re-run `npm run typecheck`.
 The script chains both so you never hit that. (IDE diagnostics also work for a quick check.)
 
 The canvas package compiles with `--isolatedDeclarations`, so every **exported** declaration

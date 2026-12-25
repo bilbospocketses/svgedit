@@ -56,7 +56,8 @@ class SVGMatrixPolyfill {
   }
 
   translate (x: number, y: number): SVGMatrixPolyfill { return this.multiply(new SVGMatrixPolyfill(1, 0, 0, 1, x, y)) }
-  scale (s: number, _sy?: number): SVGMatrixPolyfill { return this.multiply(new SVGMatrixPolyfill(s, 0, 0, s, 0, 0)) }
+  // One factor for both axes, as in browsers' SVGMatrix.
+  scale (s: number): SVGMatrixPolyfill { return this.multiply(new SVGMatrixPolyfill(s, 0, 0, s, 0, 0)) }
   scaleNonUniform (sx: number, sy: number): SVGMatrixPolyfill { return this.multiply(new SVGMatrixPolyfill(sx, 0, 0, sy, 0, 0)) }
   rotate (deg: number): SVGMatrixPolyfill {
     const rad = deg * Math.PI / 180
@@ -65,8 +66,8 @@ class SVGMatrixPolyfill {
     return this.multiply(new SVGMatrixPolyfill(cos, sin, -sin, cos, 0, 0))
   }
 
-  flipX () { return this.scale(-1, 1) }
-  flipY () { return this.scale(1, -1) }
+  flipX () { return this.scaleNonUniform(-1, 1) }
+  flipY () { return this.scaleNonUniform(1, -1) }
   skewX (deg: number): SVGMatrixPolyfill {
     const rad = deg * Math.PI / 180
     return this.multiply(new SVGMatrixPolyfill(1, 0, Math.tan(rad), 1, 0, 0))
@@ -359,6 +360,33 @@ if (!win.SVGEllipseElement) win.SVGEllipseElement = win.SVGElement
 if (!win.SVGLineElement) win.SVGLineElement = win.SVGElement
 if (!win.SVGPolylineElement) win.SVGPolylineElement = win.SVGElement
 if (!win.SVGPolygonElement) win.SVGPolygonElement = win.SVGElement
+
+// jsdom computes styles from CSS alone. Browsers also take these from the SVG attribute of the
+// same name, and the ones marked true from the elements around it.
+const SVG_PROPERTIES: Record<string, boolean> = {
+  fill: true,
+  stroke: true,
+  'stroke-dasharray': true,
+  'marker-start': true,
+  'marker-mid': true,
+  'marker-end': true,
+  'clip-path': false,
+  mask: false,
+  filter: false
+}
+const computeSvgProperty = (elem: Element, name: string): string => {
+  const own = (elem as SVGElement).style.getPropertyValue(name) || elem.getAttribute(name)
+  if (own) return own
+  if (SVG_PROPERTIES[name] && elem.parentElement) return computeSvgProperty(elem.parentElement, name)
+  return name === 'fill' ? 'rgb(0, 0, 0)' : 'none'
+}
+const jsdomGetComputedStyle = globalThis.getComputedStyle
+globalThis.getComputedStyle = (elem, pseudoElt) => {
+  const style = jsdomGetComputedStyle(elem, pseudoElt)
+  const jsdomValue = style.getPropertyValue.bind(style)
+  style.getPropertyValue = name => name in SVG_PROPERTIES ? computeSvgProperty(elem, name) : jsdomValue(name)
+  return style
+}
 
 // Add minimal chai-like helpers some legacy tests expect.
 assert.close = (actual, expected, delta, message) =>
