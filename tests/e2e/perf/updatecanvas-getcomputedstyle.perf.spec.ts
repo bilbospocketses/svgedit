@@ -10,8 +10,6 @@ import { installPerfCounters, measure } from './perf-instrument.js'
  * never materialises there.
  */
 test.describe('perf #90: updateCanvas dedupes getComputedStyle reads', () => {
-  test.skip(({ browserName }) => browserName !== 'chromium', 'deterministic call counts; chromium only')
-
   test.beforeEach(async ({ page }) => {
     await installPerfCounters(page)
     await visitAndApproveStorage(page)

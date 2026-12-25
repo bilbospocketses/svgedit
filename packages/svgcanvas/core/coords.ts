@@ -13,6 +13,7 @@ import {
   getBBox,
   getHref,
   getRefElem,
+  getShownValue,
   findDefs
 } from './utilities.js'
 import {
@@ -129,13 +130,15 @@ const remapEllipse = (r1: number, r2: number, angle: number, m: SVGMatrix): { r1
 /**
  * Whether {@link remapElement} can mirror the element's fill and stroke along with its
  * geometry. It copies a box-relative gradient with flipped ends; patterns, user-space
- * gradients and gradients with a transform or an href only follow the element's transform.
+ * gradients, gradients with a transform or an href, and paint that does not come from the
+ * element's own attribute only follow the element's transform.
  */
 export const canMirrorPaint = (elem: Element): boolean =>
   ['fill', 'stroke'].every(type => {
-    const value = elem.getAttribute(type)
-    const paint = value?.startsWith('url(') ? getRefElem(value) : null
+    const paint = getRefElem(getShownValue(elem, type))
     return !paint || (
+      getRefElem(elem.getAttribute(type)) === paint &&
+      !(elem as SVGElement).style.getPropertyValue(type) &&
       ['linearGradient', 'radialGradient'].includes(paint.tagName) &&
       paint.getAttribute('gradientUnits') !== 'userSpaceOnUse' &&
       !paint.hasAttribute('gradientTransform') &&

@@ -178,6 +178,43 @@ describe('event', () => {
     expect(received).toEqual({ x: 15, y: 25 })
   })
 
+  it('windowMouseUpEvent() hands the canvas one release from outside it, and the panel none', () => {
+    const panel = document.createElement('div')
+    document.body.append(panel)
+    const onCanvas = vi.fn()
+    const onPanel = vi.fn()
+    svgcanvas.addEventListener('mouseup', onCanvas)
+    panel.addEventListener('mouseup', onPanel)
+    window.addEventListener('mouseup', canvas.windowMouseUpEvent, true)
+    const release = (target: Element, button = 0) =>
+      target.dispatchEvent(new MouseEvent('mouseup', { bubbles: true, clientX: 15, clientY: 25, button }))
+    try {
+      canvas.setCurrentMode('select')
+      canvas.setStarted(true)
+      release(panel)
+      expect(onPanel).not.toHaveBeenCalled()
+      expect(onCanvas).toHaveBeenCalledTimes(1)
+      expect(onCanvas.mock.calls[0]![0]).toMatchObject({ clientX: 15, clientY: 25, button: 0 })
+
+      // A release the canvas hears itself is not repeated.
+      release(contentGroup)
+      expect(onCanvas).toHaveBeenCalledTimes(2)
+
+      // Another button, a press that began elsewhere, and a mode that ends at the edge are not its business.
+      release(panel, 2)
+      canvas.setStarted(false)
+      release(panel)
+      canvas.setStarted(true)
+      canvas.setCurrentMode('path')
+      release(panel)
+      expect(onPanel).toHaveBeenCalledTimes(3)
+      expect(onCanvas).toHaveBeenCalledTimes(2)
+    } finally {
+      window.removeEventListener('mouseup', canvas.windowMouseUpEvent, true)
+      panel.remove()
+    }
+  })
+
   it('mouseDownEvent() returns early if root group is missing', () => {
     while (svgcontent.firstChild) {
       svgcontent.firstChild.remove()

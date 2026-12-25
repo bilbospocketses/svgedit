@@ -2,6 +2,7 @@ import { NS } from '../../packages/svgcanvas/core/namespaces.js'
 import * as utilities from '../../packages/svgcanvas/core/utilities.js'
 import * as coords from '../../packages/svgcanvas/core/coords.js'
 import * as recalculate from '../../packages/svgcanvas/core/recalculate.js'
+import { getMatrix, getTransformList, transformPoint } from '../../packages/svgcanvas/core/math.js'
 import type { ISvgCanvas } from '../../packages/svgcanvas/core/svgcanvas-types.js'
 
 /**
@@ -238,6 +239,65 @@ describe('recalculate', function () {
     assert.equal(rect.getAttribute('y'), '150')
     assert.equal(rect.getAttribute('width'), '250')
     assert.equal(rect.getAttribute('height'), '120')
+  })
+
+  /** Where the corners and the middle of the rect are drawn. */
+  const drawnPoints = (): number[][] => {
+    const [x, y, width, height] = ['x', 'y', 'width', 'height'].map(name => Number(elem.getAttribute(name))) as [number, number, number, number]
+    return [[0, 0], [1, 0], [1, 1], [0, 1], [0.5, 0.5]].map(([right, down]) => {
+      const point = transformPoint(x + right! * width, y + down! * height, getMatrix(elem))
+      return [point.x, point.y]
+    })
+  }
+
+  // The rect has its center at 325,210.
+  for (const [transform, types] of [
+    ['rotate(20 325 210)', [4]],
+    ['matrix(-1 0 0 1 650 0) rotate(20 325 210)', [1, 4]],
+    ['matrix(-1.2 0.1 0 0.9 700 0) rotate(20 100 50)', [1, 4]],
+    ['rotate(-20 325 210) matrix(-1 0 0 1 650 0)', [4, 1]],
+    ['translate(40 30) rotate(20 325 210)', [2, 4]],
+    ['rotate(20 365 240) translate(40 30)', [4, 2]],
+    ['matrix(-1 0 0 1 650 0) rotate(20 325 210) matrix(1 0 0.2 1 -42 0)', [1, 4, 1]]
+  ] as const) {
+    it(`recalculateDimensions() only moves a rect with ${transform}`, () => {
+      setUpRect()
+      elem.setAttribute('transform', `translate(12 -7) ${transform}`)
+      const moved = drawnPoints()
+
+      assert.ok(recalculate.recalculateDimensions(elem))
+
+      drawnPoints().forEach(([x, y], i) => {
+        assert.closeTo(x!, moved[i]![0]!, 1e-6)
+        assert.closeTo(y!, moved[i]![1]!, 1e-6)
+      })
+      const list = getTransformList(elem)!
+      assert.deepEqual([...Array(list.numberOfItems).keys()].map(i => list.getItem(i).type), [...types])
+    })
+  }
+
+  it('recalculateDimensions() moves the center of a rotation behind a matrix with the shape', () => {
+    setUpRect()
+    elem.setAttribute('transform', 'translate(12 -7) matrix(-1 0 0 1 650 0) rotate(20 325 210)')
+    recalculate.recalculateDimensions(elem)
+    const rotation = getTransformList(elem)!.getItem(1)
+    // The matrix mirrors x, so the shape moves the other way in its own coordinates.
+    const center = transformPoint(313, 203, rotation.matrix)
+    assert.closeTo(center.x, 313, 1e-6)
+    assert.closeTo(center.y, 203, 1e-6)
+    assert.equal(elem.getAttribute('x'), '188')
+    assert.equal(elem.getAttribute('y'), '143')
+  })
+
+  it('recalculateDimensions() leaves a rotation behind a matrix alone when nothing moves', () => {
+    setUp()
+    elem = document.createElementNS(NS.SVG, 'line')
+    for (const [name, value] of Object.entries({ x1: '10', y1: '10', x2: '50', y2: '30' })) elem.setAttribute(name, value)
+    elem.setAttribute('transform', 'matrix(-1 0 0 1 60 0) rotate(20 30 20)')
+    svg.append(elem)
+    const before = { ...getMatrix(elem) }
+    assert.equal(recalculate.recalculateDimensions(elem), null)
+    assert.deepEqual({ ...getMatrix(elem) }, before)
   })
 
   // TODO: Since recalculateDimensions() and surrounding code is

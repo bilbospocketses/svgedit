@@ -19,7 +19,6 @@ import {
   matrixMultiply,
   transformPoint,
   transformListToTransform,
-  hasMatrixTransform,
   getTransformList
 } from './math.js'
 import { mergeDeep } from '../common/util.js'
@@ -126,6 +125,26 @@ export const updateClipPath = (attr: string, tx: number, ty: number, elem?: Elem
   cpXform.appendItem(newTranslate)
   recalculateDimensions(path)
   return attr
+}
+
+/** The point a rotation turns about. */
+const getRotationCenter = ({ angle, matrix }: SVGTransform): { x: number; y: number } => {
+  const sin = Math.sin(angle * Math.PI / 180)
+  const cos = Math.cos(angle * Math.PI / 180)
+  const divisor = 2 * (1 - cos) || 1
+  return {
+    x: ((1 - cos) * matrix.e - sin * matrix.f) / divisor,
+    y: ((1 - cos) * matrix.f + sin * matrix.e) / divisor
+  }
+}
+
+/** The move that, made after the transforms from `first` to `last`, looks like `move` made before them. */
+const moveBehind = (move: SVGMatrix, tlist: SVGTransformList, first: number, last: number): SVGMatrix => {
+  const result = svgCanvas.getSvgRoot().createSVGMatrix()
+  if (first > last) { return Object.assign(result, { e: move.e, f: move.f }) }
+  const between = transformListToTransform(tlist, first, last).matrix
+  const { e, f } = matrixMultiply(between.inverse(), move, between)
+  return Object.assign(result, { e, f })
 }
 
 const GEOMETRY_ATTRS: Record<string, string[]> = {
@@ -317,8 +336,14 @@ export const recalculateDimensions = (selected: Element): InstanceType<typeof Ba
     y = convertToNum('y', selected.getAttribute('y') ?? '0')
   }
 
-  // Handle rotation transformations
-  const angle = getRotationAngle(selected)
+  // Handle rotation transformations. The code below takes the rotation out and puts it back in
+  // front, so only one that is first, or right behind the move being applied, goes that way.
+  let rotationIndex = 0
+  while (rotationIndex < tlist.numberOfItems &&
+    tlist.getItem(rotationIndex).type !== SVGTransform.SVG_TRANSFORM_ROTATE) { rotationIndex++ }
+  const startsWithMove = tlist.getItem(0).type === SVGTransform.SVG_TRANSFORM_TRANSLATE
+  const staysInPlace = rotationIndex < tlist.numberOfItems && rotationIndex > (startsWithMove ? 1 : 0)
+  const angle = staysInPlace ? 0 : getRotationAngle(selected)
   if (angle) {
     if (selected.localName === 'image') {
       const xAttr = convertToNum('x', selected.getAttribute('x') ?? '0')
@@ -364,7 +389,21 @@ export const recalculateDimensions = (selected: Element): InstanceType<typeof Ba
   const N = tlist.numberOfItems
 
   // Handle specific transformation cases
-  if (
+  if (staysInPlace) {
+    // The rotation stays where it is in the list, and its center moves along with the geometry
+    if (!startsWithMove || tlist.getItem(1).type === SVGTransform.SVG_TRANSFORM_SCALE) { return null }
+    const rotation = tlist.getItem(rotationIndex)
+    const center = getRotationCenter(rotation)
+    const centerMove = moveBehind(tlist.getItem(0).matrix, tlist, 1, rotationIndex - 1)
+    m = moveBehind(centerMove, tlist, rotationIndex + 1, N - 1)
+    const newRot = svgroot.createSVGTransform()
+    newRot.setRotate(rotation.angle, center.x + centerMove.e, center.y + centerMove.f)
+    tlist.removeItem(rotationIndex)
+    tlist.insertItemBefore(newRot, rotationIndex)
+    tlist.removeItem(0)
+
+    remapElement(selected, changes, m)
+  } else if (
     N >= 3 &&
     tlist.getItem(N - 3).type === SVGTransform.SVG_TRANSFORM_TRANSLATE &&
     tlist.getItem(N - 2).type === SVGTransform.SVG_TRANSFORM_SCALE &&
@@ -422,7 +461,7 @@ export const recalculateDimensions = (selected: Element): InstanceType<typeof Ba
     remapElement(selected, changes, m)
 
     if (angle) {
-      if (!hasMatrixTransform(tlist)) {
+      if (tlist.numberOfItems === 0) {
         newcenter = {
           x: (oldcenter?.x ?? 0) + m.e,
           y: (oldcenter?.y ?? 0) + m.f

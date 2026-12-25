@@ -241,6 +241,7 @@ class SvgCanvas implements ISvgCanvas {
   declare dblClickEvent: (evt: MouseEvent) => void
   declare mouseUpEvent: (evt: MouseEvent) => void
   declare mouseOutEvent: (evt: MouseEvent) => void
+  declare windowMouseUpEvent: (evt: MouseEvent) => void
   declare DOMMouseScrollEvent: (e: WheelEvent) => void
   declare dragStartTransforms?: Map<Element, string>
   declare hasDragStartTransform?: boolean
@@ -534,6 +535,7 @@ class SvgCanvas implements ISvgCanvas {
     container.addEventListener('dblclick', this.dblClickEvent)
     container.addEventListener('mouseup', this.mouseUpEvent)
     container.addEventListener('mouseleave', this.mouseOutEvent)
+    window.addEventListener('mouseup', this.windowMouseUpEvent, true)
     container.addEventListener('mousewheel', this.DOMMouseScrollEvent as EventListenerOrEventListenerObject)
     container.addEventListener('DOMMouseScroll', this.DOMMouseScrollEvent as EventListenerOrEventListenerObject)
     // Track removers so destroy() can detach every constructor-wired listener.
@@ -546,6 +548,7 @@ class SvgCanvas implements ISvgCanvas {
       () => container.removeEventListener('dblclick', this.dblClickEvent),
       () => container.removeEventListener('mouseup', this.mouseUpEvent),
       () => container.removeEventListener('mouseleave', this.mouseOutEvent),
+      () => window.removeEventListener('mouseup', this.windowMouseUpEvent, true),
       () => container.removeEventListener('mousewheel', this.DOMMouseScrollEvent as EventListenerOrEventListenerObject),
       () => container.removeEventListener('DOMMouseScroll', this.DOMMouseScrollEvent as EventListenerOrEventListenerObject)
     )

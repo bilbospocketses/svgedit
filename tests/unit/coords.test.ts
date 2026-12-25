@@ -1192,5 +1192,9 @@ describe('coords', function () {
       assert.equal(accepts(`url(#${id})`), false, `fill ${id}`)
       assert.equal(accepts('#ff0000', `url(#${id})`), false, `stroke ${id}`)
     }
+    rect.style.setProperty('fill', 'url(#linear)')
+    assert.equal(accepts('url(#linear)'), false, 'a style would hide the new gradient')
+    rect.style.setProperty('fill', '#ff0000')
+    assert.equal(accepts('url(#pattern)'), true, 'a style hides the pattern')
   })
 })
