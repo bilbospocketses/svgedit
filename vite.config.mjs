@@ -99,6 +99,8 @@ export default defineConfig({
     rolldownOptions: {
       output: {
         codeSplitting: false,
+        // ES modules are always strict. Without this, the same code runs in sloppy mode in the iife file.
+        strict: true,
         // A minified build drops them by default, and they hold the bundled libraries' license notices.
         comments: { legal: true }
       }

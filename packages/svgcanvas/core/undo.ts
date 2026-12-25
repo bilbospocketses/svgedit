@@ -72,7 +72,6 @@ export const getUndoManager = (): InstanceType<typeof UndoManager> => {
             }
           }
         }
-        // instanceof, not cmdType: the build shortens class names.
         if (cmd instanceof hstry.ChangeElementCommand) {
           // Saving drops unused gradients from <defs>, so a restored fill or stroke may have lost its own.
           const { fill, stroke } = isApply ? cmd.newValues : cmd.oldValues

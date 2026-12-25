@@ -142,43 +142,25 @@ export const matrixMultiply = (...args: SVGMatrix[]): SVGMatrix => {
     return matrix
   }
 
-  if (typeof DOMMatrix === 'function' && typeof DOMMatrix.fromMatrix === 'function') {
-    const result = args.reduce(
-      // Pass each SVGMatrix straight to multiply() — it reads the a–f members as a
-      // DOMMatrixInit — instead of allocating a throwaway DOMMatrix per arg via
-      // fromMatrix() on every transform multiply (#67).
-      (acc, curr) => acc.multiply(curr),
-      new DOMMatrix()
-    )
+  const result = args.reduce(
+    // Pass each SVGMatrix straight to multiply() — it reads the a–f members as a
+    // DOMMatrixInit — instead of allocating a throwaway DOMMatrix per arg via
+    // fromMatrix() on every transform multiply (#67).
+    (acc, curr) => acc.multiply(curr),
+    new DOMMatrix()
+  )
 
-    const out = svg.createSVGMatrix()
-    Object.assign(out, {
-      a: result.a,
-      b: result.b,
-      c: result.c,
-      d: result.d,
-      e: result.e,
-      f: result.f
-    })
+  const out = svg.createSVGMatrix()
+  Object.assign(out, {
+    a: result.a,
+    b: result.b,
+    c: result.c,
+    d: result.d,
+    e: result.e,
+    f: result.f
+  })
 
-    return normalizeNearZero(out)
-  }
-
-  let m = svg.createSVGMatrix()
-  for (const curr of args) {
-    const next = svg.createSVGMatrix()
-    Object.assign(next, {
-      a: m.a * curr.a + m.c * curr.b,
-      b: m.b * curr.a + m.d * curr.b,
-      c: m.a * curr.c + m.c * curr.d,
-      d: m.b * curr.c + m.d * curr.d,
-      e: m.a * curr.e + m.c * curr.f + m.e,
-      f: m.b * curr.e + m.d * curr.f + m.f
-    })
-    m = next
-  }
-
-  return normalizeNearZero(m)
+  return normalizeNearZero(out)
 }
 
 /**
