@@ -57,6 +57,10 @@ gh workflow run auto-release.yml -f version=8.0.0-beta.1
 Until that bump is merged, don't put a release label on any PR. After it, `release:beta` makes
 `8.0.0-beta.2`, and `release:stable` makes `8.0.0`.
 
+If publishing this first Docker image stops halfway, don't re-run it but release the next version: a
+registry may not say that it already has the image, and a second run could then publish two different
+images under one version.
+
 After it is published, check that the image on GHCR is public, because a new package can start as
 private. On your GitHub profile, open **Packages** > `svgedit`. If it is private, open **Package
 settings**, click **Change visibility** under "Danger Zone" and select **Public**. This is permanent.

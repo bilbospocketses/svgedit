@@ -148,7 +148,12 @@ await runAsScript(import.meta.url, 'docker-published', () => {
   const [tag, repository, file] = process.argv.slice(2)
   if (tag === undefined || repository === undefined || file === undefined) throw new Error('usage: docker-published.ts <tag> <repository> <file>')
   const refs = versionTags(tag)
-  const earlier = earlierRelease(tag, releaseTags(repository))
+  const gitTags = releaseTags(repository)
+  // The tag being published is always in the list. A dry run has none to publish, and pushes nothing.
+  if (gitTags.length === 0 && process.env['GITHUB_EVENT_NAME'] === 'push') {
+    throw new Error(`git lists no release tag in ${repository}, not even ${tag}. That is a wrong answer, not a first release, so nothing is published. Run this again later`)
+  }
+  const earlier = earlierRelease(tag, gitTags)
   const { rule, answers, source, stop } = chooseImage(refs.map(lookUp), earlier)
   for (const line of [rule, ...answers]) console.log(line)
   if (source === undefined) throw new Error(stop)

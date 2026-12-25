@@ -179,7 +179,9 @@ describe('the command line', () => {
     const object = git('hash-object', '-w', '--stdin')
     for (const name of names) git('update-ref', `refs/tags/${name}`, object)
   }
+  let event: string
   beforeEach(() => {
+    event = 'push'
     dir = mkdtempSync(join(tmpdir(), 'svgedit-docker-published-'))
     mkdirSync(join(dir, 'repo'))
     git('init', '--quiet')
@@ -191,7 +193,7 @@ describe('the command line', () => {
     writeFileSync(join(dir, 'docker'), `#!/bin/sh\necho "$*" >> "${dir}/calls"\nfor ref; do :; done\n${docker}\n`)
     chmodSync(join(dir, 'docker'), 0o755)
     writeFileSync(join(dir, 'output'), 'before=1\n')
-    const env = { ...process.env, PATH: `${dir}${delimiter}${process.env['PATH'] ?? ''}` }
+    const env = { ...process.env, GITHUB_EVENT_NAME: event, PATH: `${dir}${delimiter}${process.env['PATH'] ?? ''}` }
     const { status, stdout, stderr } = spawnSync(process.execPath, [SCRIPT, ...args], { encoding: 'utf8', cwd: dir, env })
     return { status, stdout, stderr, output: readFileSync(join(dir, 'output'), 'utf8') }
   }
@@ -234,6 +236,24 @@ describe('the command line', () => {
     expect(later).toMatchObject({ status: 1, output: 'before=1\n' })
     expect(later.stdout).toContain('"Denied" stops this run: git has v8.0.1 from before this one\n')
     expect(later.stderr).toContain('If v8.0.1 was never published')
+  })
+
+  // The tag being published is always in the list. Taken for a first release, an empty one would let "denied" pass.
+  it('stops on a tag push when git lists no release tag at all', () => {
+    git('update-ref', '-d', 'refs/tags/v8.0.1')
+    const result = run(NOT_FOUND, 'v8.0.1', 'repo', 'output')
+    expect(result).toMatchObject({ status: 1, stdout: '', output: 'before=1\n' })
+    expect(result.stderr).toContain('git lists no release tag in repo, not even v8.0.1')
+    expect(existsSync(join(dir, 'calls'))).toBe(false)
+  })
+
+  // Its version comes from package.json, so before the first release there is no tag yet.
+  it('goes on without any release tag in a dry run', () => {
+    git('update-ref', '-d', 'refs/tags/v8.0.1')
+    event = 'workflow_dispatch'
+    const result = run(NOT_FOUND, 'v8.0.1', 'repo', 'output')
+    expect(result).toMatchObject({ status: 0, output: 'before=1\nsource=new-build\n' })
+    expect(result.stdout).toContain(FIRST_RULE)
   })
 
   it.each([
