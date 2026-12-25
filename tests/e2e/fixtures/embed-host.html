@@ -21,7 +21,8 @@
   const allowedOrigins = allowedOriginsParam ? allowedOriginsParam.split(',') : [window.location.origin]
 
   const iframe = document.getElementById('svge')
-  iframe.src = editorSrc
+  // Only the query comes from the URL; the page is always the editor.
+  iframe.src = `/index.html?${new URL(editorSrc, window.location.origin).searchParams}`
 
   const log = document.getElementById('log')
   const append = (s) => { log.textContent += s + '\n' }

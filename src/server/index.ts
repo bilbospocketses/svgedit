@@ -4,6 +4,10 @@ import { resolveWebPort } from './resolveWebPort.js'
 const HOST = resolveBindHost()
 const LOOPBACK_HOSTS = new Set(['127.0.0.1', '::1', 'localhost'])
 
+// A log that cannot be written (a full disk, a reader that has gone) must not end the server.
+process.stdout.on('error', () => {})
+process.stderr.on('error', () => {})
+
 async function main (): Promise<void> {
   const port = await resolveWebPort()
   // Enforce the Host allow-list on the secure default (loopback); an explicit

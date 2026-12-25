@@ -128,7 +128,9 @@ with `PLAYWRIGHT_BROWSERS_PATH=node_modules/.cache/ms-playwright`.
   `getComputedStyle` / canvas `getContext`+`toDataURL` / `querySelectorAll` with
   counters keyed by selector + element; `measure(page, action)` resets, runs the
   action, and returns the counts. Assert a redundant call drops to `<= 1` after the
-  fix (chromium-only — deterministic counts). To exercise a DISABLED-by-default
+  fix (chromium-only — deterministic counts; the Firefox project in
+  `playwright.config.mjs` leaves out the specs directly in this folder, so do not put
+  one in a subfolder). To exercise a DISABLED-by-default
   extension (e.g. overview), load it in the spec via `page.evaluate` importing
   `/extensions/ext-X/ext-X.js` and calling
   `svgCanvas.addExtension(m.default.name, m.default.init.bind(svgEditor), { langParam: 'en' })`
