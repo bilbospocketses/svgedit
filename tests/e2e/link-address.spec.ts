@@ -26,26 +26,27 @@ test.describe('The address of a link', () => {
   for (const [name, link] of Object.entries(LINKS)) {
     test(`${name} stays exactly when the browser reads a web address in it`, async ({ page }) => {
       const written = 'ftp://example.invalid/x'
-      const hrefs = XML_BLANKS.flatMap(blank => [0, 1, 3, 4, written.length].map(at =>
-        written.slice(0, at) + inXml(blank) + written.slice(at)))
-      await setSvgSource(page, file([...hrefs, '#x', 'x.png', 'https://example.invalid/x'].map(link).join('')))
+      const addresses = (blankAs: (blank: string) => string) => [
+        ...XML_BLANKS.flatMap(blank => [0, 1, 3, 4, written.length].map(at =>
+          written.slice(0, at) + blankAs(blank) + written.slice(at))),
+        '#x', 'x.png', 'https://example.invalid/x']
+      const hrefs = addresses(blank => blank)
+      await setSvgSource(page, file(addresses(inXml).map(link).join('')))
       const { wrong, kept, count } = await page.evaluate(({ hrefs }) => {
         const content = window.svgEditor.svgCanvas.getSvgContent()
         const elements = [...content.querySelectorAll('.layer > a, .layer a:not(.layer > a), .layer image')]
         const read = document.createElement('a')
-        const text = document.createElement('textarea')
         const wrong: string[] = []
         let kept = 0
         elements.forEach((element, i) => {
-          text.innerHTML = hrefs[i]!
-          read.setAttribute('href', text.value)
+          read.setAttribute('href', hrefs[i]!)
           const stays = ['http:', 'https:'].includes(read.protocol)
           if (element.hasAttribute('href')) kept++
           if (element.hasAttribute('href') !== stays) wrong.push(hrefs[i]!)
         })
         return { wrong, kept, count: elements.length }
-      }, { hrefs: [...hrefs, '#x', 'x.png', 'https://example.invalid/x'] })
-      expect(count).toBe(hrefs.length + 3)
+      }, { hrefs })
+      expect(count).toBe(hrefs.length)
       expect(wrong).toEqual([])
       expect(kept, 'some stay, and some do not').toBeGreaterThan(3)
       expect(kept).toBeLessThan(count)

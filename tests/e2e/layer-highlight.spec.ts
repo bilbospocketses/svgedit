@@ -12,7 +12,7 @@ const layer = (name: string, id: string, x: number, attrs = '') =>
 const DRAWING = `<svg width="640" height="480" xmlns="http://www.w3.org/2000/svg">
   ${layer('Plain', 'plain', 50)}
   ${layer('Weak', 'weak', 200, 'opacity="0.4"')}
-  ${layer(ODD.replace('"', '&quot;'), 'odd', 350, 'id="1 .b&quot;]"')}</svg>`
+  ${layer(ODD.replaceAll('"', '&quot;'), 'odd', 350, 'id="1 .b&quot;]"')}</svg>`
 
 const saved = (page: Page) => page.evaluate(() => window.svgEditor.svgCanvas.getSvgString())
 const nameCell = (page: Page, name: string) => page.locator('#layerlist td.layername').getByText(name, { exact: true })
