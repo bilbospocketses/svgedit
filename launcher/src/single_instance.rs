@@ -4,8 +4,9 @@
 // the Local namespace (suffixed with the process token elevation) is used on
 // Windows; an exclusive flock on lock files is used on unix. A unix lock file
 // sits in a folder of its own per level and user, so nothing another user (root
-// included) creates can get in the way. An instance holds one in every place
-// that can have it, because two starts do not always see the same places.
+// included) creates can get in the way; in the data folder also per computer. An
+// instance holds one in every place that can have it, because two starts do not
+// always see the same places.
 //
 // Two names exist on both, one per privilege level, so ONE non-elevated and ONE elevated instance can
 // legitimately coexist (e.g. admin instance for service work while normal
@@ -25,7 +26,7 @@ pub use imp::is_elevated;
 pub use imp::running_port;
 pub use imp::InstanceGuard;
 #[cfg(all(test, unix))]
-use imp::{acquire_all, lock_dirs, running_port_in, take, LOCK_FILE};
+use imp::{acquire_all, lock_dirs, own_lock_dirs, running_port_in, take, LOCK_FILE};
 
 #[cfg(windows)]
 mod imp {
@@ -198,6 +199,7 @@ mod imp {
     use rustix::fs::{fchmod, flock, fstat, mkdir, open, openat, FlockOperation, Mode, OFlags};
     use rustix::io::Errno;
     use rustix::process::{geteuid, Uid};
+    use rustix::system::uname;
     use std::fs::File;
     use std::io::Read;
     use std::os::fd::OwnedFd;
@@ -266,20 +268,38 @@ mod imp {
     /// The folders that can hold this user's locks, in the order to take them. The name carries the
     /// level and the user id, so no two users ever need the same folder, wherever they share the
     /// one above it. A relative runtime folder is ignored: it means another place for each start.
+    ///
+    /// In the data folder the name carries the computer too. Computers can share a home folder, and
+    /// each of them runs an svgedit of its own. A computer without a name leaves that folder out.
+    /// The runtime folder and /tmp belong to one computer, so nothing there names it. Two starts
+    /// thus meet there even when only one of them could read the computer's name.
     pub fn lock_dirs(
         runtime_dir: Option<&str>,
         data_root: Option<&Path>,
         tmp: &Path,
+        computer: &[u8],
         uid: Uid,
     ) -> Vec<PathBuf> {
         let level = if uid.is_root() { "admin" } else { "user" };
         let name = format!("svgedit-{level}-{}", uid.as_raw());
         let runtime_dir = runtime_dir.map(Path::new).filter(|dir| dir.is_absolute());
-        [runtime_dir, data_root, Some(tmp)]
-            .into_iter()
-            .flatten()
-            .map(|base| base.join(&name))
-            .collect()
+        let data_root = data_root.filter(|_| !computer.is_empty());
+        // The kernel takes any bytes as a name, a slash too
+        let computer: String = computer
+            .iter()
+            .map(|&byte| match byte {
+                b'a'..=b'z' | b'A'..=b'Z' | b'0'..=b'9' | b'-' | b'.' => char::from(byte),
+                _ => '_',
+            })
+            .collect();
+        [
+            runtime_dir.map(|base| base.join(&name)),
+            data_root.map(|base| base.join(format!("{name}-{computer}"))),
+            Some(tmp.join(&name)),
+        ]
+        .into_iter()
+        .flatten()
+        .collect()
     }
 
     /// Opens `dir`. Refuses a link, and a folder of someone else's, who could swap the files in it.
@@ -374,20 +394,30 @@ mod imp {
         Ok(Some(InstanceGuard { files: held }))
     }
 
+    /// This computer's name, from the kernel. Empty when it has none.
+    fn computer_name() -> Vec<u8> {
+        uname().nodename().to_bytes().to_vec()
+    }
+
     /// The lock folders of a launcher started in this process's environment.
-    fn own_lock_dirs(uid: Uid) -> Vec<PathBuf> {
+    pub fn own_lock_dirs(uid: Uid) -> Vec<PathBuf> {
         let runtime_dir = std::env::var("XDG_RUNTIME_DIR").ok();
         let data_root = crate::config::data_root_from_env().ok();
         lock_dirs(
             runtime_dir.as_deref(),
             data_root.as_deref(),
             Path::new("/tmp"),
+            &computer_name(),
             uid,
         )
     }
 
     pub fn acquire(_name: &str) -> Result<Option<InstanceGuard>> {
         let uid = geteuid();
+        // Said here and not in `own_lock_dirs`, which a waiting start calls again and again
+        if computer_name().is_empty() {
+            crate::log::warn("no instance lock in the data folder: this computer has no name");
+        }
         acquire_all(&own_lock_dirs(uid), uid)
     }
 }
@@ -571,8 +601,9 @@ mod tests {
             let base = Path::new("/base");
             for runtime_dir in [Some("/base"), Some(""), None] {
                 for data_root in [Some(base), None] {
-                    let [root, user, other] = [0, 1000, 1001]
-                        .map(|id| lock_dirs(runtime_dir, data_root, base, Uid::from_raw(id)));
+                    let [root, user, other] = [0, 1000, 1001].map(|id| {
+                        lock_dirs(runtime_dir, data_root, base, b"pc", Uid::from_raw(id))
+                    });
                     assert!(!root.is_empty());
                     assert!(root.iter().all(|d| !user.contains(d) && !other.contains(d)));
                     assert!(user.iter().all(|d| !other.contains(d)));
@@ -583,7 +614,7 @@ mod tests {
         #[test]
         fn user_and_admin_instances_coexist() {
             let tmp = tempfile::tempdir().unwrap();
-            let dir = |id| lock_dirs(None, None, tmp.path(), Uid::from_raw(id)).remove(0);
+            let dir = |id| lock_dirs(None, None, tmp.path(), b"pc", Uid::from_raw(id)).remove(0);
             let user = acquire_in(&dir(1000), geteuid()).unwrap();
             let admin = acquire_in(&dir(0), geteuid()).unwrap();
             assert!(user.is_some() && admin.is_some());
@@ -599,11 +630,12 @@ mod tests {
                     Some("/run/u"),
                     Some(Path::new("/data")),
                     Path::new("/tmp"),
+                    b"pc",
                     uid
                 ),
                 [
                     Path::new("/run/u/svgedit-user-1000"),
-                    Path::new("/data/svgedit-user-1000"),
+                    Path::new("/data/svgedit-user-1000-pc"),
                     Path::new("/tmp/svgedit-user-1000"),
                 ]
             );
@@ -620,7 +652,7 @@ mod tests {
             fs::write(&file, "").unwrap();
 
             for unusable in [&read_only, &file] {
-                let dirs = lock_dirs(unusable.to_str(), None, tmp.path(), geteuid());
+                let dirs = lock_dirs(unusable.to_str(), None, tmp.path(), b"pc", geteuid());
                 let first = acquire_all(&dirs, geteuid()).unwrap();
                 assert!(first.is_some());
                 assert!(acquire_all(&dirs, geteuid()).unwrap().is_none());
@@ -632,8 +664,8 @@ mod tests {
             let tmp = tempfile::tempdir().unwrap();
             let run = tmp.path().join("run");
             let data = tmp.path().join("data");
-            let with = lock_dirs(run.to_str(), Some(&data), tmp.path(), geteuid());
-            let without = lock_dirs(None, Some(&data), tmp.path(), geteuid());
+            let with = lock_dirs(run.to_str(), Some(&data), tmp.path(), b"pc", geteuid());
+            let without = lock_dirs(None, Some(&data), tmp.path(), b"pc", geteuid());
             for (first, second) in [(&with, &without), (&without, &with)] {
                 let running = start(first);
                 assert!(running.is_some());
@@ -643,13 +675,98 @@ mod tests {
             }
         }
 
+        /// The folders of a start on `computer`. `place` holds its runtime folder and its /tmp; the
+        /// data folder is one for all.
+        fn dirs_on(shared: &Path, place: &str, computer: &[u8]) -> Vec<PathBuf> {
+            let [run, tmp] = ["run", "tmp"].map(|name| shared.join(place).join(name));
+            let data = shared.join("data");
+            lock_dirs(run.to_str(), Some(&data), &tmp, computer, geteuid())
+        }
+
+        #[test]
+        fn two_computers_that_share_a_data_folder_each_run_their_own() {
+            let tmp = tempfile::tempdir().unwrap();
+            let [one, two] = ["one", "two"].map(|pc| dirs_on(tmp.path(), pc, pc.as_bytes()));
+            let first = start(&one).unwrap();
+            first.publish_port(Some(1111));
+            let second = start(&two).expect("the other computer's lock is in the way");
+            assert_eq!(running_port_in(&two, geteuid()), None, "still starting");
+            second.publish_port(Some(2222));
+            assert_eq!(running_port_in(&one, geteuid()), Some(1111));
+            assert_eq!(running_port_in(&two, geteuid()), Some(2222));
+        }
+
+        #[test]
+        fn starts_on_one_computer_meet_in_the_data_folder() {
+            let tmp = tempfile::tempdir().unwrap();
+            let [first, second] = ["first", "second"].map(|at| dirs_on(tmp.path(), at, b"pc"));
+            let running = start(&first).unwrap();
+            running.publish_port(Some(8137));
+            assert!(start(&second).is_none());
+            assert_eq!(running_port_in(&second, geteuid()), Some(8137));
+        }
+
+        #[test]
+        fn starts_on_one_computer_meet_in_tmp_even_when_one_cannot_read_its_name() {
+            for (one, other) in [("pc", "pc"), ("pc", ""), ("", "pc"), ("", "")] {
+                let tmp = tempfile::tempdir().unwrap();
+                let [first, second] = [("first", one), ("second", other)].map(|(at, computer)| {
+                    let [run, data] = ["run", "data"].map(|name| tmp.path().join(at).join(name));
+                    let computer = computer.as_bytes();
+                    lock_dirs(run.to_str(), Some(&data), tmp.path(), computer, geteuid())
+                });
+                let running = start(&first).unwrap();
+                running.publish_port(Some(8137));
+                assert!(start(&second).is_none(), "{one:?}, {other:?}");
+                let port = running_port_in(&second, geteuid());
+                assert_eq!(port, Some(8137), "{one:?}, {other:?}");
+            }
+        }
+
+        #[test]
+        fn a_computers_name_is_one_part_of_the_path() {
+            for name in [&b"a/b"[..], b"/", b"..", b"../../up", b"a\nb", b"\xff\xfe"] {
+                let tmp = tempfile::tempdir().unwrap();
+                let dirs = dirs_on(tmp.path(), "own", name);
+                let shown = name.escape_ascii();
+                assert_eq!(dirs[1].parent(), Some(&*tmp.path().join("data")), "{shown}");
+                let _running = start(&dirs).unwrap();
+                assert!(dirs[1].join(LOCK_FILE).is_file(), "{shown}");
+            }
+        }
+
+        #[test]
+        fn a_computer_without_a_name_gets_a_guard_outside_the_data_folder() {
+            let tmp = tempfile::tempdir().unwrap();
+            let dirs = dirs_on(tmp.path(), "own", b"");
+            let running = start(&dirs);
+            assert!(running.is_some());
+            assert!(start(&dirs).is_none());
+            assert!(!tmp.path().join("data").exists());
+        }
+
+        #[test]
+        #[cfg(target_os = "linux")]
+        fn takes_the_computers_name_from_the_kernel() {
+            let name = fs::read_to_string("/proc/sys/kernel/hostname").unwrap();
+            let (data, tmp) = (Path::new("/data"), Path::new("/tmp"));
+            let expected = lock_dirs(None, Some(data), tmp, name.trim_end().as_bytes(), geteuid());
+            let own = own_lock_dirs(geteuid());
+            assert!(
+                own.iter()
+                    .any(|dir| dir.file_name() == expected[0].file_name()),
+                "{own:?} has no {:?}",
+                expected[0]
+            );
+        }
+
         #[test]
         fn a_runtime_folder_that_appears_later_is_no_second_chance() {
             let tmp = tempfile::tempdir().unwrap();
             let run = tmp.path().join("run");
             // Not a folder yet, so the first start cannot use it
             fs::write(&run, "").unwrap();
-            let dirs = lock_dirs(run.to_str(), None, tmp.path(), geteuid());
+            let dirs = lock_dirs(run.to_str(), None, tmp.path(), b"pc", geteuid());
             let running = start(&dirs);
             assert!(running.is_some());
             fs::remove_file(&run).unwrap();
@@ -661,7 +778,7 @@ mod tests {
         fn a_runtime_folder_that_is_made_again_is_no_second_chance() {
             let tmp = tempfile::tempdir().unwrap();
             let run = tmp.path().join("run");
-            let dirs = lock_dirs(run.to_str(), None, tmp.path(), geteuid());
+            let dirs = lock_dirs(run.to_str(), None, tmp.path(), b"pc", geteuid());
             let running = start(&dirs);
             assert!(running.is_some());
             fs::remove_dir_all(&run).unwrap();
@@ -675,8 +792,8 @@ mod tests {
             let uid = Uid::from_raw(1000);
             for relative in ["run", "./run", "../run"] {
                 assert_eq!(
-                    lock_dirs(Some(relative), Some(data), tmp, uid),
-                    lock_dirs(None, Some(data), tmp, uid)
+                    lock_dirs(Some(relative), Some(data), tmp, b"pc", uid),
+                    lock_dirs(None, Some(data), tmp, b"pc", uid)
                 );
             }
         }
@@ -706,13 +823,14 @@ mod tests {
         #[test]
         fn does_not_deny_itself_a_folder_it_reaches_twice() {
             let tmp = tempfile::tempdir().unwrap();
-            let base = tmp.path().join("base");
+            let [base, data] = ["base", "data"].map(|name| tmp.path().join(name));
             fs::create_dir(&base).unwrap();
             let link = tmp.path().join("link");
             symlink(&base, &link).unwrap();
             let slash = format!("{}/", base.display());
             for other in [base.as_path(), Path::new(&slash), &link] {
-                let dirs = lock_dirs(other.to_str(), Some(&base), tmp.path(), geteuid());
+                // The data folder's name is another one, so only these two can be the same folder
+                let dirs = lock_dirs(other.to_str(), Some(&data), &base, b"pc", geteuid());
                 let running = start(&dirs);
                 assert!(running.is_some(), "{}", other.display());
                 assert!(start(&dirs).is_none(), "{}", other.display());

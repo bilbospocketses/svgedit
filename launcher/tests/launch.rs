@@ -138,6 +138,21 @@ impl App {
         running
     }
 
+    /// Start the launcher while another one runs, and wait until it ended. One that starts a server
+    /// of its own never ends by itself, so that is looked for as well.
+    fn start_again(&self, command: &mut Command) {
+        let mut again = Running(command.spawn().unwrap());
+        loop {
+            let ended = again.0.try_wait().unwrap();
+            assert_eq!(self.read("ran"), "bundled\n", "it started a second server");
+            if let Some(status) = ended {
+                assert!(status.success(), "it ended with {status}");
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+
     fn wait_for_browser(&self, times: usize, mut ended: impl FnMut() -> bool) {
         let log = "data/logs/svgedit-launcher.log";
         while self.read("opened").lines().count() < times
@@ -189,7 +204,7 @@ fn opens_its_own_server_when_config_json_names_another() {
     assert_eq!(app.read("opened"), url);
 
     // Starting the app again only opens the browser, on the same server.
-    assert!(app.launcher().status().unwrap().success());
+    app.start_again(&mut app.launcher());
     app.wait_for_browser(2, || false);
     assert_eq!(app.read("opened"), url.repeat(2));
 
@@ -198,7 +213,7 @@ fn opens_its_own_server_when_config_json_names_another() {
     elsewhere
         .env_remove("XDG_RUNTIME_DIR")
         .env("SVGEDIT_DATA_ROOT", app.at("other-data"));
-    assert!(elsewhere.status().unwrap().success());
+    app.start_again(&mut elsewhere);
     app.wait_for_browser(3, || {
         let log = "other-data/logs/svgedit-launcher.log";
         app.read(log).contains("not opening")

@@ -251,8 +251,8 @@ jobs:
               exit 1
               ;;
           esac
-          # Not under stall-watch.sh: an upload prints nothing and receives nothing, so a slow one
-          # would look stalled.
+          # Not under stall-watch.sh, which may stop its step: a stop in the middle would leave some
+          # tags moved and others not.
           docker buildx imagetools create "${options[@]}" "${sources[@]}"
         env:
           TAGS: ${{ steps.names.outputs.tags }}

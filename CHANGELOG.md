@@ -14,6 +14,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Launcher on Linux: each user's lock has a folder of its own, open to that user alone. An instance
   holds a lock in each place that can have one: the runtime folder, the data root and `/tmp`. Two
   starts in different environments, such as a desktop session and cron, thus still see each other.
+  Two computers that share a home folder do not get in each other's way: each runs its own svgedit.
 - Starting svgedit again on Linux opens the one that is already running, from wherever you start it:
   the desktop, a terminal or cron.
 - Launcher on Linux: a relative `XDG_RUNTIME_DIR` is ignored, and a first start under a strict umask
