@@ -1,6 +1,6 @@
 # The PowerShell counterpart of stall-watch.sh, for Windows and Linux: runs a CI step's command and stops it only when
-# it stops making progress, never for taking long. See stall-watch.sh for why, and for the rule both share. qa-harness,
-# streamflex and svgedit use the same two files: a change to one is copied to the others.
+# it stops making progress, never for taking long. See stall-watch.sh for why, and for the rule both share. Several
+# repositories use the same two files: a change to one is copied to the others.
 #
 #   pwsh -NoProfile -File .github/scripts/stall-watch.ps1 --kind own|outside NAME COMMAND [ARGS...]
 #
@@ -60,9 +60,9 @@
 # says so, names who is left by number, program and start time, and exits 1 if the command itself ended with 0. The other
 # exit codes stay as they are.
 #
-# A line that cannot be written, as on a terminal that is gone, is lost, and the watching and the stop go on. A command that
-# ended with 0 then exits 1, and the duration line says so, unless only this script's own last line was lost. What neither
-# watcher promises is in the header of stall-watch.sh.
+# A line that cannot be written, as on a terminal that is gone, is lost, and with it every later line of the same stream, also
+# when that could be written again; the watching and the stop go on. A command that ended with 0 then exits 1, and the duration
+# line says so, unless only this script's own last line was lost. What neither watcher promises is in the header of stall-watch.sh.
 #
 # On Linux a signal to this script is only noted, and the step then stopped as above. It goes to no process group, and to
 # one kind of process only: once the whole step is frozen, each docker or podman client of it is let go on and gets the same

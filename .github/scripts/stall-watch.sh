@@ -3,7 +3,7 @@
 # time: a slow runner makes a step slow, not wrong. On 2026-10-16 a 60-minute job limit killed a
 # Fedora headless shard of streamflex PR #63 five seconds after its last PASS line, because a slow
 # Fedora mirror had made the test image take 29 minutes to build. stall-watch.ps1 is its PowerShell
-# counterpart. qa-harness, streamflex and svgedit use the same two files: a change to one is copied
+# counterpart. Several repositories use the same two files: a change to one is copied
 # to the others.
 #
 #   stall-watch.sh --kind own|outside [--log FILE] [--name NAME] [--containers KEY=VALUE] -- COMMAND [ARGS...]
@@ -85,7 +85,8 @@
 # A line that cannot be written is lost, and the watching and the stop go on. If tee could not write all of
 # the output, a command that ended with 0 exits 1, and the duration line says so. A reader that went away,
 # as in a pipe to `head`, is no such error: the command keeps its own code. Lines of this script's own that
-# are lost do not change the code either.
+# are lost do not change the code either. There stall-watch.ps1 differs: when a command that printed nothing
+# ended with 0, its terminal was gone and a child it left had to be stopped, the .ps1 exits 1, this script 0.
 #
 # What it does not promise. While nobody reads its output and that stays open (a paused terminal), it waits
 # at its write, and neither a stall nor a signal is acted on. If this script itself gets KILL, or the machine
