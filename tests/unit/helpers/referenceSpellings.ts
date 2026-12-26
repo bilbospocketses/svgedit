@@ -24,3 +24,15 @@ export const inHref: Spelling[] = [
   ['a\\:b', '#a\\:b'], ['a\\:b', '#a%5C:b'], ['a)b', '#a)b'], ['a"b', '#a%22b'], ['ab', '#%61b'], ['a#b', '#a%23b'],
   ['ab', ' #ab ']
 ]
+
+/** Every character that a pattern takes for a blank. */
+export const BLANKS = [...Array(0x10000).keys()].map((code) => String.fromCharCode(code)).filter((char) => /\s/.test(char))
+
+/** Whether CSS takes the character for a blank. */
+export const isCssBlank = (char: string): boolean => ' \t\n\r\f'.includes(char)
+
+/** The blanks that a drawing can hold: XML has no line tabulation and no form feed. */
+export const XML_BLANKS = BLANKS.filter((char) => !'\v\f'.includes(char))
+
+/** The character as markup that no parser takes for another one. */
+export const inXml = (char: string): string => `&#${char.charCodeAt(0)};`

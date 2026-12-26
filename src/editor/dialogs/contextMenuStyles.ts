@@ -37,9 +37,9 @@ export const contextMenuStyles = css`
     user-select: none;
     color: var(--se-text);
     text-decoration: none;
-    display: block;
+    display: flow-root; /* holds the floating shortcut */
     line-height: 20px;
-    height: 20px;
+    min-height: 20px;
     background-position: 6px center;
     background-repeat: no-repeat;
     outline: none;

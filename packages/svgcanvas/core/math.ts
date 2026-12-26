@@ -247,12 +247,57 @@ export const transformListToTransform = (
   return createTransformFromMatrix(out)
 }
 
+/** `value`, or the whole number that is less than `noise` away from it. */
+const tidy = (value: number, noise: number): number => {
+  const whole = Math.round(value)
+  return Math.abs(value - whole) < noise ? whole : value
+}
+
+/** Browsers may store matrix values as 32-bit floats, so a scale or a tilt that close to a whole number is one. */
+const FLOAT_NOISE = 1e-6
+
+/** `matrix` with its scales and tilts rounded where only float noise keeps them from a whole number. */
+export const tidyMatrix = (matrix: SVGMatrix): SVGMatrix => {
+  const { a, b, c, d, e, f } = matrix
+  // In a very small scale the noise is smaller too, and what is left is no noise.
+  const noise = FLOAT_NOISE * Math.min(1, Math.max(...[a, b, c, d].map(Math.abs)))
+  return Object.assign(svg.createSVGMatrix(), {
+    a: tidy(a, noise),
+    b: tidy(b, noise),
+    c: tidy(c, noise),
+    d: tidy(d, noise),
+    e,
+    f
+  })
+}
+
+/** `matrix`, tidied, with its offset replaced so that it sends `from` to `to`. */
+export const anchorMatrix = (matrix: SVGMatrix, from: XYObject, to: XYObject): SVGMatrix => {
+  const result = tidyMatrix(matrix)
+  const { a, b, c, d } = result
+  return Object.assign(result, {
+    e: tidy(to.x - a * from.x - c * from.y, 1e-4),
+    f: tidy(to.y - b * from.x - d * from.y, 1e-4)
+  })
+}
+
 /**
  * Gets the matrix of a given element's transform list.
  */
 export const getMatrix = (elem: Element): SVGMatrix => {
   const tlist = getTransformList(elem)
   return transformListToTransform(tlist).matrix
+}
+
+/** The point a rotation turns about. */
+export const getRotationCenter = ({ angle, matrix }: SVGTransform): XYObject => {
+  const sin = Math.sin(angle * Math.PI / 180)
+  const cos = Math.cos(angle * Math.PI / 180)
+  const divisor = 2 * (1 - cos) || 1
+  return {
+    x: ((1 - cos) * matrix.e - sin * matrix.f) / divisor,
+    y: ((1 - cos) * matrix.f + sin * matrix.e) / divisor
+  }
 }
 
 /**

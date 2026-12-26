@@ -138,7 +138,11 @@ export class SESpinInput extends LitElement {
   // transient invalid input (empty / lone '-') from pushing garbage into consumers.
   private _onInput = (e: Event) => {
     e.stopPropagation()
-    const val = (e.target as HTMLInputElement).value
+    const input = e.target as HTMLInputElement
+    // The browser gives no value for what is no number yet, such as `-` or `.`. Writing that back would
+    // empty the field while the user types.
+    if (input.validity.badInput) return
+    const val = input.value
     this.value = val
     if (val === '' || isNaN(Number(val))) return
     this.dispatchEvent(new Event('input', { bubbles: true, composed: true }))
@@ -147,7 +151,10 @@ export class SESpinInput extends LitElement {
   // Commit on blur (native change) and on spin-button click — one undoable `change`.
   private _onChange = (e: Event) => {
     e.stopPropagation()
-    this.value = (e.target as HTMLInputElement).value
+    const val = (e.target as HTMLInputElement).value
+    // An emptied field, or one with no number in it, names no value to change to.
+    if (val === '') return
+    this.value = val
     this.dispatchEvent(new Event('change', { bubbles: true, composed: true }))
   }
 

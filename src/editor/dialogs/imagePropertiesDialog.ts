@@ -32,9 +32,10 @@ export class SeImgPropDialog extends LitElement {
     }
 
     #svg_docprops_container {
+      display: flow-root; /* the floating fields stay on its background */
       padding: 10px;
       background-color: var(--se-border-strong);
-      color: var(--se-on-accent);
+      color: var(--se-text);
       border: 1px solid var(--se-border);
       opacity: 1.0;
       font-family: var(--se-font-sans);

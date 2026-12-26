@@ -10,12 +10,14 @@ import {
   getRotationAngle,
   getBBox,
   getRefElem,
-  findDefs
+  findDefs,
+  snapToGrid
 } from './utilities.js'
 import { BatchCommand, ChangeElementCommand } from './history.js'
-import { remapElement } from './coords.js'
+import { canMirrorGeometry, readPositions, remapElement } from './coords.js'
 import {
   isIdentity,
+  getRotationCenter,
   matrixMultiply,
   transformPoint,
   transformListToTransform,
@@ -127,16 +129,8 @@ export const updateClipPath = (attr: string, tx: number, ty: number, elem?: Elem
   return attr
 }
 
-/** The point a rotation turns about. */
-const getRotationCenter = ({ angle, matrix }: SVGTransform): { x: number; y: number } => {
-  const sin = Math.sin(angle * Math.PI / 180)
-  const cos = Math.cos(angle * Math.PI / 180)
-  const divisor = 2 * (1 - cos) || 1
-  return {
-    x: ((1 - cos) * matrix.e - sin * matrix.f) / divisor,
-    y: ((1 - cos) * matrix.f + sin * matrix.e) / divisor
-  }
-}
+/** Whether a matrix mirrors what it is used on, or turns it by more than a right angle. */
+const turnsOver = ({ a, b, c, d }: SVGMatrix): boolean => a < 0 || d < 0 || a * d < b * c
 
 /** The move that, made after the transforms from `first` to `last`, looks like `move` made before them. */
 const moveBehind = (move: SVGMatrix, tlist: SVGTransformList, first: number, last: number): SVGMatrix => {
@@ -153,9 +147,7 @@ const GEOMETRY_ATTRS: Record<string, string[]> = {
   ellipse: ['cx', 'cy', 'rx', 'ry'],
   foreignObject: ['width', 'height', 'x', 'y'],
   rect: ['width', 'height', 'x', 'y'],
-  image: ['width', 'height', 'x', 'y'],
-  text: ['x', 'y'],
-  tspan: ['x', 'y']
+  image: ['width', 'height', 'x', 'y']
 }
 
 /** An element's geometry by attribute name, in the form `remapElement` takes. */
@@ -170,26 +162,61 @@ export const readGeometry = (elem: Element): Record<string, unknown> => {
       })
     }
   }
+  if (elem.tagName === 'text' || elem.tagName === 'tspan') {
+    return Object.fromEntries((['x', 'y'] as const).map(attr => [attr, readPositions(elem, attr)[0] ?? 0]))
+  }
   return Object.fromEntries((GEOMETRY_ATTRS[elem.tagName] ?? []).map(attr =>
     [attr, convertToNum(attr, elem.getAttribute(attr) ?? '')]
   ))
 }
 
-/** What `remapElement` can change on a text and its tspans, with the text first; empty for any other element. */
+/** What `remapElement` can change on a text and the parts in it, with the text first; empty for any other element. */
 const readTextAttributes = (elem: Element): Array<{ elem: Element, attrs: CommandAttributes }> =>
   ['text', 'tspan'].includes(elem.tagName)
-    ? [elem, ...Array.from(elem.children).filter(child => child.tagName === 'tspan')].map(elem => ({
+    ? [elem, ...elem.querySelectorAll('tspan, a')].map(elem => ({
         elem,
-        attrs: Object.fromEntries(['x', 'y', 'font-size'].map(attr => [attr, elem.getAttribute(attr)]))
+        attrs: Object.fromEntries(['x', 'y', 'dx', 'dy', 'font-size'].map(attr => [attr, elem.getAttribute(attr)]))
       }))
     : []
+
+/** Whether moves of the element snap to the grid: only in a layer itself, not inside a group. */
+const isSnapping = ({ parentNode }: Element): boolean =>
+  Boolean(svgCanvas.getGridSnapping?.()) &&
+  parentNode?.parentNode instanceof Element && parentNode.parentNode.localName === 'svg'
+
+/**
+ * Changes the move at the start of a list so that it takes the element's own `x` and `y` to the grid.
+ * All of the element moves by that much. Its size, its other points and the parts of a text need not
+ * lie on the grid.
+ */
+const snapMove = (tlist: SVGTransformList, rotationIndex: number, geometry: Record<string, unknown>): void => {
+  const [x, y] = [['x', 'cx', 'x1'], ['y', 'cy', 'y1']].map(names =>
+    names.map(name => geometry[name]).find(value => Number.isFinite(value)) as number | undefined)
+  if (x === undefined || y === undefined) { return }
+  // The rotation does not count: its center moves along with the element.
+  const behind = matrixMultiply(...Array.from({ length: tlist.numberOfItems }, (_, i) => i)
+    .filter(i => i > 0 && i !== rotationIndex)
+    .map(i => tlist.getItem(i).matrix))
+  const move = matrixMultiply(behind.inverse(), tlist.getItem(0).matrix, behind)
+  Object.assign(move, { e: snapToGrid(x + move.e) - x, f: snapToGrid(y + move.f) - y })
+  const { e, f } = matrixMultiply(behind, move, behind.inverse())
+  const snapped = svgCanvas.getSvgRoot().createSVGTransform()
+  snapped.setTranslate(e, f)
+  tlist.removeItem(0)
+  if (tlist.numberOfItems) {
+    tlist.insertItemBefore(snapped, 0)
+  } else {
+    tlist.appendItem(snapped)
+  }
+}
 
 /**
  * Recalculates the dimensions and transformations of a selected element.
  * @function module:recalculate.recalculateDimensions
+ * @param isMoved - Whether the first transform is a move that the user just made. With snapping on, it goes to the grid
  * @returns Undo command object with the resulting change, or null if no change
  */
-export const recalculateDimensions = (selected: Element): InstanceType<typeof BatchCommand> | null => {
+export const recalculateDimensions = (selected: Element, isMoved = false): InstanceType<typeof BatchCommand> | null => {
   if (!selected) return null
 
   // Don't recalculate dimensions for groups - this would push their transforms down to children
@@ -309,14 +336,16 @@ export const recalculateDimensions = (selected: Element): InstanceType<typeof Ba
       initial[attr] = convertToNum(attr, typeof val === 'string' ? val : (typeof val === 'number' ? String(val) : ''))
     }
   }
-  const [text, ...tspans] = readTextAttributes(selected)
+  const [text, ...parts] = readTextAttributes(selected)
   Object.assign(initial, text?.attrs)
   // Save the start transform value
   initial.transform = svgCanvas.getStartTransform() || ''
   const paint = { fill: selected.getAttribute('fill'), stroke: selected.getAttribute('stroke') }
 
-  let oldcenter: { x: number; y: number } | undefined
-  let newcenter: { x: number; y: number } | undefined
+  /** Where the middle of the element is drawn. */
+  let middle: { x: number; y: number } | undefined
+  /** The element's rotation, as it is when made after the move in front of it. */
+  let rotation: SVGTransform | undefined
 
   // Non-group elements
 
@@ -343,6 +372,7 @@ export const recalculateDimensions = (selected: Element): InstanceType<typeof Ba
     tlist.getItem(rotationIndex).type !== SVGTransform.SVG_TRANSFORM_ROTATE) { rotationIndex++ }
   const startsWithMove = tlist.getItem(0).type === SVGTransform.SVG_TRANSFORM_TRANSLATE
   const staysInPlace = rotationIndex < tlist.numberOfItems && rotationIndex > (startsWithMove ? 1 : 0)
+  if (isMoved && startsWithMove && isSnapping(selected)) { snapMove(tlist, rotationIndex, changes) }
   const angle = staysInPlace ? 0 : getRotationAngle(selected)
   if (angle) {
     if (selected.localName === 'image') {
@@ -352,23 +382,17 @@ export const recalculateDimensions = (selected: Element): InstanceType<typeof Ba
       const height = convertToNum('height', selected.getAttribute('height') ?? '0')
       const cx = xAttr + width / 2
       const cy = yAttr + height / 2
-      oldcenter = { x: cx, y: cy }
       const transform = transformListToTransform(tlist).matrix
-      newcenter = transformPoint(cx, cy, transform)
+      middle = transformPoint(cx, cy, transform)
     } else if (selected.localName === 'text') {
       if (box) {
         const cx = box.x + box.width / 2
         const cy = box.y + box.height / 2
-        oldcenter = { x: cx, y: cy }
-        newcenter = transformPoint(cx, cy, transformListToTransform(tlist).matrix)
+        middle = transformPoint(cx, cy, transformListToTransform(tlist).matrix)
       }
     } else {
       if (box) {
-        oldcenter = {
-          x: box.x + box.width / 2 + x,
-          y: box.y + box.height / 2 + y
-        }
-        newcenter = transformPoint(
+        middle = transformPoint(
           box.x + box.width / 2 + x,
           box.y + box.height / 2 + y,
           transformListToTransform(tlist).matrix
@@ -376,14 +400,12 @@ export const recalculateDimensions = (selected: Element): InstanceType<typeof Ba
       }
     }
 
-    // Remove the rotation transform from the list
-    for (let i = 0; i < tlist.numberOfItems; ++i) {
-      const xform = tlist.getItem(i)
-      if (xform.type === SVGTransform.SVG_TRANSFORM_ROTATE) {
-        tlist.removeItem(i)
-        break
-      }
-    }
+    // Its center need not be the middle of the element
+    const center = getRotationCenter(tlist.getItem(rotationIndex))
+    const move = tlist.getItem(0).matrix
+    rotation = svgroot.createSVGTransform()
+    rotation.setRotate(angle, center.x + (startsWithMove ? move.e : 0), center.y + (startsWithMove ? move.f : 0))
+    tlist.removeItem(rotationIndex)
   }
 
   const N = tlist.numberOfItems
@@ -415,21 +437,36 @@ export const recalculateDimensions = (selected: Element): InstanceType<typeof Ba
     tlist.removeItem(N - 2)
     tlist.removeItem(N - 3)
 
+    if (turnsOver(m) && !canMirrorGeometry(selected)) {
+      // Mirrored geometry would leave the rest of its look, such as a pattern, as it was
+      const rest = matrixMultiply(transformListToTransform(tlist).matrix, m)
+      tlist.clear()
+      if (rotation && middle) {
+        const unturned = transformPoint(middle.x, middle.y, rotation.matrix.inverse())
+        rest.e += middle.x - unturned.x
+        rest.f += middle.y - unturned.y
+        rotation.setRotate(angle, middle.x, middle.y)
+        tlist.appendItem(rotation)
+      }
+      const mirroring = svgroot.createSVGTransform()
+      mirroring.setMatrix(rest)
+      tlist.appendItem(mirroring)
+      batchCmd.addSubCommand(new ChangeElementCommand(selected, { transform: svgCanvas.getStartTransform() || '' }))
+      return batchCmd
+    }
+
     remapElement(selected, changes, m)
 
-    if (angle) {
+    if (rotation) {
       const matrix = transformListToTransform(tlist).matrix
-      const oldRotation = svgroot.createSVGTransform()
-      oldRotation.setRotate(angle, oldcenter?.x ?? 0, oldcenter?.y ?? 0)
-      const oldRotMatrix = oldRotation.matrix
       const newRotation = svgroot.createSVGTransform()
-      newRotation.setRotate(angle, newcenter?.x ?? 0, newcenter?.y ?? 0)
+      newRotation.setRotate(angle, middle?.x ?? 0, middle?.y ?? 0)
       const newRotInvMatrix = newRotation.matrix.inverse()
       const matrixInv = matrix.inverse()
       const extraTransform = matrixMultiply(
         matrixInv,
         newRotInvMatrix,
-        oldRotMatrix,
+        rotation.matrix,
         matrix
       )
 
@@ -460,19 +497,11 @@ export const recalculateDimensions = (selected: Element): InstanceType<typeof Ba
 
     remapElement(selected, changes, m)
 
-    if (angle) {
-      if (tlist.numberOfItems === 0) {
-        newcenter = {
-          x: (oldcenter?.x ?? 0) + m.e,
-          y: (oldcenter?.y ?? 0) + m.f
-        }
-      }
-      const newRot = svgroot.createSVGTransform()
-      newRot.setRotate(angle, newcenter?.x ?? 0, newcenter?.y ?? 0)
+    if (rotation) {
       if (tlist.numberOfItems) {
-        tlist.insertItemBefore(newRot, 0)
+        tlist.insertItemBefore(rotation, 0)
       } else {
-        tlist.appendItem(newRot)
+        tlist.appendItem(rotation)
       }
     }
   } else if (
@@ -482,19 +511,18 @@ export const recalculateDimensions = (selected: Element): InstanceType<typeof Ba
   ) {
     // Matrix operation
     m = transformListToTransform(tlist).matrix
+    // New points alone would lose the mirroring of the rest of its look
+    if (turnsOver(m) && !canMirrorGeometry(selected)) { return null }
     tlist.clear()
 
     remapElement(selected, changes, m)
   } else {
     // Rotation or other transformations
-    if (angle) {
-      const newRot = svgroot.createSVGTransform()
-      newRot.setRotate(angle, newcenter?.x ?? 0, newcenter?.y ?? 0)
-
+    if (rotation) {
       if (tlist.numberOfItems) {
-        tlist.insertItemBefore(newRot, 0)
+        tlist.insertItemBefore(rotation, 0)
       } else {
-        tlist.appendItem(newRot)
+        tlist.appendItem(rotation)
       }
     }
     if (tlist.numberOfItems === 0) {
@@ -515,7 +543,7 @@ export const recalculateDimensions = (selected: Element): InstanceType<typeof Ba
 
   // Record the changes for undo functionality
   batchCmd.addSubCommand(new ChangeElementCommand(selected, initial as Record<string, string | null>))
-  for (const { elem, attrs } of tspans) {
+  for (const { elem, attrs } of parts) {
     const changed = Object.entries(attrs).filter(([attr, value]) => elem.getAttribute(attr) !== value)
     if (changed.length) batchCmd.addSubCommand(new ChangeElementCommand(elem, Object.fromEntries(changed)))
   }

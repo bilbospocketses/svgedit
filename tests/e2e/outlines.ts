@@ -132,3 +132,73 @@ export async function drag (page: Page) {
   await page.mouse.move(from.x + 50, from.y + 20, { steps: 3 })
   await page.mouse.up()
 }
+
+/** Renders the drawing, mirrored first if asked to, and keeps its pixels in the page under a name. */
+export async function keepPixels (page: Page, name: string, flipped?: { axis: Axis, center: Point }) {
+  await page.evaluate(async ({ name, flipped }) => {
+    const svg = window.svgEditor.svgCanvas.getSvgContent().cloneNode(true) as SVGSVGElement
+    for (const attribute of ['x', 'y']) svg.removeAttribute(attribute)
+    for (const [attribute, value] of Object.entries({ width: '640', height: '480', viewBox: '0 0 640 480' })) {
+      svg.setAttribute(attribute, value)
+    }
+    if (flipped) {
+      const [x, y] = flipped.center
+      const around = document.createElementNS('http://www.w3.org/2000/svg', 'g')
+      around.setAttribute('transform', flipped.axis === 'h' ? `matrix(-1 0 0 1 ${2 * x} 0)` : `matrix(1 0 0 -1 0 ${2 * y})`)
+      const layer = svg.querySelector('g.layer')!
+      layer.replaceWith(around)
+      around.append(layer)
+    }
+    const image = new Image()
+    image.src = 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(new XMLSerializer().serializeToString(svg))
+    await image.decode()
+    const canvas = document.createElement('canvas')
+    canvas.width = 640
+    canvas.height = 480
+    const context = canvas.getContext('2d')!
+    context.fillStyle = '#ffffff'
+    context.fillRect(0, 0, 640, 480)
+    context.drawImage(image, 0, 0)
+    const kept = (window as unknown as { keptPixels?: Record<string, Uint8ClampedArray> })
+    kept.keptPixels = { ...kept.keptPixels, [name]: context.getImageData(0, 0, 640, 480).data }
+  }, { name, flipped })
+}
+
+/** How many pixels of the drawing have no pixel like them within one pixel of the same place in the kept one. */
+export async function pixelsOff (page: Page, name: string): Promise<number> {
+  await keepPixels(page, 'now')
+  return page.evaluate((name) => {
+    const { keptPixels } = window as unknown as { keptPixels: Record<string, Uint8ClampedArray> }
+    const count = (from: Uint8ClampedArray, to: Uint8ClampedArray) => {
+      const alike = (a: number, b: number) => [0, 1, 2].every(i => Math.abs(from[a + i]! - to[b + i]!) <= 40)
+      let off = 0
+      for (let y = 1; y < 479; y++) {
+        for (let x = 1; x < 639; x++) {
+          const at = (y * 640 + x) * 4
+          if (alike(at, at)) continue
+          if (![-641, -640, -639, -1, 1, 639, 640, 641].some(step => alike(at, at + step * 4))) off++
+        }
+      }
+      return off
+    }
+    return count(keptPixels.now!, keptPixels[name]!) + count(keptPixels[name]!, keptPixels.now!)
+  }, name)
+}
+
+type Grip = 'nw' | 'n' | 'ne' | 'e' | 'se' | 's' | 'sw' | 'w'
+
+/** Pulls a resize grip by a distance along the sides of the selected element, and keeps the button down. */
+export async function pullGrip (page: Page, grip: Grip, [right, down]: Point) {
+  const box = (await page.locator(`#selectorGrip_resize_${grip}`).boundingBox())!
+  const [x, y] = [box.x + box.width / 2, box.y + box.height / 2]
+  const { angle, zoom } = await page.evaluate(() => {
+    const { svgCanvas } = window.svgEditor
+    return { angle: svgCanvas.getRotationAngle(svgCanvas.getSelectedElements()[0]!) * Math.PI / 180, zoom: svgCanvas.getZoom() }
+  })
+  const dx = (right * Math.cos(angle) - down * Math.sin(angle)) * zoom
+  const dy = (right * Math.sin(angle) + down * Math.cos(angle)) * zoom
+  await page.mouse.move(x, y)
+  await page.mouse.down()
+  await page.mouse.move(x + dx / 2, y + dy / 2, { steps: 3 })
+  await page.mouse.move(x + dx, y + dy, { steps: 3 })
+}

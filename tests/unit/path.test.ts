@@ -4,6 +4,7 @@ import { convertPath as convertPathActions } from '../../packages/svgcanvas/core
 import * as pathModule from '../../packages/svgcanvas/core/path.js'
 import { Path, Segment, toPathSeg, SEG_TYPE, TYPE_TO_CMD, init as initPathMethod } from '../../packages/svgcanvas/core/path-method.js'
 import { getPathData } from '../../packages/svgcanvas/core/path-data.js'
+import { getTransformList } from '../../packages/svgcanvas/core/math.js'
 import type { PathSeg } from '../../packages/svgcanvas/core/path-method.js'
 import type { ISvgCanvas } from '../../packages/svgcanvas/core/svgcanvas-types.js'
 import type { ElementContainer } from '../../packages/svgcanvas/core/units.js'
@@ -302,6 +303,8 @@ describe('path', function () {
     path.setAttribute('d', 'M0,0 C0,10 0,20 30,30')
     path.setAttribute('transform', 'rotate(45 0 0)')
     svg.append(path)
+    // The one of the test setup is empty for a path.
+    path.getBBox = () => ({ x: 0, y: 0, width: 30, height: 30 }) as DOMRect
 
     const [mockPathContext, mockUtilitiesContext] = getMockContexts(svg)
     pathModule.init(mockPathContext)
@@ -319,6 +322,11 @@ describe('path', function () {
     assert.closeTo(seg.y2!, 20, 1e-6)
     assert.closeTo(seg.x!, 30, 1e-6)
     assert.closeTo(seg.y!, 30, 1e-6)
+    // It turns about the same point as before, which is not its middle.
+    const { matrix } = getTransformList(path)!.getItem(0)
+    assert.closeTo(matrix.a, Math.SQRT1_2, 1e-6)
+    assert.closeTo(matrix.e, 0, 1e-6)
+    assert.closeTo(matrix.f, 0, 1e-6)
   })
 
   it('Test convertPath handles relative arcs', function () {

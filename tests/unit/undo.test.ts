@@ -1,11 +1,11 @@
 import { beforeEach, afterEach, describe, expect, it } from 'vitest'
+import { BatchCommand, InsertElementCommand, type Command } from '../../packages/svgcanvas/core/history.js'
 import { NS } from '../../packages/svgcanvas/core/namespaces.js'
 import { createSvgCanvasFixture } from './helpers/createSvgCanvasFixture'
 
 /**
- * Characterizes the rotation-center relocation that changeSelectedAttributeNoUndo
- * performs after a bbox-affecting attribute change on a rotated element. This is
- * the behaviour shared (and deduped) with history.ts's relocateRotationCenter.
+ * Characterizes how changeSelectedAttributeNoUndo takes the center of a rotation along
+ * with the middle of the element, as undo and redo do with followMiddle of history.ts.
  */
 describe('changeSelectedAttributeNoUndo() rotation-center relocation', () => {
   let svgCanvas: ReturnType<typeof createSvgCanvasFixture>
@@ -26,24 +26,25 @@ describe('changeSelectedAttributeNoUndo() rotation-center relocation', () => {
     return null
   }
 
-  it('relocates the rotation center to the new bbox center on a bbox-affecting attr change', () => {
+  it.each([
+    // The middle goes from 20,50 to 50,50.
+    ['in the middle', 'rotate(45 20 50)', 50, 50],
+    ['elsewhere', 'rotate(45 30 10)', 60, 10]
+  ])('relocates a rotation center %s by as much as the bbox center moves', (_name, transform, x, y) => {
     const svgContent = svgCanvas.getSvgContent()
     const rect = document.createElementNS(NS.SVG, 'rect')
     rect.setAttribute('x', '0')
     rect.setAttribute('y', '0')
     rect.setAttribute('width', '40')
-    rect.setAttribute('height', '40')
-    rect.setAttribute('transform', 'rotate(45 30 30)')
-    // jsdom's getBBox is a zero stub; supply real geometry so the relocation has a
-    // meaningful center (50,50).
-    rect.getBBox = () => ({ x: 0, y: 0, width: 100, height: 100, top: 0, right: 100, bottom: 100, left: 0, toJSON: () => ({}) })
+    rect.setAttribute('height', '100')
+    rect.setAttribute('transform', transform)
     svgContent.append(rect)
 
     svgCanvas.changeSelectedAttributeNoUndo('width', 100, [rect])
 
     const rotate = findRotate(rect)
     const expected = svgCanvas.getSvgRoot().createSVGTransform()
-    expected.setRotate(45, 50, 50)
+    expected.setRotate(45, x, y)
     expect(rotate).not.toBeNull()
     expect(rotate!.angle).toBe(45)
     expect(rotate!.matrix.e).toBeCloseTo(expected.matrix.e, 4)
@@ -72,7 +73,7 @@ describe('changeSelectedAttributeNoUndo() rotation-center relocation', () => {
   })
 })
 
-/** Moving a text also rewrites the x, y and font-size of its tspans. */
+/** Moving a text also rewrites the x and y of its tspans. */
 describe('undoing a move of a text with children', () => {
   const TEXTS: Record<string, string> = {
     'an inline tspan': '<text x="100" y="200">Hello <tspan fill="red">world</tspan></text>',
@@ -220,5 +221,30 @@ describe('undo and redo keep the current layer', () => {
     svgCanvas.setCurrentLayer('Bottom')
     svgCanvas.undoMgr.redo()
     expectCurrent(top, 'redo delete')
+  })
+})
+
+describe('beforeUndoStep', () => {
+  it('lets an extension add to a step before it is stored, so that one undo takes both back', () => {
+    const svgCanvas = createSvgCanvasFixture()
+    const add = (id: string): InsertElementCommand =>
+      new InsertElementCommand(svgCanvas.addSVGElementsFromJson({ element: 'rect', attr: { id } }))
+    const sizes: number[] = []
+    svgCanvas.extensions.test = {
+      beforeUndoStep: ({ cmd }: { cmd: Command }) => {
+        sizes.push(svgCanvas.undoMgr.getUndoStackSize())
+        ;(cmd as BatchCommand).addSubCommand(add('byExtension'))
+      }
+    }
+    const step = new BatchCommand('Draw')
+    step.addSubCommand(add('drawn'))
+    svgCanvas.addCommandToHistory(step)
+    const there = (): string[] => [...svgCanvas.getSvgContent().querySelectorAll('rect')].map(({ id }) => id)
+    expect([sizes, svgCanvas.undoMgr.getUndoStackSize(), there()]).toEqual([[0], 1, ['drawn', 'byExtension']])
+    svgCanvas.undoMgr.undo()
+    expect(there()).toEqual([])
+    svgCanvas.undoMgr.redo()
+    expect(there()).toEqual(['drawn', 'byExtension'])
+    expect(sizes).toHaveLength(1)
   })
 })

@@ -1,5 +1,5 @@
 import { test, expect } from './fixtures.js'
-import { drawnColor, setSvgSource, visitAndApproveStorage } from './helpers.js'
+import { dragOnCanvas, drawnColor, setSvgSource, visitAndApproveStorage } from './helpers.js'
 import type { Page } from '@playwright/test'
 
 // Viewing the source saves the drawing, and saving drops unused defs. Undo has to bring them back.
@@ -141,4 +141,35 @@ test.describe('Undo after a save', () => {
     await expect(page.locator('#r')).toHaveAttribute('filter', 'url(#soft)')
     await expect(has(page, 'soft')).toHaveCount(1)
   })
+})
+
+test('a cut shape is pasted with its gradient after a save and some drawing', async ({ page }) => {
+  await visitAndApproveStorage(page)
+  // The ids the editor itself gives, as in a drawing it saved.
+  await setSvgSource(page, `<svg width="640" height="480" xmlns="http://www.w3.org/2000/svg">
+  <defs><linearGradient id="svg_1"><stop offset="0" stop-color="#00aa00"/></linearGradient></defs>
+  <g class="layer"><title>Layer 1</title><rect id="svg_2" x="300" y="300" width="100" height="100" fill="url(#svg_1)"/></g>
+</svg>`)
+  const cut = (await page.locator('#svg_2').boundingBox())!
+  await page.evaluate(() => {
+    const { svgCanvas } = window.svgEditor
+    svgCanvas.selectOnly([document.getElementById('svg_2')!], true)
+    svgCanvas.cutSelectedElements()
+  })
+  await viewSource(page)
+  await expect(page.locator('#svgcontent linearGradient')).toHaveCount(0)
+  await page.locator('#tools_rect').click()
+  const root = (await page.locator('#svgroot').boundingBox())!
+  const [x, y] = [cut.x - root.x, cut.y - root.y]
+  await dragOnCanvas(page, { x: x + 20, y: y + 20 }, { x: x + 80, y: y + 80 })
+  await expect.poll(() => page.evaluate(() => window.svgEditor.svgCanvas.undoMgr.getNextUndoCommandText()),
+    { message: 'HUNG: the drawn shape never got an undo step', timeout: 120_000 }).toBe('Create rect')
+  await page.evaluate(() => {
+    const { svgCanvas } = window.svgEditor
+    svgCanvas.pasteElements('in_place')
+    svgCanvas.getSelectedElements()[0]!.classList.add('pasted')
+    svgCanvas.clearSelection()
+  })
+  await expect(page.locator('#svgcontent linearGradient')).toHaveCount(1)
+  expect(await drawnColor(page, '.pasted')).toEqual([0, 170, 0])
 })

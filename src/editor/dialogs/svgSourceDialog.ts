@@ -19,7 +19,7 @@ export class SeSvgSourceEditorDialog extends LitElement {
   static styles = css`
     dialog {
       background-color: var(--se-border-strong);
-      color: var(--se-on-accent);
+      color: var(--se-text);
       opacity: 1.0;
       text-align: center;
       border: 1px solid var(--se-border);
@@ -62,6 +62,7 @@ export class SeSvgSourceEditorDialog extends LitElement {
     #tool_source_save {
       width: 20%;
       background-color: var(--se-warn);
+      color: var(--se-on-warn);
       margin-left: 30%;
       margin-top: 5px;
     }

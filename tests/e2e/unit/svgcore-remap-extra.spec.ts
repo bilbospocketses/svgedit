@@ -123,9 +123,10 @@ test.describe('SVG core remap extras', () => {
       }
     })
 
+    // The canvas snaps to a grid of 5. That is for the mouse to follow, and not for the geometry that comes of it.
     expect(result.text).toEqual({
-      x: '5',
-      y: '5',
+      x: '6',
+      y: '4.5',
       fontSize: '20',
       tspanX: '2',
       tspanY: '7.5',
@@ -133,9 +134,9 @@ test.describe('SVG core remap extras', () => {
     })
     expect(result.rect.fill).toContain('url(#g')
     expect(result.rect.width).toBe('10')
-    expect(result.rect.height).toBe('5')
+    expect(result.rect.height).toBe('6')
     expect(result.rect.x).toBe('-10')
-    expect(result.rect.y).toBe('-5')
+    expect(result.rect.y).toBe('-6')
     // Firefox setPathData re-serializes with space separators ("M 3 -1 L 8 ...");
     // Chromium keeps the comma/concise format we wrote ("M3,-1 L8,-1 ..."). Both
     // are valid SVG path data syntax. Normalize to a canonical form (letter glued

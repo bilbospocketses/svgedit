@@ -209,7 +209,8 @@ export class SeGradientEditor extends LitElement {
     }
     .buttons input[type="button"] {
       flex: 1;
-      height: 24px;
+      min-height: 24px;
+      white-space: normal; /* a long label takes a second line */
       font-size: var(--se-text-xs);
       cursor: pointer;
     }

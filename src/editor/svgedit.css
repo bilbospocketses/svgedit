@@ -45,7 +45,14 @@
   grid-template-columns: 34px 15px 50px 1fr 220px;
 }
 
+/* The drawing starts from what a file opened by itself starts from, not from the font and
+   the colors of the editor. Set here and not on #svgcontent, where it would beat what the
+   file says on its own <svg>. In the dark theme the initial color is white without the
+   color-scheme. */
 #svgroot {
+  font: initial;
+  color: initial;
+  color-scheme: light;
   user-select: none;
   position: absolute;
   top: 0;
@@ -76,7 +83,7 @@
 #sidepanel_handle {
   writing-mode: vertical-rl;
   text-orientation: upright;
-  color: var(--se-on-accent);
+  color: var(--se-text);
   position: absolute;
   cursor: pointer;
   top: 50%;
@@ -101,7 +108,7 @@ hr {
 }
 
 #layersLabel {
-  color: var(--se-on-accent);
+  color: var(--se-text);
 }
 
 #layerpanel {
@@ -190,7 +197,6 @@ hr {
 
 #main_button {
   grid-area: main;
-  color: var(--se-on-accent);
   border-radius: var(--se-radius-sm);
   padding-block: 2px;
   padding-left: 3px;
