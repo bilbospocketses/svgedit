@@ -93,6 +93,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - After a script on the page has loaded a drawing, Save asks for a file. It used to write into the file
   you had opened before.
 - Picking a file that is no drawing leaves a path you are drawing as it is.
+- A message in the browser's console quotes at most 2,000 characters of the drawing. For a file
+  with a large font in it, it used to quote all of it.
 - A press on the canvas of an embedded editor gives it the keyboard. The keys used to go on to the
   page around it.
 

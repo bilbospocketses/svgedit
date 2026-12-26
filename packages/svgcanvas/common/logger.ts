@@ -57,13 +57,18 @@ export const setLogPrefix = (prefix: string): void => {
   config.prefix = String(prefix)
 }
 
+// A message may quote an element or a style sheet of the drawing, with a font or a picture of many megabytes in it
+const MAX_MESSAGE_LENGTH = 2000
+
 /**
- * Format a log message with prefix and context
+ * Format a log message with prefix and context. Of a very long message only the start is kept.
  * @param [context=''] - Optional context string prepended in brackets
  */
 const formatMessage = (message: string, context = ''): string => {
   const contextStr = context ? ` [${context}]` : ''
-  return `${config.prefix}${contextStr} ${message}`
+  const left = message.length - MAX_MESSAGE_LENGTH
+  const text = left > 0 ? `${message.slice(0, MAX_MESSAGE_LENGTH)} ... (${left} more characters)` : message
+  return `${config.prefix}${contextStr} ${text}`
 }
 
 /**
