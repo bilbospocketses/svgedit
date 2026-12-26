@@ -22,17 +22,116 @@ pub fn current_mutex_name() -> String {
 pub use imp::acquire;
 #[allow(unused_imports)]
 pub use imp::is_elevated;
-#[allow(unused_imports)]
+pub use imp::running_port;
 pub use imp::InstanceGuard;
 #[cfg(all(test, unix))]
-use imp::{acquire_all, lock_dirs, LOCK_FILE};
+use imp::{acquire_all, lock_dirs, running_port_in, LOCK_FILE};
 
 #[cfg(windows)]
 mod imp {
     use anyhow::Result;
+    use std::sync::atomic::{AtomicU32, Ordering};
+    use windows::Win32::System::Memory::{
+        CreateFileMappingW, MapViewOfFile, OpenFileMappingW, UnmapViewOfFile, FILE_MAP,
+        FILE_MAP_READ, FILE_MAP_WRITE, MEMORY_MAPPED_VIEW_ADDRESS, PAGE_READWRITE,
+    };
 
     pub struct InstanceGuard {
         handle: windows::Win32::Foundation::HANDLE,
+        port: Option<SharedPort>,
+    }
+
+    impl InstanceGuard {
+        /// Tell a second launch where the server listens, or that it no longer does.
+        pub fn publish_port(&self, port: Option<u16>) {
+            if let Some(shared) = &self.port {
+                shared
+                    .cell()
+                    .store(port.unwrap_or(0).into(), Ordering::SeqCst);
+            }
+        }
+    }
+
+    /// The port the launcher that holds the mutex published, if its server listens.
+    pub fn running_port(name: &str) -> Option<u16> {
+        let port = SharedPort::open(name).ok()?.cell().load(Ordering::Relaxed);
+        u16::try_from(port).ok().filter(|port| *port != 0)
+    }
+
+    /// Four bytes of memory named after the mutex. Like the mutex, they belong to one session
+    /// and end with the launcher, so nobody ever reads the port of one that is gone.
+    struct SharedPort {
+        mapping: windows::Win32::Foundation::HANDLE,
+        view: MEMORY_MAPPED_VIEW_ADDRESS,
+    }
+
+    impl SharedPort {
+        const SIZE: u32 = 4;
+
+        fn create(name: &str) -> Result<Self> {
+            use windows::core::PCWSTR;
+            use windows::Win32::Foundation::INVALID_HANDLE_VALUE;
+            let wide = Self::wide_name(name);
+            // SAFETY: the name is null-terminated and outlives the call.
+            let mapping = unsafe {
+                CreateFileMappingW(
+                    INVALID_HANDLE_VALUE,
+                    None,
+                    PAGE_READWRITE,
+                    0,
+                    Self::SIZE,
+                    PCWSTR::from_raw(wide.as_ptr()),
+                )?
+            };
+            let shared = Self::map(mapping, FILE_MAP_WRITE)?;
+            // Still an earlier launcher's memory if a second launch has it open right now.
+            shared.cell().store(0, Ordering::SeqCst);
+            Ok(shared)
+        }
+
+        fn open(name: &str) -> Result<Self> {
+            use windows::core::PCWSTR;
+            let wide = Self::wide_name(name);
+            // SAFETY: the name is null-terminated and outlives the call.
+            let mapping = unsafe {
+                OpenFileMappingW(FILE_MAP_READ.0, false, PCWSTR::from_raw(wide.as_ptr()))?
+            };
+            Self::map(mapping, FILE_MAP_READ)
+        }
+
+        fn wide_name(name: &str) -> Vec<u16> {
+            crate::widestr::to_wide(&format!("{name}-Port"))
+        }
+
+        fn map(mapping: windows::Win32::Foundation::HANDLE, access: FILE_MAP) -> Result<Self> {
+            // SAFETY: `mapping` is an open handle. It is closed once, here or in Drop.
+            let view = unsafe { MapViewOfFile(mapping, access, 0, 0, Self::SIZE as usize) };
+            if view.Value.is_null() {
+                let error = windows::core::Error::from_win32();
+                unsafe {
+                    let _ = windows::Win32::Foundation::CloseHandle(mapping);
+                }
+                return Err(error.into());
+            }
+            Ok(Self { mapping, view })
+        }
+
+        fn cell(&self) -> &AtomicU32 {
+            // SAFETY: the view starts a page, holds four bytes and lives as long as self. Only a
+            // guard stores, and `create` mapped its view for writing. The view from `open` is
+            // read-only, where the only atomic access Rust allows is a small relaxed load. That is
+            // enough for the port: it is one independent four-byte value.
+            unsafe { &*(self.view.Value as *const AtomicU32) }
+        }
+    }
+
+    impl Drop for SharedPort {
+        fn drop(&mut self) {
+            unsafe {
+                let _ = UnmapViewOfFile(self.view);
+                let _ = windows::Win32::Foundation::CloseHandle(self.mapping);
+            }
+        }
     }
 
     impl Drop for InstanceGuard {
@@ -57,7 +156,10 @@ mod imp {
             }
             return Ok(None);
         }
-        Ok(Some(InstanceGuard { handle }))
+        let port = SharedPort::create(name)
+            .map_err(|e| crate::log::warn(&format!("a second launch cannot learn the port: {e:#}")))
+            .ok();
+        Ok(Some(InstanceGuard { handle, port }))
     }
 
     pub fn is_elevated() -> bool {
@@ -96,13 +198,53 @@ mod imp {
     use rustix::fs::{fchmod, flock, fstat, mkdir, open, openat, FlockOperation, Mode, OFlags};
     use rustix::io::Errno;
     use rustix::process::{geteuid, Uid};
+    use std::fs::File;
+    use std::io::Read;
     use std::os::fd::OwnedFd;
+    use std::os::unix::fs::FileExt;
     use std::path::{Path, PathBuf};
 
     pub const LOCK_FILE: &str = "instance.lock";
 
     pub struct InstanceGuard {
-        pub(super) _files: Vec<OwnedFd>,
+        pub(super) files: Vec<File>,
+    }
+
+    impl InstanceGuard {
+        /// Tell a second launch where the server listens, or that it no longer does. Every lock
+        /// file gets the port, because a second launch may see only some of them.
+        pub fn publish_port(&self, port: Option<u16>) {
+            let text = port.map_or(String::new(), |port| port.to_string());
+            for file in &self.files {
+                let written = file
+                    .set_len(0)
+                    .and_then(|()| file.write_all_at(text.as_bytes(), 0));
+                if let Err(e) = written {
+                    crate::log::warn(&format!("a second launch cannot learn the port: {e}"));
+                }
+            }
+        }
+    }
+
+    /// The port the launcher that holds the lock published, if its server listens.
+    pub fn running_port(_name: &str) -> Option<u16> {
+        let uid = geteuid();
+        running_port_in(&own_lock_dirs(uid), uid)
+    }
+
+    /// Looks at every one of `dirs`, because the launcher that runs may hold only some of them. A
+    /// port in a lock that nobody holds is left over from a launcher that was killed.
+    pub fn running_port_in(dirs: &[PathBuf], uid: Uid) -> Option<u16> {
+        dirs.iter().find_map(|dir| {
+            let flags = OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::CLOEXEC;
+            let folder = open_own_dir(dir, uid).ok()?;
+            let mut file = File::from(openat(folder, LOCK_FILE, flags, Mode::empty()).ok()?);
+            let mut text = String::new();
+            file.read_to_string(&mut text).ok()?;
+            let port = text.parse().ok()?;
+            let free = flock(&file, FlockOperation::NonBlockingLockShared);
+            (free == Err(Errno::WOULDBLOCK)).then_some(port)
+        })
     }
 
     // The effective id, because it decides who owns the files this process creates
@@ -129,8 +271,21 @@ mod imp {
             .collect()
     }
 
-    /// Opens `dir`, created for `uid` alone if it is missing. Refuses a link, and a folder of
-    /// someone else's, who could swap the files in it.
+    /// Opens `dir`. Refuses a link, and a folder of someone else's, who could swap the files in it.
+    fn open_own_dir(dir: &Path, uid: Uid) -> Result<OwnedFd> {
+        let folder = open(
+            dir,
+            OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+            Mode::empty(),
+        )?;
+        let owner = fstat(&folder)?.st_uid;
+        if owner != uid.as_raw() {
+            bail!("it belongs to user {owner}, not {}", uid.as_raw());
+        }
+        Ok(folder)
+    }
+
+    /// Opens `dir`, created for `uid` alone if it is missing.
     fn open_lock_dir(dir: &Path, uid: Uid) -> Result<OwnedFd> {
         if let Some(parent) = dir.parent() {
             std::fs::create_dir_all(parent)?;
@@ -139,36 +294,28 @@ mod imp {
             Ok(()) | Err(Errno::EXIST) => {}
             Err(e) => return Err(e.into()),
         }
-        let folder = open(
-            dir,
-            OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
-            Mode::empty(),
-        )?;
         // Everything from here on uses the opened folder, not its path, which could change
-        let stat = fstat(&folder)?;
-        if stat.st_uid != uid.as_raw() {
-            bail!("it belongs to user {}, not {}", stat.st_uid, uid.as_raw());
-        }
+        let folder = open_own_dir(dir, uid)?;
         // Too open, or, when it was made under a strict umask, closed to its own user
         let all = Mode::RWXU | Mode::RWXG | Mode::RWXO;
-        if Mode::from_raw_mode(stat.st_mode) & all != Mode::RWXU {
+        if Mode::from_raw_mode(fstat(&folder)?.st_mode) & all != Mode::RWXU {
             fchmod(&folder, Mode::RWXU)?;
         }
         Ok(folder)
     }
 
     /// Adds the lock in `dir` to `held`. False means another instance holds it.
-    fn take(dir: &Path, uid: Uid, held: &mut Vec<OwnedFd>) -> Result<bool> {
+    fn take(dir: &Path, uid: Uid, held: &mut Vec<File>) -> Result<bool> {
         // CLOEXEC, or the server would inherit the lock and outlive the launcher with it
-        let file = openat(
+        let file = File::from(openat(
             open_lock_dir(dir, uid)?,
             LOCK_FILE,
             OFlags::WRONLY | OFlags::CREATE | OFlags::NOFOLLOW | OFlags::CLOEXEC,
             Mode::RUSR | Mode::WUSR,
-        )?;
+        )?);
         // Two of the folders can be one, reached by two paths. flock would refuse this second open
         // file because of our own lock, so look for that first
-        let id = |file: &OwnedFd| fstat(file).map(|stat| (stat.st_dev, stat.st_ino));
+        let id = |file: &File| fstat(file).map(|stat| (stat.st_dev, stat.st_ino));
         let this = id(&file)?;
         for other in held.iter() {
             if id(other)? == this {
@@ -209,20 +356,29 @@ mod imp {
         for failure in &failures {
             crate::log::warn(&format!("{failure}; passed over"));
         }
-        Ok((!denied).then_some(InstanceGuard { _files: held }))
+        if denied {
+            return Ok(None);
+        }
+        let guard = InstanceGuard { files: held };
+        guard.publish_port(None); // the last launcher's port may still be there
+        Ok(Some(guard))
     }
 
-    pub fn acquire(_name: &str) -> Result<Option<InstanceGuard>> {
+    /// The lock folders of a launcher started in this process's environment.
+    fn own_lock_dirs(uid: Uid) -> Vec<PathBuf> {
         let runtime_dir = std::env::var("XDG_RUNTIME_DIR").ok();
         let data_root = crate::config::data_root_from_env().ok();
-        let uid = geteuid();
-        let dirs = lock_dirs(
+        lock_dirs(
             runtime_dir.as_deref(),
             data_root.as_deref(),
             Path::new("/tmp"),
             uid,
-        );
-        acquire_all(&dirs, uid)
+        )
+    }
+
+    pub fn acquire(_name: &str) -> Result<Option<InstanceGuard>> {
+        let uid = geteuid();
+        acquire_all(&own_lock_dirs(uid), uid)
     }
 }
 
@@ -244,6 +400,22 @@ mod tests {
         drop(g1);
         let g3 = acquire(name).unwrap();
         assert!(g3.is_some(), "after release, acquire should win again");
+    }
+
+    #[test]
+    #[cfg(windows)]
+    fn windows_second_launch_reads_the_port_only_while_the_server_listens() {
+        let name = r"Local\svgedit-test-si-port";
+        assert_eq!(running_port(name), None, "nothing runs");
+        let guard = acquire(name).unwrap().unwrap();
+        assert_eq!(running_port(name), None, "the server is still starting");
+        guard.publish_port(Some(65535));
+        assert_eq!(running_port(name), Some(65535));
+        guard.publish_port(None);
+        assert_eq!(running_port(name), None, "the server ended");
+        guard.publish_port(Some(8137));
+        drop(guard);
+        assert_eq!(running_port(name), None, "the launcher ended");
     }
 
     #[cfg(unix)]
@@ -277,6 +449,70 @@ mod tests {
             assert!(acquire_in(&dir, geteuid()).unwrap().is_none());
             drop(g1);
             assert!(acquire_in(&dir, geteuid()).unwrap().is_some());
+        }
+
+        #[test]
+        fn second_launch_reads_the_port_only_while_the_server_listens() {
+            let tmp = tempfile::tempdir().unwrap();
+            let dirs = [tmp.path().join("lock")];
+            let port = || running_port_in(&dirs, geteuid());
+            assert_eq!(port(), None, "nothing runs");
+            let guard = start(&dirs).unwrap();
+            assert_eq!(port(), None, "still starting");
+            guard.publish_port(Some(65535));
+            assert_eq!(port(), Some(65535));
+            guard.publish_port(Some(8137));
+            assert_eq!(port(), Some(8137));
+            guard.publish_port(None);
+            assert_eq!(port(), None, "the server ended");
+
+            // A launcher that was killed leaves its port. The next one clears it.
+            guard.publish_port(Some(8137));
+            drop(guard);
+            assert_eq!(port(), None, "the launcher ended");
+            let _next = start(&dirs).unwrap();
+            assert_eq!(port(), None, "the next one is still starting");
+        }
+
+        #[test]
+        fn a_launch_that_sees_other_folders_reads_the_same_port() {
+            let tmp = tempfile::tempdir().unwrap();
+            let [run, data, shared] = ["run", "data", "shared"].map(|name| tmp.path().join(name));
+            let with = [run, shared.clone()];
+            let without = [data, shared];
+            for (first, second) in [(&with, &without), (&without, &with)] {
+                let running = start(first).unwrap();
+                running.publish_port(Some(8137));
+                assert!(start(second).is_none());
+                assert_eq!(running_port_in(second, geteuid()), Some(8137));
+            }
+        }
+
+        #[test]
+        fn a_port_in_a_lock_that_nobody_holds_is_passed_over() {
+            let tmp = tempfile::tempdir().unwrap();
+            let [killed, running] = ["killed", "running"].map(|name| tmp.path().join(name));
+            start(std::slice::from_ref(&killed))
+                .unwrap()
+                .publish_port(Some(1111));
+            let guard = start(std::slice::from_ref(&running)).unwrap();
+            let port = || running_port_in(&[killed.clone(), running.clone()], geteuid());
+            assert_eq!(port(), None, "still starting");
+            guard.publish_port(Some(8137));
+            assert_eq!(port(), Some(8137));
+        }
+
+        #[test]
+        fn does_not_read_a_port_that_someone_else_could_have_written() {
+            let tmp = tempfile::tempdir().unwrap();
+            let dirs = [tmp.path().join("lock")];
+            let guard = start(&dirs).unwrap();
+            guard.publish_port(Some(8137));
+            let someone_else = Uid::from_raw(geteuid().as_raw() + 1);
+            assert_eq!(running_port_in(&dirs, someone_else), None);
+            let link = tmp.path().join("link");
+            symlink(&dirs[0], &link).unwrap();
+            assert_eq!(running_port_in(&[link], geteuid()), None);
         }
 
         #[test]
@@ -508,7 +744,7 @@ mod tests {
             let guard = acquire_in(&tmp.path().join("lock"), geteuid())
                 .unwrap()
                 .unwrap();
-            assert!(rustix::io::fcntl_getfd(&guard._files[0])
+            assert!(rustix::io::fcntl_getfd(&guard.files[0])
                 .unwrap()
                 .contains(rustix::io::FdFlags::CLOEXEC));
         }

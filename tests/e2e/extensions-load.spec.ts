@@ -11,7 +11,7 @@ import { visitAndApproveStorage, waitForExtensions } from './helpers.js'
  *    copy was never set, so every init() threw "svgEditor not initialized". Fixed
  *    by storing the instance on globalThis (Symbol.for) so both copies share it.
  * 2. Locale build: each locale-loading extension did a variable dynamic
- *    import('./locale/<lang>.js') that the separate rollup extension build cannot
+ *    import('./locale/<lang>.js') that the separate Rolldown extension build cannot
  *    resolve, so the import 404'd, init() threw, and the editor logged
  *    "Extension failed to load: <name>". Fixed by a static
  *    `import enLocale from './locale/en.js'`.

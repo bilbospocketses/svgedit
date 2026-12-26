@@ -313,7 +313,8 @@ const prepareSvg = (newDoc: XMLDocument): void => {
   const paths = [...newDoc.getElementsByTagNameNS(NS.SVG, 'path')]
   paths.forEach((path) => {
     const pathEl = path as unknown as SVGPathElement
-    const convertedPath: string = svgCanvas.pathActions.convertPath(pathEl, true)
+    // Path editing and fixEnd only handle absolute commands
+    const convertedPath: string = svgCanvas.pathActions.convertPath(pathEl, false)
     pathEl.setAttribute('d', convertedPath)
     svgCanvas.pathActions.fixEnd(pathEl)
   })

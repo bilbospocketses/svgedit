@@ -877,11 +877,27 @@ function reducePathData (pathData: SVGPathDataCommand[]): SVGPathDataCommand[] {
 }
 
 // ---------------------------------------------------------------------------
-// WeakMap caches (replaces Symbol-keyed element properties)
+// WeakMap cache (replaces Symbol-keyed element properties)
 // ---------------------------------------------------------------------------
 
-const cachedPathData = new WeakMap<SVGPathElement, SVGPathDataCommand[]>()
-const cachedNormalizedPathData = new WeakMap<SVGPathElement, SVGPathDataCommand[]>()
+interface CachedPathData {
+  /** The `d` this entry was parsed from; many callers write the attribute directly. */
+  d: string
+  raw: SVGPathDataCommand[]
+  normalized?: SVGPathDataCommand[]
+}
+
+const pathDataCache = new WeakMap<SVGPathElement, CachedPathData>()
+
+function getCached (el: SVGPathElement): CachedPathData {
+  const d = el.getAttribute('d') || ''
+  let cached = pathDataCache.get(el)
+  if (!cached || cached.d !== d) {
+    cached = { d, raw: parsePathData(d) }
+    pathDataCache.set(el, cached)
+  }
+  return cached
+}
 
 // ---------------------------------------------------------------------------
 // Public API
@@ -942,39 +958,14 @@ export function serializePathData (data: SVGPathDataCommand[]): string {
 
 /**
  * Read structured path data from an SVGPathElement.
- * Results are cached per-element; pass `{ normalize: true }` to get an
- * M/L/C/Z-only representation (also cached separately).
+ * Results are cached per element until its `d` changes; pass `{ normalize: true }`
+ * to get an M/L/C/Z-only representation (cached too).
  */
 export function getPathData (el: SVGPathElement, settings?: SVGPathDataSettings): SVGPathDataCommand[] {
-  if (settings && settings.normalize) {
-    const cached = cachedNormalizedPathData.get(el)
-    if (cached) {
-      return clonePathData(cached)
-    } else {
-      let pathData: SVGPathDataCommand[]
-
-      const cachedRaw = cachedPathData.get(el)
-      if (cachedRaw) {
-        pathData = clonePathData(cachedRaw)
-      } else {
-        pathData = parsePathData(el.getAttribute('d') || '')
-        cachedPathData.set(el, clonePathData(pathData))
-      }
-
-      const normalizedPathData = reducePathData(absolutizePathData(pathData))
-      cachedNormalizedPathData.set(el, clonePathData(normalizedPathData))
-      return normalizedPathData
-    }
-  } else {
-    const cached = cachedPathData.get(el)
-    if (cached) {
-      return clonePathData(cached)
-    } else {
-      const pathData = parsePathData(el.getAttribute('d') || '')
-      cachedPathData.set(el, clonePathData(pathData))
-      return pathData
-    }
-  }
+  const cached = getCached(el)
+  if (!settings?.normalize) return clonePathData(cached.raw)
+  cached.normalized ??= reducePathData(absolutizePathData(cached.raw))
+  return clonePathData(cached.normalized)
 }
 
 /**
@@ -986,22 +977,13 @@ export function getPathData (el: SVGPathElement, settings?: SVGPathDataSettings)
  * `getPathData` instead. The `readonly` return type enforces this at compile time.
  */
 export function getPathDataReadonly (el: SVGPathElement): readonly SVGPathDataCommand[] {
-  let cached = cachedPathData.get(el)
-  if (!cached) {
-    cached = parsePathData(el.getAttribute('d') || '')
-    cachedPathData.set(el, cached)
-  }
-  return cached
+  return getCached(el).raw
 }
 
 /**
  * Write structured path data to an SVGPathElement's `d` attribute.
  */
 export function setPathData (el: SVGPathElement, data: SVGPathDataCommand[]): void {
-  // Invalidate caches so the next getPathData() re-parses from the attribute.
-  cachedPathData.delete(el)
-  cachedNormalizedPathData.delete(el)
-
   if (data.length === 0) {
     el.removeAttribute('d')
   } else {

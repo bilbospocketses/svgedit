@@ -212,6 +212,40 @@ describe('mouseUpEvent (characterization for #89 extraction)', () => {
     expect(canvas.hasDragStartTransform).toBe(false)
   })
 
+  it('hands recalculateDimensions the transform each dragged element started with', () => {
+    const elems = ['', 'rotate(30 5 5)'].map((transform) => {
+      const el = svgEl('rect')
+      el.setAttribute('transform', 'translate(50 50)')
+      contentGroup.appendChild(el)
+      return [el, transform] as const
+    })
+    canvas._selected = elems.map(([el]) => el)
+    canvas.dragStartTransforms = new Map(elems)
+    const seen: string[] = []
+    canvas.recalculateDimensions = vi.fn(() => {
+      seen.push(canvas.setStartTransform.mock.lastCall[0])
+      return null
+    })
+
+    fireMouseUp()
+
+    expect(seen).toEqual(['', 'rotate(30 5 5)'])
+  })
+
+  it('leaves elements alone that a rubber band only selected', () => {
+    const el = svgEl('rect')
+    el.setAttribute('transform', 'rotate(30 5 5)')
+    contentGroup.appendChild(el)
+    canvas._mode = 'multiselect'
+    canvas._selected = [el]
+    canvas.dragStartTransforms = new Map([[svgcontent, '']])
+
+    fireMouseUp()
+
+    expect(canvas.recalculateDimensions).not.toHaveBeenCalled()
+    expect(canvas.addCommandToHistory).not.toHaveBeenCalled()
+  })
+
   it('select on an unmoved single path enters path-edit selection', () => {
     const path = svgEl('path')
     contentGroup.appendChild(path)

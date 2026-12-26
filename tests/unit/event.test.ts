@@ -63,6 +63,9 @@ describe('event', () => {
       $id (id: string) {
         return document.getElementById(id)
       },
+      getContainer () {
+        return svgcanvas
+      },
       getDataStorage () {
         return { get () {} }
       },
@@ -163,6 +166,20 @@ describe('event', () => {
     expect(rubberBox.getAttribute('y')).toBe('20')
   })
 
+  it('mouseDownEvent() starts a new drag, also when the last one never ended', () => {
+    canvas.hasDragStartTransform = true
+    canvas.mouseDownEvent({
+      clientX: 10,
+      clientY: 20,
+      button: 0,
+      altKey: false,
+      shiftKey: false,
+      preventDefault () {},
+      target: contentGroup
+    })
+    expect(canvas.hasDragStartTransform).toBe(false)
+  })
+
   it('mouseOutEvent() dispatches mouseup with coordinates', () => {
     canvas.setCurrentMode('rect')
     canvas.setStarted(true)
@@ -176,6 +193,63 @@ describe('event', () => {
     canvas.mouseOutEvent(new MouseEvent('mouseleave', { clientX: 15, clientY: 25 }))
 
     expect(received).toEqual({ x: 15, y: 25 })
+  })
+
+  it('windowMouseUpEvent() hands the canvas one release from outside it, and the panel none', () => {
+    const panel = document.createElement('div')
+    document.body.append(panel)
+    const onCanvas = vi.fn()
+    const onPanel = vi.fn()
+    svgcanvas.addEventListener('mouseup', onCanvas)
+    panel.addEventListener('mouseup', onPanel)
+    window.addEventListener('mouseup', canvas.windowMouseUpEvent, true)
+    const release = (target: Element, button = 0) =>
+      target.dispatchEvent(new MouseEvent('mouseup', { bubbles: true, clientX: 15, clientY: 25, button }))
+    try {
+      canvas.setCurrentMode('select')
+      canvas.setStarted(true)
+      release(panel)
+      expect(onPanel).not.toHaveBeenCalled()
+      expect(onCanvas).toHaveBeenCalledTimes(1)
+      expect(onCanvas.mock.calls[0]![0]).toMatchObject({ clientX: 15, clientY: 25, button: 0 })
+
+      // Another button, a release with no drag going on, and a mode that ends at the edge are not its business.
+      release(panel, 2)
+      canvas.setStarted(false)
+      release(panel)
+      canvas.setStarted(true)
+      canvas.setCurrentMode('path')
+      release(panel)
+      expect(onPanel).toHaveBeenCalledTimes(3)
+      expect(onCanvas).toHaveBeenCalledTimes(1)
+    } finally {
+      window.removeEventListener('mouseup', canvas.windowMouseUpEvent, true)
+      panel.remove()
+    }
+  })
+
+  it('windowMouseUpEvent() leaves a release on the canvas, or on something in it, to the canvas', () => {
+    const shape = document.createElement('div')
+    svgcanvas.append(shape)
+    const heard: Event[] = []
+    svgcanvas.addEventListener('mouseup', (evt) => {
+      heard.push(evt)
+      canvas.setStarted(false)
+    })
+    window.addEventListener('mouseup', canvas.windowMouseUpEvent, true)
+    try {
+      canvas.setCurrentMode('select')
+      for (const target of [svgcanvas, shape]) {
+        heard.length = 0
+        canvas.setStarted(true)
+        const release = new MouseEvent('mouseup', { bubbles: true, button: 0 })
+        target.dispatchEvent(release)
+        expect(heard).toHaveLength(1)
+        expect(heard[0]).toBe(release)
+      }
+    } finally {
+      window.removeEventListener('mouseup', canvas.windowMouseUpEvent, true)
+    }
   })
 
   it('mouseDownEvent() returns early if root group is missing', () => {

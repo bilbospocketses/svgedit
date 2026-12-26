@@ -104,6 +104,14 @@ describe('elem-get-set security (#48/#49)', () => {
     expect(rect.getAttribute('fill') ?? '').not.toContain('url(')
   })
 
+  it('#49 does not write an escaped url() as the background color either', () => {
+    const rect = bgScaffold().querySelector('rect')!
+    for (const name of ['u\\72l', '\\75 rl', '\\url', 'im\\61ge-set']) {
+      canvas.setBackground(`${name}(http://evil.example/x.png)`, '')
+      expect(rect.hasAttribute('fill'), name).toBe(false)
+    }
+  })
+
   it('#49 still applies a normal color and a safe image url', () => {
     const bg = bgScaffold()
     canvas.setBackground('#abcdef', 'pic.png')

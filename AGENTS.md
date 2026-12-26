@@ -48,6 +48,7 @@ npm run typecheck  # tsc --build — packages/svgcanvas ONLY (see below)
 npm run typecheck:editor  # svgcanvas decls + editor (src/editor + src/server) typecheck — self-contained
 npm run typecheck:server  # server (src/server) typecheck via tsconfig.server.json
 npm run typecheck:tests   # tests/** strict (tsc -p tests/tsconfig.json); gated in CI build-and-unit
+npm run tsc -- <args>     # the TypeScript 7 compiler itself (see "Two TypeScript versions")
 ```
 
 ## Launcher (0b)
@@ -56,8 +57,45 @@ The `launcher/` crate is svgedit's Velopack `--mainExe` (Rust). It is built
 separately from the JS app (`npm run build:launcher`) and is NOT part of `npm run
 build`, so the editor build needs no Rust toolchain. Tests: `cargo test
 --manifest-path launcher/Cargo.toml`. Static-linked: Windows `+crt-static`
-(`launcher/.cargo/config.toml`), Linux `x86_64-unknown-linux-musl`. Packaging
-(`vpk pack`, seed-Node bundling) is a later #7 milestone.
+(`launcher/.cargo/config.toml`), Linux `x86_64-unknown-linux-musl`.
+
+## Packages and releases
+
+`scripts/release/` builds the Windows MSI and the Linux AppImage, and
+`.github/workflows/{auto-release,release}.yml` run it. [`docs/RELEASING.md`](./docs/RELEASING.md)
+has the flow, the pins to update by hand and the dry run. These scripts run on Node alone, with no
+`npm ci`: they import each other by their real `.ts` names and use no packages.
+
+The packages and the Docker image install only what the server imports. When `src/server` imports a
+new package, add it to `SERVER_DEPENDENCIES` in `scripts/release/stage.ts`; a unit test fails until
+you do. The Dockerfile gets its `package.json` and lockfile from `stage.ts --manifests <folder>`.
+
+## Versions
+
+Never edit a version by hand. The app's version is written in several files; `SITES` in
+`scripts/version.ts` lists them, and CI fails when they differ.
+
+```bash
+npm run version:bump <version>    # set every site and date the changelog's Unreleased notes
+npm run version:check [<tag>]     # fail unless every site matches
+npm run release-notes <version>   # print one version's changelog section
+```
+
+A feature PR does not bump. It adds its notes under `## [Unreleased]`.
+
+## Two TypeScript versions
+
+Two compilers are installed on purpose:
+
+- **`@typescript/native`** (an alias of `typescript` 7) does every typecheck and build. All
+  scripts and CI reach it through `npm run tsc -- <args>`.
+- **`typescript`** (6.0) is there only for typescript-eslint, which needs the older compiler
+  API and accepts `typescript` below 6.1.
+
+Don't call a bare `tsc` or `npx tsc`: both packages ship a `tsc` command, and which one npm
+links is not guaranteed. Dependabot skips `npm:` aliases, so bump `@typescript/native` by
+hand. When typescript-eslint supports TypeScript 7, bump `typescript`,
+then drop the alias and the `typescript` ignore rule in `.github/dependabot.yml`.
 
 ## Typecheck scope (gotcha)
 
@@ -66,13 +104,13 @@ cover the editor (`src/editor/**`), and neither does `npm test` (vitest transpil
 without type-checking). To typecheck the editor, run:
 
 ```bash
-npm run typecheck:editor   # = tsc --build packages/svgcanvas && tsc --noEmit -p tsconfig.json
+npm run typecheck:editor   # = npm run typecheck, then npm run tsc -- --noEmit -p tsconfig.json
 ```
 
 This script is self-contained because the editor typecheck needs `packages/svgcanvas`'s
 `.d.ts` built first — **and `npm run build` clobbers them** (its `vite build packages/svgcanvas`
-step overwrites `dist/`), so a bare `tsc --noEmit -p tsconfig.json` after a build throws ~50
-spurious `TS6305` "output not built" errors until you re-run `tsc --build packages/svgcanvas`.
+step overwrites `dist/`), so running only `npm run tsc -- --noEmit -p tsconfig.json` after a build throws
+~50 spurious `TS6305` "output not built" errors until you re-run `npm run typecheck`.
 The script chains both so you never hit that. (IDE diagnostics also work for a quick check.)
 
 The canvas package compiles with `--isolatedDeclarations`, so every **exported** declaration

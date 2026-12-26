@@ -6,7 +6,8 @@
  */
 
 import { getReverseNS, NS } from './namespaces.js'
-import { getHref, getRefElem, setHref, getUrlFromAttr } from './utilities.js'
+import { getHref, setHref } from './utilities.js'
+import { decodeCss, hasOnlyLocalUrls, readHrefIds } from './used-ids.js'
 import { warn } from '../common/logger.js'
 
 const REVERSE_NS = getReverseNS()
@@ -19,6 +20,11 @@ const MAX_DATA_ATTR_LEN = 4096
 const SAFE_DATA_NAME = /^(?:se:[A-Za-z][\w-]*|data-[a-z][\w.:-]*)$/
 // CSS value constructs that fetch or script — never promote/keep these (#3, #42).
 const UNSAFE_STYLE_VALUE = /url\s*\(|expression\s*\(|image-set\s*\(|javascript:/i
+const UNSAFE_IMPORT = /@import/i
+// Never needed in a reference inside the drawing. A harmless comment is dropped along with it.
+const UNSAFE_REFERENCE = /image-set\s*\(|\/\*/i
+/** Whether the CSS matches, as written or once its escapes are read the way browsers read them. */
+export const cssMatches = (pattern: RegExp, css: string): boolean => pattern.test(css) || pattern.test(decodeCss(css))
 
 // Todo: Split out into core attributes, presentation attributes, etc. so consistent
 /**
@@ -243,7 +249,7 @@ export const sanitizeSvg = (node: Node): void => {
           // carrying a CSS fetch/script construct — the downstream non-local
           // reference scrub only covers a fixed set of paint properties (#42).
           if (allowedAttrs.includes(styleAttrName)) {
-            if (UNSAFE_STYLE_VALUE.test(styleAttrVal)) {
+            if (cssMatches(UNSAFE_STYLE_VALUE, styleAttrVal)) {
               warn(`unsafe style value for ${styleAttrName} in element ${elem.nodeName} is dropped: ${styleAttrVal}`, null, 'sanitize')
             } else {
               elem.setAttribute(styleAttrName, styleAttrVal)
@@ -287,7 +293,7 @@ export const sanitizeSvg = (node: Node): void => {
     const href = getHref(elem)
     if (href &&
       ['filter', 'linearGradient', 'pattern',
-        'radialGradient', 'textPath', 'use'].includes(elem.nodeName) && href[0] !== '#') {
+        'radialGradient', 'textPath', 'use'].includes(elem.nodeName) && !readHrefIds(href).length) {
       // remove the attribute (but keep the element)
       setHref(elem, '')
       warn(`attribute href in element ${elem.nodeName} pointing to a non-local reference (${href}) is removed: ${elem.outerHTML}`, null, 'sanitize')
@@ -301,36 +307,14 @@ export const sanitizeSvg = (node: Node): void => {
       elem.remove()
       return
     }
-    // For <use> elements with missing width/height, derive defaults from referenced viewBox/size for proper sizing/selection
-    if (elem.nodeName === 'use') {
-      const ref = getRefElem(getHref(elem))
-      if (ref) {
-        const refViewBox = ref.getAttribute('viewBox')
-        const viewBoxParts = refViewBox ? refViewBox.split(/[\s,]+/).map(Number) : null
-        const refWidth = Number(ref.getAttribute('width'))
-        const refHeight = Number(ref.getAttribute('height'))
-        if (!elem.hasAttribute('width')) {
-          const width = viewBoxParts?.[2] ?? refWidth
-          if (width) elem.setAttribute('width', String(width))
-        }
-        if (!elem.hasAttribute('height')) {
-          const height = viewBoxParts?.[3] ?? refHeight
-          if (height) elem.setAttribute('height', String(height))
-        }
-      }
-    }
     // if the element has attributes pointing to a non-local reference,
     // need to remove the attribute
     ;['clip-path', 'fill', 'filter', 'marker-end', 'marker-mid', 'marker-start', 'mask', 'stroke'].forEach((attr) => {
-      let val = elem.getAttribute(attr)
-      if (val) {
-        val = getUrlFromAttr(val)
-        // simply check for first character being a '#'
-        if (val && val[0] !== '#') {
-          elem.setAttribute(attr, '')
-          warn(`attribute ${attr} in element ${elem.nodeName} pointing to a non-local reference (${val}) is removed: ${elem.outerHTML}`, null, 'sanitize')
-          elem.removeAttribute(attr)
-        }
+      const val = elem.getAttribute(attr)
+      if (val && (!hasOnlyLocalUrls(val) || cssMatches(UNSAFE_REFERENCE, val))) {
+        elem.setAttribute(attr, '')
+        warn(`attribute ${attr} in element ${elem.nodeName} with an unsafe or non-local reference (${val}) is removed: ${elem.outerHTML}`, null, 'sanitize')
+        elem.removeAttribute(attr)
       }
     })
 
@@ -339,10 +323,10 @@ export const sanitizeSvg = (node: Node): void => {
     // preserving benign rules (#3).
     if (elem.nodeName === 'style') {
       const css = elem.textContent ?? ''
-      if (UNSAFE_STYLE_VALUE.test(css) || /@import/i.test(css)) {
-        warn(`unsafe CSS in <style> is removed: ${css}`, null, 'sanitize')
-        elem.textContent = ''
-      }
+      const isUnsafe = cssMatches(UNSAFE_STYLE_VALUE, css) || cssMatches(UNSAFE_IMPORT, css)
+      if (isUnsafe) warn(`unsafe CSS in <style> is removed: ${css}`, null, 'sanitize')
+      // What stays is exactly the text that was checked.
+      elem.textContent = isUnsafe ? '' : css
     }
 
     // recurse to children
@@ -460,7 +444,7 @@ const filterForeignStyle = (value: string): string => {
     const prop = decl.slice(0, idx).trim().toLowerCase()
     const val = decl.slice(idx + 1).trim()
     if (!FOREIGN_STYLE_PROPS.has(prop)) continue
-    if (/url\(|expression\(/i.test(val)) continue
+    if (cssMatches(/url\(|expression\(/i, val)) continue
     kept.push(`${prop}: ${val}`)
   }
   return kept.join('; ')

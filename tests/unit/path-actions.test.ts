@@ -381,6 +381,14 @@ describe('PathActions', () => {
       expect(mockPath.show).toHaveBeenCalledWith(true)
       expect(mockPath.update).toHaveBeenCalled()
     })
+
+    it('should read the segments again before showing them', () => {
+      pathActionsMethod.toEditMode(pathElement)
+
+      const [init] = mockPath.init.mock.invocationCallOrder
+      const [show] = mockPath.show.mock.invocationCallOrder
+      expect(init).toBeLessThan(show!)
+    })
   })
 
   describe('toSelectMode', () => {

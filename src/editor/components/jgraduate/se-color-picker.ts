@@ -486,6 +486,7 @@ export class SeColorPicker extends LitElement {
     const data = imgData.data
     const m = this._active
     const mode = this._mode
+    const rgb: [number, number, number] = [0, 0, 0]
 
     const fixedCh = this._getFixedChannelForMode()
     const fixedVal = this._getChannelValue(fixedCh)
@@ -499,17 +500,17 @@ export class SeColorPicker extends LitElement {
 
         switch (mode) {
           case 'h': {
-            const rgb = hsvToRgb(m.h, x / 255 * 100, (1 - y / 255) * 100)
+            hsvToRgb(m.h, x / 255 * 100, (1 - y / 255) * 100, rgb)
             r = rgb[0]; g = rgb[1]; b = rgb[2]
             break
           }
           case 's': {
-            const rgb = hsvToRgb(x / 255 * 360, m.s, (1 - y / 255) * 100)
+            hsvToRgb(x / 255 * 360, m.s, (1 - y / 255) * 100, rgb)
             r = rgb[0]; g = rgb[1]; b = rgb[2]
             break
           }
           case 'v': {
-            const rgb = hsvToRgb(x / 255 * 360, (1 - y / 255) * 100, m.v)
+            hsvToRgb(x / 255 * 360, (1 - y / 255) * 100, m.v, rgb)
             r = rgb[0]; g = rgb[1]; b = rgb[2]
             break
           }
@@ -532,7 +533,7 @@ export class SeColorPicker extends LitElement {
             break
           }
           case 'a': {
-            const rgb = hsvToRgb(m.h, x / 255 * 100, (1 - y / 255) * 100)
+            hsvToRgb(m.h, x / 255 * 100, (1 - y / 255) * 100, rgb)
             r = rgb[0]; g = rgb[1]; b = rgb[2]
             break
           }
@@ -557,6 +558,7 @@ export class SeColorPicker extends LitElement {
     const data = imgData.data
     const m = this._active
     const mode = this._mode
+    const rgb: [number, number, number] = [0, 0, 0]
 
     const barFixedCh = this._getBarFixedChannel()
     const barFixedVal = this._getChannelValue(barFixedCh)
@@ -568,17 +570,17 @@ export class SeColorPicker extends LitElement {
 
       switch (mode) {
         case 'h': {
-          const rgb = hsvToRgb(y / 255 * 360, 100, 100)
+          hsvToRgb(y / 255 * 360, 100, 100, rgb)
           r = rgb[0]; g = rgb[1]; b = rgb[2]
           break
         }
         case 's': {
-          const rgb = hsvToRgb(m.h, (1 - y / 255) * 100, m.v)
+          hsvToRgb(m.h, (1 - y / 255) * 100, m.v, rgb)
           r = rgb[0]; g = rgb[1]; b = rgb[2]
           break
         }
         case 'v': {
-          const rgb = hsvToRgb(m.h, m.s, (1 - y / 255) * 100)
+          hsvToRgb(m.h, m.s, (1 - y / 255) * 100, rgb)
           r = rgb[0]; g = rgb[1]; b = rgb[2]
           break
         }

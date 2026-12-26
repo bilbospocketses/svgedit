@@ -13,10 +13,10 @@ function makeTmpRoot (): string {
   tmpDirs.push(dir)
   return dir
 }
-function listenOnEphemeral (): Promise<net.Server> {
+function listenOnEphemeral (host?: string): Promise<net.Server> {
   return new Promise((resolve) => {
     const s = net.createServer()
-    s.listen(0, () => { resolve(s) })
+    s.listen(0, host, () => { resolve(s) })
   })
 }
 function portOf (s: net.Server): number {
@@ -60,6 +60,19 @@ describe('resolveWebPort', () => {
       expect(readConfig(root).webPort).toBe(got)
     } finally {
       await closeServer(blocker)
+    }
+  })
+
+  // Windows gives 127.0.0.1 and "every address" the same port at once, so only a test of the
+  // address the server binds tells whether it can listen. Another loopback address shows it here.
+  it('looks only at the address the server binds', async () => {
+    const root = makeTmpRoot()
+    const other = await listenOnEphemeral('127.0.0.2')
+    try {
+      fs.writeFileSync(path.join(root, 'config.json'), JSON.stringify({ webPort: portOf(other) }), 'utf8')
+      expect(await resolveWebPort({}, root)).toBe(portOf(other))
+    } finally {
+      await closeServer(other)
     }
   })
 

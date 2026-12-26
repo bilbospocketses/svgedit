@@ -191,6 +191,7 @@ export interface ISvgCanvas {
   dblClickEvent: (evt: MouseEvent) => void
   mouseUpEvent: (evt: MouseEvent) => void
   mouseOutEvent: (evt: MouseEvent) => void
+  windowMouseUpEvent: (evt: MouseEvent) => void
   DOMMouseScrollEvent: (e: WheelEvent) => void
   dragStartTransforms?: Map<Element, string>
   dragStartBBoxes?: Map<Element, { x: number; y: number; width: number; height: number }>

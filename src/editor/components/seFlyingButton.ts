@@ -1,4 +1,4 @@
-import { LitElement, html, css } from 'lit'
+import { LitElement, html, css, nothing } from 'lit'
 import { customElement, property, state } from 'lit/decorators.js'
 import { classMap } from 'lit/directives/class-map.js'
 import { t } from '../locale.js'
@@ -157,7 +157,6 @@ export class SeFlyingButton extends LitElement {
 
   render() {
     const imgPath = getSvgEditor().configObj.curConfig.imgPath
-    const iconSrc = imgPath + '/' + this._activeSlotSrc
     const shortcut = this.getAttribute('shortcut')
     const titleText = `${t(this.title)} ${shortcut ? `[${t(shortcut)}]` : ''}`.trim()
 
@@ -168,11 +167,14 @@ export class SeFlyingButton extends LitElement {
           <slot></slot>
         </div>
         <div class="menu-button" title=${titleText}>
-          <span
-            class="se-icon"
-            aria-hidden="true"
-            style=${maskImageStyle(iconSrc)}
-          ></span>
+          ${this._activeSlotSrc
+            // The first render comes before the slotted tool is known.
+            ? html`<span
+              class="se-icon"
+              aria-hidden="true"
+              style=${maskImageStyle(imgPath + '/' + this._activeSlotSrc)}
+            ></span>`
+            : nothing}
           <div class="handle" @click=${this._onClick}></div>
         </div>
       </div>

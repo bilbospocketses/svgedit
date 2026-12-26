@@ -24,8 +24,7 @@ fn log_path() -> Option<PathBuf> {
             return Some(logs.join(&filename));
         }
     }
-    let exe = std::env::current_exe().ok()?;
-    Some(exe.parent()?.join(&filename))
+    None // never beside the app: its folder is read-only
 }
 
 fn dot_one(path: &Path) -> PathBuf {
@@ -78,6 +77,21 @@ mod tests {
     use super::*;
     use std::fs;
     use tempfile::tempdir;
+
+    #[test]
+    fn an_unusable_data_folder_never_sends_the_log_beside_the_app() {
+        let dir = tempdir().unwrap();
+        let not_a_folder = dir.path().join("file");
+        fs::write(&not_a_folder, "").unwrap();
+        let before = std::env::var_os("SVGEDIT_DATA_ROOT");
+        std::env::set_var("SVGEDIT_DATA_ROOT", &not_a_folder);
+        let path = log_path();
+        match before {
+            Some(value) => std::env::set_var("SVGEDIT_DATA_ROOT", value),
+            None => std::env::remove_var("SVGEDIT_DATA_ROOT"),
+        }
+        assert_eq!(path, None);
+    }
 
     #[test]
     fn rotation_moves_oversized_file_to_dot_one() {

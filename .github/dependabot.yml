@@ -4,7 +4,7 @@
 # via repo Settings -> Code security and analysis). This file covers routine
 # non-security version bumps.
 #
-# Two ecosystems wired:
+# Three ecosystems wired:
 #   - npm: covers the dep graph in package.json (Vite, Vitest, Playwright,
 #     jspdf, dompurify, lit, etc.) plus the packages/svgcanvas workspace.
 #     Dependabot auto-discovers all package.json files under the root.
@@ -12,6 +12,7 @@
 #     workflows under .github/workflows/. Upstream actions tag new versions periodically;
 #     without this Dependabot would never bump our pins and we would drift on
 #     security fixes shipped in the actions themselves.
+#   - docker: maintains the Dockerfile's digest-pinned Node base image.
 #
 # Weekly cadence keeps PR noise manageable for a solo-owned repo.
 
@@ -34,6 +35,19 @@ updates:
         update-types:
           - "minor"
           - "patch"
+    # `typescript` stays on 6.0 for typescript-eslint, which accepts it only below
+    # 6.1. Typechecks and builds use TypeScript 7 from `@typescript/native` (see
+    # AGENTS.md, "Two TypeScript versions"). Remove this rule when that ends.
+    # Dependabot skips `npm:` aliases, so `@typescript/native` is bumped by hand.
+    ignore:
+      - dependency-name: "typescript"
+        update-types:
+          - "version-update:semver-major"
+      # `jsdom` stays on 31.2: vitest 5.1.2 cannot read a Blob from 31.3
+      # (vitest-dev/vitest#12288). Remove this rule when a vitest release has the fix.
+      - dependency-name: "jsdom"
+        versions:
+          - ">=31.3.0"
 
   - package-ecosystem: github-actions
     directory: /
@@ -47,3 +61,15 @@ updates:
       actions:
         patterns:
           - "*"
+
+  # A bump here fails CI until docker-images.json holds the new reference too.
+  - package-ecosystem: docker
+    directory: /
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 2
+    # The image stays on Node 24; moving to another major is a decision, not an update.
+    ignore:
+      - dependency-name: "node"
+        update-types:
+          - "version-update:semver-major"

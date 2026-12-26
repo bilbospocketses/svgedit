@@ -5,6 +5,7 @@
  */
 
 import type { ISvgCanvas } from './svgcanvas-types.js'
+import { writeUrl } from './used-ids.js'
 
 let svgCanvas = null as unknown as ISvgCanvas
 
@@ -69,7 +70,7 @@ export const setBlurNoUndo = (val: number): void => {
     }
 
     if (svgCanvas.getFilterHidden() || !(elem).getAttribute('filter')) {
-      svgCanvas.changeSelectedAttributeNoUndo('filter', `url(#${filter.id})`)
+      svgCanvas.changeSelectedAttributeNoUndo('filter', writeUrl(filter.id))
       svgCanvas.setFilterHidden(false)
     }
 
@@ -207,7 +208,7 @@ export const setBlur = (val: number, complete: boolean): void => {
   }
 
   const changes: Record<string, string | null> = { filter: (elem).getAttribute('filter') }
-  svgCanvas.changeSelectedAttributeNoUndo('filter', `url(#${filter.id})`)
+  svgCanvas.changeSelectedAttributeNoUndo('filter', writeUrl(filter.id))
   batchCmd.addSubCommand(new ChangeElementCommand(elem, changes))
   svgCanvas.setBlurOffsets(filter, blurVal)
   svgCanvas.setCurCommand(batchCmd)

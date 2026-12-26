@@ -771,7 +771,8 @@ class PathActions {
     svgCanvas.setCurrentMode('pathedit')
     svgCanvas.clearSelection()
     path.setPathContext()
-    path.show(true).update()
+    // Undo, redo or a move may have changed the path since it was last open
+    path.init().show(true).update()
     const bbox = getBBox(path.elem)
     if (bbox) { path.oldbbox = bbox }
     this.#subpath = false

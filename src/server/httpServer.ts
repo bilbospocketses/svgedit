@@ -53,6 +53,11 @@ function healthz (req: IncomingMessage, res: ServerResponse): boolean {
 export function createServer (options: CreateServerOptions = {}): http.Server {
   const staticDir = options.staticDir ?? DEFAULT_STATIC_DIR
   const apiHandlers = options.apiHandlers ?? []
+  // Static files are safe under any host name. An API is not: without the check, a web page
+  // can rebind its own name to this server and call it from the visitor's browser.
+  if (apiHandlers.length > 0 && options.allowedHosts === null) {
+    throw new Error('API handlers need the Host header check: pass allowedHosts the names this server is reached by, not null')
+  }
   // Static serving is pinned to production semantics: `dev: false` keeps sirv on
   // its pre-indexed file map (no per-request `fs` reads, and that index skips
   // dotfiles), and `dotfiles: false` makes the dotfile exclusion explicit rather

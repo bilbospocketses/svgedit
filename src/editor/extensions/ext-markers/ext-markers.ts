@@ -26,6 +26,7 @@
 */
 
 import { getSvgEditor } from '../../svgEditorInstance.js'
+import { getUsedIds } from '@svgedit/svgcanvas/core/used-ids.js'
 import { isSafeDomId } from '@svgedit/svgcanvas/core/validators.js'
 
 const name = 'markers'
@@ -35,7 +36,7 @@ export default {
   init () {
     const svgEditor = getSvgEditor()
     const svgCanvas = svgEditor.svgCanvas
-    const { BatchCommand, RemoveElementCommand, InsertElementCommand } = svgCanvas.history
+    const { BatchCommand, ChangeElementCommand, RemoveElementCommand, InsertElementCommand } = svgCanvas.history
     const { $id, addSVGElementsFromJson: addElem } = svgCanvas
     const mtypes = ['start', 'mid', 'end']
     const markerElems = ['line', 'path', 'polyline', 'polygon']
@@ -67,15 +68,41 @@ export default {
     /**
     * @param elem - A graphic element will have an attribute like marker-start
     */
-    const getLinked = (elem: Element, attr: string) => {
-      const str = elem.getAttribute(attr)
-      if (!str) { return null }
-      const m = str.match(/\(#(.*)\)/)
-      // "url(#mkr_end_svg_1)" would give m[1] = "mkr_end_svg_1"
-      if (!m || m.length !== 2) {
-        return null
-      }
-      return svgCanvas.getElement(m[1]!)
+    const getLinked = (elem: Element, attr: string) => svgCanvas.getRefElem(elem.getAttribute(attr))
+
+    /**
+     * Whether nothing in the drawing but this line refers to the marker. With `attr`, the line may
+     * do so in that attribute only, and not at another of its ends.
+     */
+    const isUsedOnlyBy = (line: Element, marker: Element, attr?: string): boolean => {
+      const content = svgCanvas.getSvgContent()
+      if ([content, ...content.querySelectorAll('*')].some((user) =>
+        user !== line && !marker.contains(user) && getUsedIds(user).includes(marker.id))) return false
+      if (!attr) return true
+      const rest = line.cloneNode() as Element
+      rest.removeAttribute(attr)
+      return !getUsedIds(rest).includes(marker.id)
+    }
+
+    /** Whether the id is one that {@link getFreeMarkerId} gives to a marker of this line. */
+    const isNamedFor = (id: string, pos: string, line: Element): boolean => {
+      const prefix = `mkr_${pos}_`
+      if (!id.startsWith(prefix)) return false
+      const rest = id.slice(prefix.length)
+      return rest === line.id || (rest.endsWith(`_${line.id}`) && /^\d+$/.test(rest.slice(0, -line.id.length - 1)))
+    }
+
+    /**
+     * An id for a new marker of the line that nothing has: no element in the drawing, and no removed
+     * def that undo can bring back. It always ends in the line's id, which is how
+     * {@link updateReferences} knows the line's own marker.
+     */
+    const getFreeMarkerId = (pos: string, line: Element): string => {
+      const removed = new Set(Object.values(svgCanvas.removedElements)
+        .flatMap((def) => [def, ...def.querySelectorAll('[id]')].map(({ id }) => id)))
+      let id = `mkr_${pos}_${line.id}`
+      for (let n = 2; removed.has(id) || svgCanvas.getElement(id); n++) id = `mkr_${pos}_${n}_${line.id}`
+      return id
     }
 
     /**
@@ -196,20 +223,34 @@ export default {
       const markerName = 'marker-' + pos
       const el = selElems[0]
       if (!el) return
-      const marker = getLinked(el, markerName)
-      if (marker) { marker.remove() }
-      el.removeAttribute(markerName)
-      let val = markerType
-      if (val === '') { val = 'nomarker' }
-      if (val === 'nomarker') {
-        svgCanvas.call('changed', selElems)
-        return
+      const val = markerType === '' ? 'nomarker' : markerType
+      if (val !== 'nomarker' && el.id && !isSafeDomId(el.id)) { return }
+      const oldValue = el.getAttribute(markerName)
+      const batchCmd = new BatchCommand('Change marker')
+      const steps = []
+      // Only a marker made for this line goes, and only when nothing else has come to use it.
+      const old = getLinked(el, markerName)
+      const own = old?.tagName === 'marker' && isNamedFor(old.id, pos, el) && isUsedOnlyBy(el, old, markerName)
+        ? old
+        : null
+      if (own) {
+        steps.push(new RemoveElementCommand(own, own.nextSibling, own.parentNode!))
+        own.remove()
       }
-      // Set marker on element
-      if (el.id && !isSafeDomId(el.id)) { return }
-      const id = 'mkr_' + pos + '_' + el.id
-      addMarker(id, val)
-      svgCanvas.changeSelectedAttribute(markerName, 'url(#' + id + ')')
+      if (val === 'nomarker') {
+        el.removeAttribute(markerName)
+      } else {
+        const id = own ? own.id : getFreeMarkerId(pos, el)
+        const marker = addMarker(id, val)
+        if (marker) { steps.push(new InsertElementCommand(marker)) }
+        el.setAttribute(markerName, 'url(#' + id + ')')
+      }
+      // Undo runs backwards, so the line gets its old value once the old marker is back.
+      if (oldValue !== el.getAttribute(markerName)) {
+        batchCmd.addSubCommand(new ChangeElementCommand(el, { [markerName]: oldValue }))
+      }
+      steps.forEach((step) => { batchCmd.addSubCommand(step) })
+      if (!batchCmd.isEmpty()) { svgCanvas.addCommandToHistory(batchCmd) }
       if (el.tagName === 'line' && pos === 'mid') {
         convertline(el)
       }
@@ -246,17 +287,12 @@ export default {
         const markerName = 'marker-' + pos
         const marker = getLinked(el, markerName)
         if (!marker || !marker.getAttribute('se_type')) { return } // not created by this extension
-        const url = el.getAttribute(markerName)
-        if (url) {
-          const len = el.id.length
-          const linkid = url.slice(-len - 1, -1)
-          if (el.id !== linkid) {
-            if (el.id && !isSafeDomId(el.id)) { return }
-            const newMarkerId = 'mkr_' + pos + '_' + el.id
-            addMarker(newMarkerId, marker.getAttribute('se_type')!)
-            svgCanvas.changeSelectedAttribute(markerName, 'url(#' + newMarkerId + ')')
-            svgCanvas.call('changed', selElems)
-          }
+        if (!marker.id.endsWith(el.id)) {
+          if (el.id && !isSafeDomId(el.id)) { return }
+          const newMarkerId = 'mkr_' + pos + '_' + el.id
+          addMarker(newMarkerId, marker.getAttribute('se_type')!)
+          svgCanvas.changeSelectedAttribute(markerName, 'url(#' + newMarkerId + ')')
+          svgCanvas.call('changed', selElems)
         }
       })
     }

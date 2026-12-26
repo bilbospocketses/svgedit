@@ -5,9 +5,9 @@ import string from 'vite-plugin-string'
 import swc from 'unplugin-swc'
 
 const editorEntries = [
-  resolve(__dirname, 'src/editor/index.html'),
-  resolve(__dirname, 'src/editor/iife-index.html'),
-  resolve(__dirname, 'src/editor/xdomain-index.html')
+  resolve(import.meta.dirname, 'src/editor/index.html'),
+  resolve(import.meta.dirname, 'src/editor/iife-index.html'),
+  resolve(import.meta.dirname, 'src/editor/xdomain-index.html')
 ]
 
 const htmlStringPlugin = string({
@@ -91,14 +91,18 @@ export default defineConfig({
     // local debugging independently of this build-time flag. (#54)
     sourcemap: false,
     lib: {
-      entry: resolve(__dirname, 'src/editor/Editor.js'),
+      entry: resolve(import.meta.dirname, 'src/editor/Editor.js'),
       name: 'Editor',
       formats: ['es', 'iife'],
       fileName: format => (format === 'iife' ? 'iife-Editor.js' : 'Editor.js')
     },
-    rollupOptions: {
+    rolldownOptions: {
       output: {
-        inlineDynamicImports: true
+        codeSplitting: false,
+        // ES modules are always strict. Without this, the same code runs in sloppy mode in the iife file.
+        strict: true,
+        // A minified build drops them by default, and they hold the bundled libraries' license notices.
+        comments: { legal: true }
       }
     }
   },

@@ -17,14 +17,13 @@ import {
   cleanupElement,
   findDefs,
   setHref,
-  getHref,
   preventClickDefault,
   toXml,
   getStrokedBBoxDefaultVisible,
-  walkTree,
   getBBox as utilsGetBBox,
   hashCode,
-  cssAttrValue
+  getHrefElem,
+  getRefElem
 } from './utilities.js'
 import {
   transformPoint,
@@ -37,6 +36,8 @@ import * as pathModule from './path.js'
 import { NS } from './namespaces.js'
 import * as draw from './draw.js'
 import { recalculateDimensions } from './recalculate.js'
+import { findUnusedDefs } from './unused-defs.js'
+import { findById, readHrefIds, renameUrlIds } from './used-ids.js'
 import { getParents, getClosest } from '../common/util.js'
 
 const {
@@ -74,8 +75,7 @@ export const init = (canvas: ISvgCanvas): void => {
  * @function module:svgcanvas.SvgCanvas#svgCanvasToString
  */
 const svgCanvasToString = (): string => {
-  // keep calling it until there are none to remove
-  while (svgCanvas.removeUnusedDefElems() > 0) {}
+  svgCanvas.removeUnusedDefElems()
 
   svgCanvas.pathActions.clear(true)
 
@@ -317,7 +317,7 @@ const svgToString = (elem: Element, indent: number): string => {
             break
           case 3: {
             // text node
-            const str = (child.nodeValue ?? '').replace(/^\s+|\s+$/g, '')
+            const str = (child.nodeValue ?? '').trim()
             if (str !== '') {
               bOneLine = true
               out.push(String(toXml(str)))
@@ -445,7 +445,7 @@ const setSvgString = (xmlString: string, preventUndo?: boolean): boolean => {
     })
     // Duplicate id replace changes
     const nodes = content.querySelectorAll('[id]')
-    const ids: Record<string, number> = {}
+    const ids = Object.create(null) as Record<string, number>
     const totalNodes = nodes.length
 
     for (let i = 0; i < totalNodes; i++) {
@@ -978,11 +978,10 @@ const exportPDF = (
 }
 
 /**
- * Ensure each element has a unique ID.
+ * Gives every element in `g` a new id, and points the references inside `g` at the new ids.
  * @function module:svgcanvas.SvgCanvas#uniquifyElems
  */
 const uniquifyElemsMethod = (g: Element): void => {
-  const ids: Record<string, { elem: Element | null; attrs: Attr[]; hrefs: Element[] }> = {}
   const refElems = [
     'a',
     'filter',
@@ -994,75 +993,28 @@ const uniquifyElemsMethod = (g: Element): void => {
     'textPath',
     'use'
   ]
+  // Document order: of several elements with one id, browsers take the first.
+  const elems = [g, ...g.querySelectorAll('*')]
 
-  walkTree(g, (n: Node) => {
-    if (n.nodeType === 1) {
-      const el = n as Element
-      if (el.id) {
-        if (!(el.id in ids)) {
-          ids[el.id] = { elem: null, attrs: [], hrefs: [] }
-        }
-         
-        ids[el.id]!.elem = el
-      }
+  const newIds = new Map<string, string>()
+  for (const el of elems) {
+    if (!el.id) continue
+    const newId = svgCanvas.getNextId()
+    if (!newIds.has(el.id)) newIds.set(el.id, newId)
+    el.id = newId
+  }
+  const newIdFor = (ids: string[]): string | undefined => findById(ids, (id) => newIds.get(id)) ?? undefined
 
-      svgCanvas.getRefAttrs().forEach((attr: string) => {
-        const attrnode = el.getAttributeNode(attr)
-        if (attrnode) {
-          const url = svgCanvas.getUrlFromAttr(attrnode.value)
-          const refid = url ? url.slice(1) : null
-          if (refid) {
-            if (!(refid in ids)) {
-              ids[refid] = { elem: null, attrs: [], hrefs: [] }
-            }
-             
-            ids[refid]!.attrs.push(attrnode)
-          }
-        }
-      })
-
-      // Audit-flagged: image/a internal refs not handled (svg-exec.ts:1117) — preserve
-      const href = svgCanvas.getHref(el)
-      if (href && refElems.includes(el.nodeName)) {
-        const refid = href.slice(1)
-        if (refid) {
-          if (!(refid in ids)) {
-            ids[refid] = { elem: null, attrs: [], hrefs: [] }
-          }
-           
-          ids[refid]!.hrefs.push(el)
-        }
-      }
-    }
-  })
-
-  // in ids, we now have a map of ids, elements and attributes, let's re-identify
-  for (const oldid in ids) {
-    if (!oldid) {
-      continue
-    }
-    const idEntry = ids[oldid]
-    if (!idEntry) continue
-    const { elem } = idEntry
-    if (elem) {
-      const newid = svgCanvas.getNextId()
-
-      elem.id = newid
-
-      const { attrs } = idEntry
-      let j = attrs.length
-      while (j--) {
-        const attr = attrs[j]
-        attr?.ownerElement?.setAttribute(attr.name, `url(#${newid})`)
-      }
-
-      // Audit-flagged: symbol-not-removed bug in uniquifyElems (svg-exec.ts:1112) — preserve
-      const hreffers = idEntry.hrefs
-      let k = hreffers.length
-      while (k--) {
-        const hreffer = hreffers[k]
-        if (hreffer) svgCanvas.setHref(hreffer, '#' + newid)
-      }
+  for (const el of elems) {
+    svgCanvas.getRefAttrs().forEach((attr: string) => {
+      const value = el.getAttribute(attr)
+      if (value) el.setAttribute(attr, renameUrlIds(value, newIdFor, true))
+    })
+    const style = el.getAttribute('style')
+    if (style) el.setAttribute('style', renameUrlIds(style, newIdFor))
+    if (refElems.includes(el.nodeName)) {
+      const newId = newIdFor(readHrefIds(svgCanvas.getHref(el)))
+      if (newId) svgCanvas.setHref(el, '#' + newId)
     }
   }
 }
@@ -1081,12 +1033,7 @@ const setUseDataMethod = (parent: Element): void => {
   // Audit-flagged: setUseData on undo/redo of object addition (svg-exec.ts:516 real bug) — preserve
   Array.prototype.forEach.call(elems, (el: Element) => {
     const dataStorage = svgCanvas.getDataStorage()
-    const href = svgCanvas.getHref(el)
-    if (!href || !href.startsWith('#')) {
-      return
-    }
-    const id = href.slice(1)
-    const refElem = svgCanvas.getElement(id)
+    const refElem = getHrefElem(el)
     if (!refElem) {
       return
     }
@@ -1099,70 +1046,19 @@ const setUseDataMethod = (parent: Element): void => {
 }
 
 /**
- * Looks at DOM elements inside the `<defs>` to see if they are referred to,
- * removes them from the DOM if they are not.
+ * Removes every element inside `<defs>` that nothing refers to, including those that only
+ * other removed elements referred to.
  * @function module:svgcanvas.SvgCanvas#removeUnusedDefElems
  * @returns The number of elements that were removed
  */
 const removeUnusedDefElemsMethod = (): number => {
-  const defs = svgCanvas.getSvgContent().getElementsByTagNameNS(NS.SVG, 'defs') as HTMLCollectionOf<Element>
-  if (!defs || !defs.length) {
-    return 0
+  const unused = findUnusedDefs(svgCanvas.getSvgContent())
+  for (const elem of unused) {
+    // Undo puts a removed def back when it restores an element that uses it.
+    svgCanvas.setRemovedElements(elem.id, elem)
+    elem.remove()
   }
-
-  const defelemUses: string[] = []
-  let numRemoved = 0
-  const attrs = [
-    'fill',
-    'stroke',
-    'filter',
-    'marker-start',
-    'marker-mid',
-    'marker-end'
-  ]
-  const alen = attrs.length
-
-  const allEls = svgCanvas.getSvgContent().getElementsByTagNameNS(NS.SVG, '*') as HTMLCollectionOf<Element>
-  const allLen = allEls.length
-
-  let i: number
-  let j: number
-  for (i = 0; i < allLen; i++) {
-    const el = allEls[i]
-    if (!el) continue
-    for (j = 0; j < alen; j++) {
-      const ref = svgCanvas.getUrlFromAttr(el.getAttribute(attrs[j] ?? ''))
-      if (ref) {
-        defelemUses.push(ref.slice(1))
-      }
-    }
-
-    // gradients can refer to other gradients
-    const href = getHref(el)
-    if (href && href.startsWith('#')) {
-      defelemUses.push(href.slice(1))
-    }
-  }
-
-  Array.prototype.forEach.call(defs, (def: Element, _i: number) => {
-    const defelems = def.querySelectorAll(
-      'linearGradient, radialGradient, filter, marker, svg, symbol'
-    )
-    let idx = defelems.length
-    while (idx--) {
-      const defelem = defelems[idx]
-      if (!defelem) continue
-      const { id } = defelem
-      if (!defelemUses.includes(id)) {
-        // Not found, so remove (but remember)
-        svgCanvas.setRemovedElements(id, defelem)
-        defelem.remove()
-        numRemoved++
-      }
-    }
-  })
-
-  return numRemoved
+  return unused.length
 }
 
 /**
@@ -1170,45 +1066,41 @@ const removeUnusedDefElemsMethod = (): number => {
  * @function module:svgcanvas.SvgCanvas#convertGradients
  */
 const convertGradientsMethod = (elem: Element): void => {
-  const elems = elem.querySelectorAll('linearGradient, radialGradient')
+  const elems = [...elem.querySelectorAll('linearGradient, radialGradient')]
+    .filter((grad) => grad.getAttribute('gradientUnits') === 'userSpaceOnUse')
+  if (!elems.length) return
+
+  // One pass over the drawing, however many gradients it has.
+  const svgContent = svgCanvas.getSvgContent() as Element
+  const paintedWith = new Map<Element, Element[]>()
+  for (const el of svgContent.querySelectorAll('[fill],[stroke]')) {
+    for (const grad of new Set([getRefElem(el.getAttribute('fill')), getRefElem(el.getAttribute('stroke'))])) {
+      if (!grad) continue
+      const shapes = paintedWith.get(grad)
+      if (shapes) shapes.push(el)
+      else paintedWith.set(grad, [el])
+    }
+  }
+  const firstReferrer = new Map<Element, Element>()
+  for (const el of svgContent.querySelectorAll('[*|href]')) {
+    const target = getHrefElem(el)
+    if (target && !firstReferrer.has(target)) firstReferrer.set(target, el)
+  }
+
   Array.prototype.forEach.call(elems, (grad: Element) => {
     if (grad.getAttribute('gradientUnits') === 'userSpaceOnUse') {
-      const svgContent = svgCanvas.getSvgContent() as Element
-      // Escape the (untrusted, imported) gradient id before it goes into a CSS
-      // attribute-value selector, or a quote in the id throws and aborts the
-      // gradient conversion mid-import (#36).
-      const gradSel = cssAttrValue(grad.id)
       // Audit-flagged: multi-element gradient duplication bug (svg-exec.ts:1278) — preserve
-      let fillStrokeElems = svgContent.querySelectorAll(
-        '[fill="url(#' + gradSel + ')"],[stroke="url(#' + gradSel + ')"]'
-      )
+      let fillStrokeElems = paintedWith.get(grad) ?? []
       if (!fillStrokeElems.length) {
-        const tmpFillStrokeElems = svgContent.querySelectorAll(
-          '[*|href="#' + gradSel + '"]'
-        )
-        if (!tmpFillStrokeElems.length) {
+        const first = firstReferrer.get(grad)
+        if (
+          !first ||
+          !['linearGradient', 'radialGradient'].includes(first.tagName) ||
+          first.getAttribute('gradientUnits') !== 'userSpaceOnUse'
+        ) {
           return
-        } else {
-          const first = tmpFillStrokeElems[0]
-          if (
-            first &&
-            (first.tagName === 'linearGradient' ||
-              first.tagName === 'radialGradient') &&
-            first.getAttribute('gradientUnits') ===
-              'userSpaceOnUse'
-          ) {
-            const firstSel = cssAttrValue(first.id)
-            fillStrokeElems = svgContent.querySelectorAll(
-              '[fill="url(#' +
-                firstSel +
-                ')"],[stroke="url(#' +
-                firstSel +
-                ')"]'
-            )
-          } else {
-            return
-          }
         }
+        fillStrokeElems = paintedWith.get(first) ?? []
       }
       const convertGradForBBox = (g: Element, bb: { x: number; y: number; width: number; height: number }): void => {
         if (g.tagName === 'linearGradient') {
@@ -1280,7 +1172,7 @@ const convertGradientsMethod = (elem: Element): void => {
         clone.id = svgCanvas.getNextId()
         grad.parentNode?.insertBefore(clone, grad.nextSibling)
         convertGradForBBox(clone, elBb)
-        const attr = el.getAttribute('fill')?.includes(grad.id) ? 'fill' : 'stroke'
+        const attr = getRefElem(el.getAttribute('fill')) === grad ? 'fill' : 'stroke'
         el.setAttribute(attr, `url(#${clone.id})`)
       }
 
