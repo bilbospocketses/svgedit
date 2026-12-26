@@ -8,18 +8,25 @@
  */
 import { NS } from './namespaces.js'
 
+// A blank as CSS knows it. The `\s` of a pattern takes many more characters, which CSS reads as part of a name.
+const BLANK = String.raw`[ \t\n\r\f]`
 // CSS reads the name `url` in capitals and with escaped letters too.
 const URL_NAME = [['u', '[57]5'], ['r', '[57]2'], ['l', '[46]c']]
-  .map(([letter, hex]) => `(?:\\\\?${letter}|\\\\0{0,4}${hex}(?:\\r\\n|\\s)?)`).join('')
+  .map(([letter, hex]) => `(?:\\\\?${letter}|\\\\0{0,4}${hex}(?:\\r\\n|${BLANK})?)`).join('')
 // Quotes, escapes and a missing `)` follow CSS; the `g` flag finds every value in a list. The groups
 // are the double-quoted, single-quoted or bare reference, and what closes it.
 const CSS_URL = new RegExp(
-  URL_NAME + String.raw`\(\s*(?:"((?:[^"\\]|\\[\s\S])*)|'((?:[^'\\]|\\[\s\S])*)|((?:[^)\\]|\\[\s\S])*))(["']?\s*\)?)`, 'gi'
+  URL_NAME + String.raw`\(${BLANK}*(?:"([^"\\]*(?:\\[\s\S][^"\\]*)*)|'([^'\\]*(?:\\[\s\S][^'\\]*)*)|([^)\\]*(?:\\[\s\S][^)\\]*)*))(["']?${BLANK}*\)?)`, 'gi'
 )
 const CSS_URL_START = new RegExp(URL_NAME + String.raw`\(`, 'gi')
 // A hex code with one optional space after it, an escaped line break, or any other character.
-const CSS_ESCAPE = /\\(?:([\da-f]{1,6})(?:\r\n|\s)?|(\r\n|[\n\r\f])|([\s\S]))/gi
+const CSS_ESCAPE = new RegExp(String.raw`\\(?:([\da-f]{1,6})(?:\r\n|${BLANK})?|(\r\n|[\n\r\f])|([\s\S]))`, 'gi')
 const PERCENT_RUN = /(?:%[\da-f]{2})+/gi
+// A `;`, and what can hold one that ends nothing: a url, a comment, a string, an escape.
+const CSS_SEMICOLON = new RegExp(
+  CSS_URL.source + String.raw`|\/\*[\s\S]*?(?:\*\/|$)|"[^"\\]*(?:\\[\s\S][^"\\]*)*"|'[^'\\]*(?:\\[\s\S][^'\\]*)*'` +
+  String.raw`|\\[\s\S]|;`, 'gi'
+)
 
 /** Replaces each CSS escape with the character it stands for. */
 export const decodeCss = (text: string): string =>
@@ -76,6 +83,21 @@ export const hasOnlyLocalUrls = (text: string): boolean => {
   return urls.every((ids) => ids.length > 0) && urls.length === (text.match(CSS_URL_START)?.length ?? 0)
 }
 
+/** The text with a space in place of each `url(...)`. */
+export const withoutUrls = (text: string): string => text.replace(CSS_URL, ' ')
+
+/** The declarations of a style attribute. A `;` inside a url, a string or a comment ends none. */
+export const splitDeclarations = (style: string): string[] => {
+  const declarations: string[] = []
+  let start = 0
+  for (const { 0: token, index } of style.matchAll(CSS_SEMICOLON)) {
+    if (token !== ';') continue
+    declarations.push(style.slice(start, index))
+    start = index + 1
+  }
+  return [...declarations, style.slice(start)]
+}
+
 /**
  * Rewrites each local `url(...)` in the text to the id `rename` returns, and keeps the rest as written.
  * With `plain`, a rewritten one also loses its quotes and escapes and becomes `url(#id)`.
@@ -86,15 +108,14 @@ export const renameUrlIds = (text: string, rename: (ids: string[]) => string | u
     const id = rename(readWritten(written))
     if (id === undefined) return all
     const end = close ?? ''
-    return plain ? `url(#${id})` : `${all.slice(0, all.length - written.length - end.length)}#${id}${end}`
+    return plain ? writeUrl(id) : `${all.slice(0, all.length - written.length - end.length)}#${encodeId(id)}${end}`
   })
 
+const encodeId = (id: string): string => id.replace(/[^\w.:\-\u0080-\uFFFF]/g, (char) =>
+  '%' + char.charCodeAt(0).toString(16).toUpperCase().padStart(2, '0'))
+
 /** Writes a `url(...)` that every browser reads as `id`, whatever characters the id holds. */
-export const writeUrl = (id: string): string => {
-  const encoded = id.replace(/[^\w.:\-\u0080-\uFFFF]/g, (char) =>
-    '%' + char.charCodeAt(0).toString(16).toUpperCase().padStart(2, '0'))
-  return `url(#${encoded})`
-}
+export const writeUrl = (id: string): string => `url(#${encodeId(id)})`
 
 /** The result for the first id that has one. */
 export const findById = <T>(ids: string[], find: (id: string) => T | null | undefined): T | null => {

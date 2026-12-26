@@ -139,6 +139,7 @@ export class SeButton extends LitElement {
     if (!shortcut) return
     if ((e.target as Element).nodeName !== 'BODY') return
     if (!matchShortcut(e, shortcut)) return
+    getSvgEditor().svgCanvas.finishDrag()
     this.click()
     e.preventDefault()
   }

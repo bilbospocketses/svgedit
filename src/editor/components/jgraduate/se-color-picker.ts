@@ -167,7 +167,7 @@ export class SeColorPicker extends LitElement {
     }
     .buttons button {
       flex: 1;
-      height: 24px;
+      min-height: 24px;
       font-size: var(--se-text-xs);
       cursor: pointer;
     }

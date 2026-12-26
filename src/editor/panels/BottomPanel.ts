@@ -40,6 +40,11 @@ class BottomPanel {
     return this.editor.selection.multiselected
   }
 
+  /** What was typed into a field so far is a step now, unless it was typed for the elements given. */
+  leaveFields (selected?: (Element | null)[]): void {
+    for (const preview of [this.strokeWidthPreview, this.opacityPreview]) { preview.leave(selected) }
+  }
+
   changeStrokeWidth (e: Event): void {
     let val = Number((e.target as HTMLInputElement).value)
     if (

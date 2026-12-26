@@ -17,6 +17,7 @@ const { decode64 } = SvgCanvas
 /** The slice of `Editor` that DocumentIO depends on. */
 export interface DocumentIOHost {
   svgCanvas: ISvgCanvas
+  showSaveWarning: boolean
   i18next: { t: (key: string, vars?: Record<string, unknown>) => string }
   updateCanvas (center?: boolean, newCtr?: { x: number; y: number }): void
   ready (cb: () => unknown): Promise<unknown>
@@ -36,9 +37,13 @@ export class DocumentIO {
    */
   loadSvgString (str: string, { noAlert }: { noAlert?: boolean | undefined } = {}): void {
     const host = this.#host
+    const { showSaveWarning } = host
     const success = host.svgCanvas.setSvgString(str) !== false
     if (success) {
+      // Loading is no edit, although it adds a step to the history.
+      host.showSaveWarning = showSaveWarning
       host.updateCanvas(false, undefined)
+      host.svgCanvas.runExtensions({ action: 'documentLoaded' })
       return
     }
     if (!noAlert) seAlert(host.i18next.t('notification.errorLoadingSVG'))

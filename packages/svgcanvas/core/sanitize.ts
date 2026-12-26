@@ -7,7 +7,7 @@
 
 import { getReverseNS, NS } from './namespaces.js'
 import { getHref, setHref } from './utilities.js'
-import { decodeCss, hasOnlyLocalUrls, readHrefIds } from './used-ids.js'
+import { decodeCss, hasOnlyLocalUrls, readHrefIds, splitDeclarations, withoutUrls } from './used-ids.js'
 import { warn } from '../common/logger.js'
 
 const REVERSE_NS = getReverseNS()
@@ -19,12 +19,25 @@ const MAX_DATA_ATTR_LEN = 4096
 // se:<name> / data-<name> restricted to a markup-safe name shape (#41).
 const SAFE_DATA_NAME = /^(?:se:[A-Za-z][\w-]*|data-[a-z][\w.:-]*)$/
 // CSS value constructs that fetch or script — never promote/keep these (#3, #42).
-const UNSAFE_STYLE_VALUE = /url\s*\(|expression\s*\(|image-set\s*\(|javascript:/i
+const UNSAFE_STYLE_VALUE = /expression\s*\(|image-set\s*\(|javascript:/i
+const ANY_URL = /url\s*\(/i
 const UNSAFE_IMPORT = /@import/i
 // Never needed in a reference inside the drawing. A harmless comment is dropped along with it.
 const UNSAFE_REFERENCE = /image-set\s*\(|\/\*/i
+// The attributes that take a reference to something in the drawing.
+const REFERENCE_ATTRS = ['clip-path', 'fill', 'filter', 'marker-end', 'marker-mid', 'marker-start', 'mask', 'stroke']
 /** Whether the CSS matches, as written or once its escapes are read the way browsers read them. */
 export const cssMatches = (pattern: RegExp, css: string): boolean => pattern.test(css) || pattern.test(decodeCss(css))
+
+/** Whether each reference in the CSS stays inside the drawing. Attributes, styles and `<style>` all ask this. */
+const hasSafeReferences = (css: string): boolean => hasOnlyLocalUrls(css) && !cssMatches(UNSAFE_REFERENCE, css)
+
+/**
+ * Whether the CSS of a style can stay. Anything that looks like a reference has to be one that
+ * {@link hasSafeReferences} read, so whatever is in doubt is refused.
+ */
+const isSafeStyle = (css: string): boolean => !cssMatches(UNSAFE_STYLE_VALUE, css) &&
+  (!cssMatches(ANY_URL, css) || (hasSafeReferences(css) && !cssMatches(ANY_URL, withoutUrls(css))))
 
 // Todo: Split out into core attributes, presentation attributes, etc. so consistent
 /**
@@ -215,8 +228,9 @@ export const sanitizeSvg = (node: Node): void => {
       const expectedNs: string | null | undefined = allowedAttrsNS ? allowedAttrsNS[attrLocalName] : undefined
       if (attrNsURI !== expectedNs && attrNsURI !== NS.XMLNS &&
        !(attrNsURI === NS.XMLNS && REVERSE_NS[attr.value])) {
-        // Special case: allow href attribute even without namespace if it's in the whitelist
-        const isHrefAttribute = (attrLocalName === 'href' && allowedAttrs.includes('href'))
+        // Special case: allow href attribute even without namespace if it's in the whitelist.
+        // In any other namespace it is no link.
+        const isHrefAttribute = attrLocalName === 'href' && !attrNsURI && allowedAttrs.includes('href')
         if (!isHrefAttribute) {
           // Bypassing the whitelist to allow se: prefix and data- attributes
           // We can add specific namespaces on demand for now.
@@ -235,21 +249,20 @@ export const sanitizeSvg = (node: Node): void => {
 
       // For the style attribute, rewrite it in terms of XML presentational attributes
       if (attrName === 'style') {
-        const props = attr.value.split(';')
-        let p = props.length
-        while (p--) {
-          const prop = props[p]
-          if (!prop) continue
+        // In order, because the last of two equal properties counts
+        for (const prop of splitDeclarations(attr.value)) {
           const colonIdx = prop.indexOf(':')
           const name = colonIdx >= 0 ? prop.slice(0, colonIdx) : prop
           const val = colonIdx >= 0 ? prop.slice(colonIdx + 1) : ''
-          const styleAttrName = (name || '').trim()
-          const styleAttrVal = (val || '').trim()
+          // CSS reads the name of a property in capitals too
+          const styleAttrName = name.trim().toLowerCase()
+          const styleAttrVal = val.trim()
           // Now check that this attribute is supported. Never promote a value
-          // carrying a CSS fetch/script construct — the downstream non-local
-          // reference scrub only covers a fixed set of paint properties (#42).
+          // carrying a CSS fetch/script construct (#42), nor a reference in a
+          // property that takes none.
           if (allowedAttrs.includes(styleAttrName)) {
-            if (cssMatches(UNSAFE_STYLE_VALUE, styleAttrVal)) {
+            const takesReference = REFERENCE_ATTRS.includes(styleAttrName)
+            if (!isSafeStyle(styleAttrVal) || (!takesReference && cssMatches(ANY_URL, styleAttrVal))) {
               warn(`unsafe style value for ${styleAttrName} in element ${elem.nodeName} is dropped: ${styleAttrVal}`, null, 'sanitize')
             } else {
               elem.setAttribute(styleAttrName, styleAttrVal)
@@ -260,10 +273,10 @@ export const sanitizeSvg = (node: Node): void => {
       }
     }
 
-    // If legacy xlink:href is present but href is missing, mirror it to href for modern browsers
+    // Browsers read a legacy xlink:href only where there is no href. So it becomes the href there, and goes otherwise.
     const xlinkHref = elem.getAttributeNS(NS.XLINK, 'href')
-    if (xlinkHref) {
-      elem.setAttribute('href', xlinkHref)
+    if (xlinkHref !== null) {
+      if (!elem.hasAttribute('href')) elem.setAttribute('href', xlinkHref)
       elem.removeAttributeNS(NS.XLINK, 'href')
     }
 
@@ -309,9 +322,9 @@ export const sanitizeSvg = (node: Node): void => {
     }
     // if the element has attributes pointing to a non-local reference,
     // need to remove the attribute
-    ;['clip-path', 'fill', 'filter', 'marker-end', 'marker-mid', 'marker-start', 'mask', 'stroke'].forEach((attr) => {
+    REFERENCE_ATTRS.forEach((attr) => {
       const val = elem.getAttribute(attr)
-      if (val && (!hasOnlyLocalUrls(val) || cssMatches(UNSAFE_REFERENCE, val))) {
+      if (val && !hasSafeReferences(val)) {
         elem.setAttribute(attr, '')
         warn(`attribute ${attr} in element ${elem.nodeName} with an unsafe or non-local reference (${val}) is removed: ${elem.outerHTML}`, null, 'sanitize')
         elem.removeAttribute(attr)
@@ -319,11 +332,11 @@ export const sanitizeSvg = (node: Node): void => {
     })
 
     // <style> CSS text is otherwise never inspected; neutralize a body that can
-    // exfiltrate or execute (@import / url() / expression() / javascript:),
+    // exfiltrate or execute (@import / url() to a file / expression() / javascript:),
     // preserving benign rules (#3).
     if (elem.nodeName === 'style') {
       const css = elem.textContent ?? ''
-      const isUnsafe = cssMatches(UNSAFE_STYLE_VALUE, css) || cssMatches(UNSAFE_IMPORT, css)
+      const isUnsafe = !isSafeStyle(css) || cssMatches(UNSAFE_IMPORT, css)
       if (isUnsafe) warn(`unsafe CSS in <style> is removed: ${css}`, null, 'sanitize')
       // What stays is exactly the text that was checked.
       elem.textContent = isUnsafe ? '' : css
@@ -389,19 +402,27 @@ const sanitizeForeignHtml = (elem: Element): void => {
 }
 
 /**
+ * The address in an `href`, as browsers read it: this is their own reader. An address without a scheme
+ * belongs to a page, and has that of a web page here.
+ * @returns null for one that browsers cannot read either
+ */
+const readAddress = (href: string): URL | null => {
+  try {
+    return new URL(href, 'https://page.invalid/')
+  } catch {
+    return null
+  }
+}
+
+/**
  * Whether an `<a>` href is safe to keep on foreignObject HTML content.
  * Fragment / absolute-path / relative hrefs and scheme-less values pass; otherwise
  * only the {@link FOREIGN_HREF_SCHEMES} (http/https) are allowed — `javascript:`,
  * `data:`, etc. are rejected. Exported so the editor's pre-injection `serialize`
  * pass can mirror the sanitizer rather than duplicate the rule.
  */
-export const isSafeForeignHref = (href: string): boolean => {
-  const v = href.trim()
-  if (v.startsWith('#') || v.startsWith('/') || v.startsWith('./') || v.startsWith('../')) return true
-  const m = /^([a-z][a-z0-9+.-]*:)/i.exec(v)
-  if (!m) return true // scheme-less relative
-  return FOREIGN_HREF_SCHEMES.has((m[1] ?? '').toLowerCase())
-}
+export const isSafeForeignHref = (href: string): boolean =>
+  FOREIGN_HREF_SCHEMES.has(readAddress(href)?.protocol ?? '')
 
 /**
  * Whether an `<image>` href is safe to load. Allows a local fragment, an
@@ -410,12 +431,10 @@ export const isSafeForeignHref = (href: string): boolean => {
  * non-http schemes that turn an opened/pasted SVG into an SSRF/exfil vector (#2).
  */
 export const isSafeImageHref = (href: string): boolean => {
-  const v = href.trim()
-  if (v.startsWith('#')) return true
-  if (/^https?:\/\//i.test(v)) return true
-  if (/^data:image\/(?:png|jpe?g|gif|webp|svg\+xml|bmp|avif|x-icon|vnd\.microsoft\.icon);/i.test(v)) return true
-  // A scheme-less value (no "scheme:") is a same-origin relative reference — allow.
-  return !/^[a-z][a-z0-9+.-]*:/i.test(v)
+  const address = readAddress(href)
+  if (!address) return false
+  return FOREIGN_HREF_SCHEMES.has(address.protocol) || (address.protocol === 'data:' &&
+    /^image\/(?:png|jpe?g|gif|webp|svg\+xml|bmp|avif|x-icon|vnd\.microsoft\.icon);/i.test(address.pathname))
 }
 
 /**

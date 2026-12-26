@@ -19,6 +19,13 @@ interface BlurPreviewSnapshot {
 let blurPreview: BlurPreviewSnapshot | null = null
 
 /**
+* Whether a value is being typed into a field: a blur, or an attribute. A change that is open can also be a
+* turn by the grip.
+*/
+export const isValueTyped = (canvas: ISvgCanvas): boolean =>
+  blurPreview !== null || (canvas.undoMgr.isChangeOpen() && canvas.getCurrentMode() !== 'rotate')
+
+/**
 * @function module:blur.init
 */
 export const init = (canvas: ISvgCanvas): void => {

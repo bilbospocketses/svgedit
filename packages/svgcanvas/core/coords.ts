@@ -8,10 +8,10 @@
 import { warn } from '../common/logger.js'
 
 import {
-  snapToGrid,
   assignAttributes,
   getBBox,
   getHref,
+  getHrefElem,
   getRefElem,
   getShownValue,
   findDefs
@@ -21,7 +21,8 @@ import {
   transformListToTransform,
   matrixMultiply,
   transformBox,
-  getTransformList
+  getTransformList,
+  tidyMatrix
 } from './math.js'
 import { convertToNum } from './units.js'
 import { getPathDataReadonly } from './path-data.js'
@@ -85,9 +86,9 @@ const flipBoxCoordinate = (value: string | null | undefined): string | null => {
   return Number.isNaN(num) ? str : String(1 - num)
 }
 
-/** `initial` is what the attribute means when neither the gradient nor an href sets it. */
+/** `initial` is what the attribute means when the gradient does not set it. */
 const flipAttributeInBoxUnits = (elem: Element, attr: string, initial?: string): void => {
-  const value = elem.getAttribute(attr) ?? (getHref(elem) ? undefined : initial)
+  const value = elem.getAttribute(attr) ?? initial
   if (value === null || value === undefined) return
 
   const flipped = flipBoxCoordinate(value)
@@ -127,11 +128,21 @@ const remapEllipse = (r1: number, r2: number, angle: number, m: SVGMatrix): { r1
   }
 }
 
+/** An attribute of a gradient, or of the first one that has it along the hrefs. */
+const getGradientAttribute = (gradient: Element, name: string): string | null => {
+  const seen = new Set<Element>()
+  for (let grad: Element | null = gradient; grad && !seen.has(grad); grad = getHrefElem(grad)) {
+    if (grad.hasAttribute(name)) return grad.getAttribute(name)
+    seen.add(grad)
+  }
+  return null
+}
+
 /**
  * Whether {@link remapElement} can mirror the element's fill and stroke along with its
- * geometry. It copies a box-relative gradient with flipped ends; patterns, user-space
- * gradients, gradients with a transform or an href, and paint that does not come from the
- * element's own attribute only follow the element's transform.
+ * geometry. It gives the element a mirrored copy of a box-relative gradient; patterns, user-space
+ * gradients, and paint that does not come from the element's own attribute only follow the
+ * element's transform.
  */
 export const canMirrorPaint = (elem: Element): boolean =>
   ['fill', 'stroke'].every(type => {
@@ -140,33 +151,62 @@ export const canMirrorPaint = (elem: Element): boolean =>
       getRefElem(elem.getAttribute(type)) === paint &&
       !(elem as SVGElement).style.getPropertyValue(type) &&
       ['linearGradient', 'radialGradient'].includes(paint.tagName) &&
-      paint.getAttribute('gradientUnits') !== 'userSpaceOnUse' &&
-      !paint.hasAttribute('gradientTransform') &&
-      !getHref(paint)
+      getGradientAttribute(paint, 'gradientUnits') !== 'userSpaceOnUse'
     )
   })
 
+/** The font size of an element in pixels, as set by itself or by what is around it. */
+const getFontSize = (elem: Element): number =>
+  Number(elem.getAttribute('font-size')) || parseFloat(window.getComputedStyle(elem).fontSize)
+
 /**
- * Applies coordinate changes to an element based on the given matrix.
- * Pass `snap: false` to keep the exact result while grid snapping is on.
+ * The numbers in an `x` or `y`, which can give each letter of a text its own place. Units of the font depend
+ * on the font of this very element, so the browser has to say what they come to. It may not read all units
+ * there, and draws the letters without the places then: those have no number.
  */
-export const remapElement = (selected: Element, changes: RemapChanges, m: SVGMatrix, snap = true): void => {
+export const readPositions = (elem: Element, attr: 'x' | 'y'): number[] => {
+  const values = (elem.getAttribute(attr) ?? '').split(/[\s,]+/).filter(Boolean)
+  const lengths = (elem as Partial<SVGTextPositioningElement>)[attr]?.baseVal
+  if (!lengths || !values.some(value => /[a-z]$/i.test(value))) return values.map(value => convertToNum(attr, value))
+  return Array.from({ length: lengths.numberOfItems }, (_, i) =>
+    values[i]?.endsWith('%') ? convertToNum(attr, values[i]) : lengths.getItem(i).value)
+}
+
+/** The units that hang on the font size of the element itself. Those of the root, as rem, do not grow with it. */
+const FONT_UNITS = new Set(['em', 'ex', 'cap', 'ch', 'ic', 'lh'])
+
+/** The lengths in a `dx` or `dy` times a factor. Those in a unit of the font grow with its size by themselves. */
+const scaleLengths = (lengths: string, factor: number): string =>
+  lengths.replace(/([+-]?(?:\d+\.?\d*|\.\d+)(?:e[+-]?\d+)?)([a-z%]*)/gi, (length, value: string, unit: string) =>
+    FONT_UNITS.has(unit.toLowerCase()) ? length : `${Number(value) * factor}${unit}`)
+
+/** Shapes whose own attributes can hold their mirror image. */
+const MIRRORABLE_SHAPES = new Set(['path', 'rect', 'circle', 'ellipse', 'line', 'polygon', 'polyline'])
+
+/** Shapes that draw markers. */
+const MARKER_SHAPES = new Set(['path', 'line', 'polygon', 'polyline'])
+
+/**
+ * Whether new geometry alone gives the element's mirror image. A clip path, a mask, a filter, markers
+ * and the start of a dash pattern would keep the side they are on.
+ */
+export const canMirrorGeometry = (elem: Element): boolean => {
+  const shows = (name: string): boolean => !['', 'none'].includes(getShownValue(elem, name))
+  return MIRRORABLE_SHAPES.has(elem.tagName) && canMirrorPaint(elem) &&
+    !['clip-path', 'mask', 'filter'].some(shows) &&
+    !(MARKER_SHAPES.has(elem.tagName) && ['marker-start', 'marker-mid', 'marker-end'].some(shows)) &&
+    !(shows('stroke-dasharray') && shows('stroke'))
+}
+
+/** Applies coordinate changes to an element based on the given matrix. */
+export const remapElement = (selected: Element, changes: RemapChanges, matrix: SVGMatrix): void => {
+  // Float noise is no tilt and no change of size
+  const m = tidyMatrix(matrix)
   const remap = (x: number, y: number) => transformPoint(x, y, m)
   const scalew = (w: number): number => m.a * w
   const scaleh = (h: number): number => m.d * h
-  const doSnapping: boolean = snap &&
-    Boolean(svgCanvas.getGridSnapping?.()) &&
-    (selected?.parentNode as Element | null)?.parentNode instanceof Element &&
-    (selected?.parentNode?.parentNode as Element | null)?.localName === 'svg'
 
   const finishUp = (): void => {
-    if (doSnapping) {
-      for (const [attr, value] of Object.entries(changes)) {
-        if (typeof value === 'number') {
-          changes[attr] = snapToGrid(value)
-        }
-      }
-    }
     assignAttributes(selected, changes as Record<string, string | number>, 1000, true)
   }
 
@@ -182,10 +222,19 @@ export const remapElement = (selected: Element, changes: RemapChanges, m: SVGMat
       if (!['lineargradient', 'radialgradient'].includes(tagName)) return
 
       // userSpaceOnUse gradients do not need object-bounding-box correction.
-      if (grad.getAttribute('gradientUnits') === 'userSpaceOnUse') return
+      if (getGradientAttribute(grad, 'gradientUnits') === 'userSpaceOnUse') return
 
       const newgrad = grad.cloneNode(true) as Element
-      if (m.a < 0) {
+      // Its own ends are not where it runs when it has a transform, nor all there is to it with an href
+      const flipsTransform = grad.hasAttribute('gradientTransform') || Boolean(getHref(grad))
+      if (flipsTransform) {
+        const mirror = `matrix(${m.a < 0 ? -1 : 1},0,0,${m.d < 0 ? -1 : 1},${m.a < 0 ? 1 : 0},${m.d < 0 ? 1 : 0})`
+        const before = getGradientAttribute(grad, 'gradientTransform') ?? ''
+        newgrad.setAttribute('gradientTransform', before.startsWith(mirror)
+          ? before.slice(mirror.length).trim()
+          : `${mirror} ${before}`.trim())
+      }
+      if (m.a < 0 && !flipsTransform) {
         // Flip x
         if (tagName === 'lineargradient') {
           flipAttributeInBoxUnits(newgrad, 'x1', '0%')
@@ -196,7 +245,7 @@ export const remapElement = (selected: Element, changes: RemapChanges, m: SVGMat
         }
       }
 
-      if (m.d < 0) {
+      if (m.d < 0 && !flipsTransform) {
         // Flip y
         if (tagName === 'lineargradient') {
           flipAttributeInBoxUnits(newgrad, 'y1', '0%')
@@ -287,65 +336,68 @@ export const remapElement = (selected: Element, changes: RemapChanges, m: SVGMat
       break
     }
     case 'text': {
-      const rawX = changes.x ?? 0
-      const rawY = changes.y ?? 0
-      const pt = remap(rawX, rawY)
-      changes.x = pt.x
-      changes.y = pt.y
-
-      // Scale font-size
-      let fontSize = selected.getAttribute('font-size')
-      if (!fontSize) {
-        // If not directly set, try computed style
-        fontSize = window.getComputedStyle(selected).fontSize
-      }
-      const fontSizeNum = parseFloat(fontSize)
-      if (!isNaN(fontSizeNum)) {
-        // Assume uniform scaling and use m.a
-        changes['font-size'] = fontSizeNum * Math.abs(m.a)
+      const isTilted = m.b !== 0 || m.c !== 0
+      /** The new `x` and `y` of an element that gives its letters these places, inside one at the parent's place. */
+      const remapPlaces = (xs: number[], ys: number[], parentX: number, parentY: number): Record<string, string> => {
+        // A letter without a y of its own stands as high as the one before it
+        const points = Array.from({ length: Math.max(xs.length, ys.length) }, (_, i) =>
+          remap(xs[i] ?? xs.at(-1) ?? parentX, ys[i] ?? ys.at(-1) ?? parentY))
+        const places: Record<string, string> = {}
+        for (const [axis, list] of [['x', xs], ['y', ys]] as const) {
+          // Under a rotated or skewed matrix, x depends on y and the other way round, so each letter needs both
+          const moved = isTilted ? points : points.slice(0, list.length)
+          if (moved.length) places[axis] = moved.map(point => point[axis]).join(' ')
+        }
+        return places
       }
 
-      finishUp()
+      // A text that places each of its letters has a list, which the number in `changes` cannot tell
+      const [xs, ys] = (['x', 'y'] as const).map((axis) => {
+        const list = readPositions(selected, axis)
+        return list.length > 1 ? list : [changes[axis] ?? 0]
+      }) as [number[], number[]]
+      for (const [axis, places] of Object.entries(remapPlaces(xs, ys, 0, 0))) {
+        changes[axis] = places.includes(' ') ? places : Number(places)
+      }
+      /** The new `dx` and `dy` of an element that has them. */
+      const growDistances = (elem: Element): Record<string, string> => {
+        const distances: Record<string, string> = {}
+        for (const [attr, factor] of [['dx', Math.hypot(m.a, m.b)], ['dy', Math.hypot(m.c, m.d)]] as const) {
+          const lengths = elem.getAttribute(attr)
+          if (lengths && factor !== 1) distances[attr] = scaleLengths(lengths, factor)
+        }
+        return distances
+      }
+      // Assume uniform scaling and use m.a
+      const growth = Math.abs(m.a)
+      const growFont = (elem: Element): Record<string, number> => {
+        const size = getFontSize(elem)
+        return growth === 1 || isNaN(size) ? {} : { 'font-size': size * growth }
+      }
+      Object.assign(changes, growDistances(selected), growFont(selected))
 
-      // Handle child 'tspan' elements
-      const childNodes = selected.childNodes
-      for (let i = 0; i < childNodes.length; i++) {
-        const child = childNodes[i] as Element
-        if (child.nodeType === 1 && child.tagName === 'tspan') {
-          const childChanges: RemapChanges = {}
-          const hasX = child.hasAttribute('x')
-          const hasY = child.hasAttribute('y')
-          // Remap the tspan's own point through the full matrix, falling back to
-          // the parent text's raw coord for an axis the tspan does not set. Both
-          // axes must pass through remap together: under a rotated/skewed matrix
-          // the x output depends on y (and vice versa), so the previous code that
-          // mixed a raw coord with the parent's already-remapped coord was wrong.
-          if (hasX || hasY) {
-            const childX = hasX ? convertToNum('x', child.getAttribute('x') ?? '0') : rawX
-            const childY = hasY ? convertToNum('y', child.getAttribute('y') ?? '0') : rawY
-            const childPt = remap(childX, childY)
-            if (hasX) {
-              childChanges.x = childPt.x
+      // Read every part before anything is written: a size in em or percent depends on that of the text around it
+      const parts: Array<{ part: Element, attrs: Record<string, string | number> }> = []
+      const readParts = (parent: Element, parentX: number, parentY: number): void => {
+        for (const child of parent.children) {
+          if (child.tagName !== 'tspan' && child.tagName !== 'a') continue
+          // Only a tspan has places. A part without a font size of its own follows what is around it.
+          const [xs, ys] = child.tagName === 'tspan' ? [readPositions(child, 'x'), readPositions(child, 'y')] : [[], []]
+          parts.push({
+            part: child,
+            attrs: {
+              ...remapPlaces(xs, ys, parentX, parentY),
+              ...growDistances(child),
+              ...(child.hasAttribute('font-size') ? growFont(child) : {})
             }
-            if (hasY) {
-              childChanges.y = childPt.y
-            }
-          }
-
-          let tspanFS = child.getAttribute('font-size')
-          if (!tspanFS) {
-            tspanFS = window.getComputedStyle(child).fontSize
-          }
-          const tspanFSNum = parseFloat(tspanFS)
-          if (!isNaN(tspanFSNum)) {
-            childChanges['font-size'] = tspanFSNum * Math.abs(m.a)
-          }
-
-          if (hasX || hasY || childChanges['font-size'] !== undefined) {
-            assignAttributes(child, childChanges as Record<string, string | number>, 1000, true)
-          }
+          })
+          readParts(child, xs[0] ?? parentX, ys[0] ?? parentY)
         }
       }
+      readParts(selected, xs[0] ?? 0, ys[0] ?? 0)
+
+      finishUp()
+      for (const { part, attrs } of parts) assignAttributes(part, attrs, 1000, true)
       break
     }
     case 'tspan': {
@@ -353,15 +405,9 @@ export const remapElement = (selected: Element, changes: RemapChanges, m: SVGMat
       changes.x = pt.x
       changes.y = pt.y
 
-      // Handle tspan font-size scaling
-      let tspanFS = selected.getAttribute('font-size')
-      if (!tspanFS) {
-        tspanFS = window.getComputedStyle(selected).fontSize
-      }
-      const tspanFSNum = parseFloat(tspanFS)
-      if (!isNaN(tspanFSNum)) {
-        changes['font-size'] = tspanFSNum * Math.abs(m.a)
-      }
+      const growth = Math.abs(m.a)
+      const fontSize = getFontSize(selected)
+      if (growth !== 1 && !isNaN(fontSize)) changes['font-size'] = fontSize * growth
 
       finishUp()
       break
@@ -476,7 +522,8 @@ export const remapElement = (selected: Element, changes: RemapChanges, m: SVGMat
           seg.y2 = pt2.y
         }
         if (type === 10 || type === 11) {
-          if (isTilted) {
+          const isArcTilted = (seg.angle ?? 0) % 180 !== 0
+          if (isTilted || (isArcTilted && Math.abs(m.a) !== Math.abs(m.d))) {
             Object.assign(seg, remapEllipse(seg.r1 ?? 0, seg.r2 ?? 0, seg.angle ?? 0, m))
           } else {
             seg.r1 = Math.abs(scalew(seg.r1 ?? 0))

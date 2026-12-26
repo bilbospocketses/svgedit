@@ -153,6 +153,7 @@ export async function initEditor (editor: Editor): Promise<void> {
   editor.svgCanvas.bind('selected', editor.selectedChanged.bind(editor))
   editor.svgCanvas.bind('transition', editor.elementTransition.bind(editor))
   editor.svgCanvas.bind('changed', editor.elementChanged.bind(editor))
+  editor.svgCanvas.bind('historychanged', editor.historyChanged.bind(editor))
   editor.svgCanvas.bind('exported', editor.exportHandler.bind(editor))
   editor.svgCanvas.bind('exportedPDF', editor.exportManager.handleExportedPDF.bind(editor.exportManager))
   editor.svgCanvas.bind('zoomed', editor.zoomChanged.bind(editor))
@@ -214,12 +215,13 @@ export async function initEditor (editor: Editor): Promise<void> {
     editor.svgCanvas.setSegType(Number(typedDetail<SeChangeDetail>(evt).value))
   })
 
-  const addListenerMulti = (element: HTMLElement, eventNames: string, listener: EventListener) => {
-    eventNames.split(' ').forEach((eventName) => element.addEventListener(eventName, listener, false))
-  }
-
-  addListenerMulti($id('text') as HTMLElement, 'keyup input', (evt: Event) => {
+  $id('text')?.addEventListener('input', (evt: Event) => {
     editor.svgCanvas.setTextContent((evt.currentTarget as HTMLInputElement).value)
+  })
+  // Keys that type nothing only move the cursor.
+  $id('text')?.addEventListener('keyup', () => {
+    editor.svgCanvas.textActions.init()
+    editor.svgCanvas.textActions.setCursor()
   })
 
   $id('link_url')?.addEventListener('change', (evt) => {
@@ -287,6 +289,17 @@ export async function initEditor (editor: Editor): Promise<void> {
     }
     panning = false
   })
+
+  // A press can begin to drag the very shape that a number is being typed for. So the number is a step of
+  // its own first: this runs on the way down, before the canvas hears of the press.
+  editor.workarea.addEventListener('mousedown', () => {
+    editor.topPanel.leaveFields()
+    editor.bottomPanel.leaveFields()
+  }, true)
+
+  // The keyboard stays in the field during that drag. A key typed there ends the drag first, before the
+  // field hears of it: what the field still tells after the release would undo the drag.
+  editor.$container.addEventListener('input', () => { editor.svgCanvas.finishDrag() }, true)
 
   // Allows quick change to the select mode while panning mode is active
   editor.workarea.addEventListener('dblclick', (_evt) => {

@@ -37,6 +37,9 @@ Extensions run functions when certain events fire. See the `vars` parameter of
 extension events, and `ExtensionStatus` for the values the corresponding
 extension methods return. See [ExtensionDocs](ExtensionDocs.md).
 
+`documentLoaded` comes without `vars` each time another drawing has been loaded, by Open or by a
+script. Apply Changes in the source dialog is an edit and does not send it.
+
 ## Canvas events
 
 Canvas events are observed with `canvas.bind(eventName, callback)` and fired
@@ -52,3 +55,8 @@ The events currently fired by the canvas (grep `call('…')` under
 `unsetnonce`, `extension_added`, `beforeClear`, `afterClear`, and
 `elementRenamed`. These mostly matter when working with the canvas directly or
 developing svgedit itself.
+
+`historychanged` comes without data each time a step is added to the undo history or
+typing adds to one, and after each undo and redo. The editor marks the drawing as changed
+on it, so an action that records its step needs no `changed` event for that. It is not
+sent on to a host page.

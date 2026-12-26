@@ -1,10 +1,9 @@
 import { test, expect } from './fixtures.js'
 import { visitAndApproveStorage } from './helpers.js'
 import {
-  distance, drag, expectDrawn, flip, load, mirror, outlines, redo, select, shift, undo, visualCenter
+  distance, drag, expectDrawn, flip, keepPixels, load, mirror, outlines, pixelsOff, redo, select, shift, undo, visualCenter
 } from './outlines.js'
-import type { Axis, Outline, Point } from './outlines.js'
-import type { Page } from '@playwright/test'
+import type { Outline, Point } from './outlines.js'
 
 const PIXEL = 'data:image/svg+xml;utf8,' + encodeURIComponent(
   '<svg xmlns="http://www.w3.org/2000/svg" width="10" height="6"><path d="M0,0H10L0,6z" fill="red"/></svg>'
@@ -55,58 +54,6 @@ const EFFECTS = `
     <stop offset="0" stop-color="#ff0000"/><stop offset="1" stop-color="#00ff00"/></linearGradient>
   <pattern id="pattern" patternUnits="userSpaceOnUse" x="50" y="50" width="200" height="200">
     <path d="M50,50H150L50,96z" fill="#ff0000"/></pattern>`
-
-/** Renders the drawing, mirrored first if asked to, and keeps its pixels in the page under a name. */
-async function keepPixels (page: Page, name: string, flipped?: { axis: Axis, center: Point }) {
-  await page.evaluate(async ({ name, flipped }) => {
-    const svg = window.svgEditor.svgCanvas.getSvgContent().cloneNode(true) as SVGSVGElement
-    for (const attribute of ['x', 'y']) svg.removeAttribute(attribute)
-    for (const [attribute, value] of Object.entries({ width: '640', height: '480', viewBox: '0 0 640 480' })) {
-      svg.setAttribute(attribute, value)
-    }
-    if (flipped) {
-      const [x, y] = flipped.center
-      const around = document.createElementNS('http://www.w3.org/2000/svg', 'g')
-      around.setAttribute('transform', flipped.axis === 'h' ? `matrix(-1 0 0 1 ${2 * x} 0)` : `matrix(1 0 0 -1 0 ${2 * y})`)
-      const layer = svg.querySelector('g.layer')!
-      layer.replaceWith(around)
-      around.append(layer)
-    }
-    const image = new Image()
-    image.src = 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(new XMLSerializer().serializeToString(svg))
-    await image.decode()
-    const canvas = document.createElement('canvas')
-    canvas.width = 640
-    canvas.height = 480
-    const context = canvas.getContext('2d')!
-    context.fillStyle = '#ffffff'
-    context.fillRect(0, 0, 640, 480)
-    context.drawImage(image, 0, 0)
-    const kept = (window as unknown as { keptPixels?: Record<string, Uint8ClampedArray> })
-    kept.keptPixels = { ...kept.keptPixels, [name]: context.getImageData(0, 0, 640, 480).data }
-  }, { name, flipped })
-}
-
-/** How many pixels of the drawing have no pixel like them within one pixel of the same place in the kept one. */
-async function pixelsOff (page: Page, name: string): Promise<number> {
-  await keepPixels(page, 'now')
-  return page.evaluate((name) => {
-    const { keptPixels } = window as unknown as { keptPixels: Record<string, Uint8ClampedArray> }
-    const count = (from: Uint8ClampedArray, to: Uint8ClampedArray) => {
-      const alike = (a: number, b: number) => [0, 1, 2].every(i => Math.abs(from[a + i]! - to[b + i]!) <= 40)
-      let off = 0
-      for (let y = 1; y < 479; y++) {
-        for (let x = 1; x < 639; x++) {
-          const at = (y * 640 + x) * 4
-          if (alike(at, at)) continue
-          if (![-641, -640, -639, -1, 1, 639, 640, 641].some(step => alike(at, at + step * 4))) off++
-        }
-      }
-      return off
-    }
-    return count(keptPixels.now!, keptPixels[name]!) + count(keptPixels[name]!, keptPixels.now!)
-  }, name)
-}
 
 test.describe('Flip buttons', () => {
   test.beforeEach(async ({ page }) => {

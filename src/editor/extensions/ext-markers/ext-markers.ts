@@ -28,6 +28,7 @@
 import { getSvgEditor } from '../../svgEditorInstance.js'
 import { getUsedIds } from '@svgedit/svgcanvas/core/used-ids.js'
 import { isSafeDomId } from '@svgedit/svgcanvas/core/validators.js'
+import type { BatchCommand as UndoStep, Command } from '@svgedit/svgcanvas/core/history.js'
 
 const name = 'markers'
 
@@ -40,6 +41,7 @@ export default {
     const { $id, addSVGElementsFromJson: addElem } = svgCanvas
     const mtypes = ['start', 'mid', 'end']
     const markerElems = ['line', 'path', 'polyline', 'polygon']
+    const withMarkers = mtypes.map((pos) => `[marker-${pos}]`).join()
 
     // note - to add additional marker types add them below with a unique id
     // and add the associated icon(s) to marker-icons.svg
@@ -71,17 +73,20 @@ export default {
     const getLinked = (elem: Element, attr: string) => svgCanvas.getRefElem(elem.getAttribute(attr))
 
     /**
-     * Whether nothing in the drawing but this line refers to the marker. With `attr`, the line may
-     * do so in that attribute only, and not at another of its ends.
+     * Whether something other than this line draws the marker. It runs for each line that gets a new
+     * color, so it reads only what can draw one, and reads that in full only if it may name this one.
      */
-    const isUsedOnlyBy = (line: Element, marker: Element, attr?: string): boolean => {
+    const isDrawnElsewhere = (line: Element, marker: Element): boolean => {
+      const { id } = marker
+      const mayName = (value: string | null): boolean => value !== null && (value.includes(id) || /[\\%]/.test(value))
       const content = svgCanvas.getSvgContent()
-      if ([content, ...content.querySelectorAll('*')].some((user) =>
-        user !== line && !marker.contains(user) && getUsedIds(user).includes(marker.id))) return false
-      if (!attr) return true
-      const rest = line.cloneNode() as Element
-      rest.removeAttribute(attr)
-      return !getUsedIds(rest).includes(marker.id)
+      for (const user of [content, ...content.querySelectorAll(`${withMarkers},[style],style`)]) {
+        if (user === line) continue
+        if (user.localName !== 'style' && !mayName(user.getAttribute('style')) &&
+          !mtypes.some((pos) => mayName(user.getAttribute('marker-' + pos)))) continue
+        if (!marker.contains(user) && getUsedIds(user).includes(id)) return true
+      }
+      return false
     }
 
     /** Whether the id is one that {@link getFreeMarkerId} gives to a marker of this line. */
@@ -92,17 +97,35 @@ export default {
       return rest === line.id || (rest.endsWith(`_${line.id}`) && /^\d+$/.test(rest.slice(0, -line.id.length - 1)))
     }
 
+    /** Whether the marker is one made for this line, at any of its ends. */
+    const isMadeFor = (marker: Element, line: Element): boolean => mtypes.some((pos) => isNamedFor(marker.id, pos, line))
+
     /**
      * An id for a new marker of the line that nothing has: no element in the drawing, and no removed
      * def that undo can bring back. It always ends in the line's id, which is how
-     * {@link updateReferences} knows the line's own marker.
+     * {@link isNamedFor} knows the line's own marker.
      */
     const getFreeMarkerId = (pos: string, line: Element): string => {
-      const removed = new Set(Object.values(svgCanvas.removedElements)
-        .flatMap((def) => [def, ...def.querySelectorAll('[id]')].map(({ id }) => id)))
       let id = `mkr_${pos}_${line.id}`
-      for (let n = 2; removed.has(id) || svgCanvas.getElement(id); n++) id = `mkr_${pos}_${n}_${line.id}`
+      for (let n = 2; svgCanvas.removedIds.has(id) || svgCanvas.getElement(id); n++) id = `mkr_${pos}_${n}_${line.id}`
       return id
+    }
+
+    /**
+     * Gives the line a marker of its own, within the undo step. `make` gets the id for it. Without
+     * `make`, the line has none afterwards. The old marker stays, because a copy of the line that is
+     * still to be pasted names it. A save drops it once nothing uses it.
+     */
+    const giveOwnMarker = (line: Element, pos: string, step: UndoStep, make: ((id: string) => Element | undefined) | null) => {
+      const attr = 'marker-' + pos
+      const oldValue = line.getAttribute(attr)
+      const id = getFreeMarkerId(pos, line)
+      if (make) { line.setAttribute(attr, 'url(#' + id + ')') } else { line.removeAttribute(attr) }
+      if (oldValue !== line.getAttribute(attr)) {
+        step.addSubCommand(new ChangeElementCommand(line, { [attr]: oldValue }))
+      }
+      const marker = make?.(id)
+      if (marker) { step.addSubCommand(new InsertElementCommand(marker)) }
     }
 
     /**
@@ -156,9 +179,7 @@ export default {
       })
 
       const mel = addElem(markerTypes[seType] as { element: string; attr: Record<string, string | number> })
-      const fillcolor = (seType.slice(-2) === '_o')
-        ? 'none'
-        : color
+      const fillcolor = isOpenType(seType) ? 'none' : color
 
       mel.setAttribute('fill', fillcolor ?? '')
       mel.setAttribute('stroke', color ?? '')
@@ -220,36 +241,12 @@ export default {
     const setMarker = (pos: string, markerType: string) => {
       const selElems = svgCanvas.getSelectedElements()
       if (selElems.length === 0) return
-      const markerName = 'marker-' + pos
       const el = selElems[0]
       if (!el) return
       const val = markerType === '' ? 'nomarker' : markerType
       if (val !== 'nomarker' && el.id && !isSafeDomId(el.id)) { return }
-      const oldValue = el.getAttribute(markerName)
       const batchCmd = new BatchCommand('Change marker')
-      const steps = []
-      // Only a marker made for this line goes, and only when nothing else has come to use it.
-      const old = getLinked(el, markerName)
-      const own = old?.tagName === 'marker' && isNamedFor(old.id, pos, el) && isUsedOnlyBy(el, old, markerName)
-        ? old
-        : null
-      if (own) {
-        steps.push(new RemoveElementCommand(own, own.nextSibling, own.parentNode!))
-        own.remove()
-      }
-      if (val === 'nomarker') {
-        el.removeAttribute(markerName)
-      } else {
-        const id = own ? own.id : getFreeMarkerId(pos, el)
-        const marker = addMarker(id, val)
-        if (marker) { steps.push(new InsertElementCommand(marker)) }
-        el.setAttribute(markerName, 'url(#' + id + ')')
-      }
-      // Undo runs backwards, so the line gets its old value once the old marker is back.
-      if (oldValue !== el.getAttribute(markerName)) {
-        batchCmd.addSubCommand(new ChangeElementCommand(el, { [markerName]: oldValue }))
-      }
-      steps.forEach((step) => { batchCmd.addSubCommand(step) })
+      giveOwnMarker(el, pos, batchCmd, val === 'nomarker' ? null : (id) => addMarker(id, val))
       if (!batchCmd.isEmpty()) { svgCanvas.addCommandToHistory(batchCmd) }
       if (el.tagName === 'line' && pos === 'mid') {
         convertline(el)
@@ -257,44 +254,98 @@ export default {
       svgCanvas.call('changed', selElems)
     }
 
-    /**
-     * Called when the main system modifies an object. This routine changes
-     *   the associated markers to be the same color.
-    */
-    const colorChanged = (elem: Element) => {
-      const color = elem.getAttribute('stroke')
+    /** Whether only the outline of this kind of marker is drawn. */
+    const isOpenType = (seType: string | null): boolean => Boolean(seType?.endsWith('_o'))
 
-      mtypes.forEach((pos) => {
-        const marker = getLinked(elem, 'marker-' + pos)
-        if (!marker) { return }
-        if (!marker.getAttribute('se_type')) { return } // not created by this extension
-        const ch = marker.lastElementChild
-        if (!ch) { return }
-        const curfill = ch.getAttribute('fill')
-        const curstroke = ch.getAttribute('stroke')
-        if (curfill && curfill !== 'none') { ch.setAttribute('fill', color ?? '') }
-        if (curstroke && curstroke !== 'none') { ch.setAttribute('stroke', color ?? '') }
-      })
+    /**
+     * The names of the attributes of a marker's shape that have the color of its line. The kind of marker
+     * tells them, and not their value: a line without a color leaves none in them. A save drops an outline
+     * without a color, and only its width still shows that the shape has one.
+     */
+    const coloredAttrs = (marker: Element): string[] => {
+      const shape = marker.lastElementChild
+      return (isOpenType(marker.getAttribute('se_type')) ? ['stroke'] : ['fill', 'stroke'])
+        .filter((name) => shape?.hasAttribute(name) || (name === 'stroke' && shape?.hasAttribute('stroke-width')))
+    }
+
+    const setColors = (marker: Element, attrs: string[], color: string): void => {
+      attrs.forEach((name) => { marker.lastElementChild!.setAttribute(name, color) })
+    }
+
+    /** The paint of a marker's shape from before its line, which had no color attribute, got one. */
+    const bare = new WeakMap<Element, Map<string, string | null>>()
+
+    /** Remembers that paint. Only then has the outline no value: a line set to no color leaves `none` in it. */
+    const keepBare = (marker: Element): void => {
+      const shape = marker.lastElementChild!
+      if (shape.getAttribute('stroke')) { return }
+      bare.set(marker, new Map(coloredAttrs(marker).map((name) => [name, shape.getAttribute(name)])))
     }
 
     /**
-    * Called when the main system creates or modifies an object.
-    * Its primary purpose is to create new markers for cloned objects.
-    */
-    const updateReferences = (el: Element) => {
-      const selElems = svgCanvas.getSelectedElements()
-      mtypes.forEach((pos) => {
-        const markerName = 'marker-' + pos
-        const marker = getLinked(el, markerName)
-        if (!marker || !marker.getAttribute('se_type')) { return } // not created by this extension
-        if (!marker.id.endsWith(el.id)) {
-          if (el.id && !isSafeDomId(el.id)) { return }
-          const newMarkerId = 'mkr_' + pos + '_' + el.id
-          addMarker(newMarkerId, marker.getAttribute('se_type')!)
-          svgCanvas.changeSelectedAttribute(markerName, 'url(#' + newMarkerId + ')')
-          svgCanvas.call('changed', selElems)
-        }
+     * Undo has taken the color attribute from the line, so its marker gets that paint back. Without such
+     * paint it stays as it is: the line has only moved, or a save dropped the attribute of a line without a color.
+     */
+    const restoreBare = (marker: Element): void => {
+      const shape = marker.lastElementChild!
+      bare.get(marker)?.forEach((value, name) => {
+        if (value === null) { shape.removeAttribute(name) } else { shape.setAttribute(name, value) }
       })
+      bare.delete(marker)
+    }
+
+    /**
+     * Gives the line's markers its color. Only a marker of its own changes: with an undo step to add
+     * it to, the line gets a copy in place of a marker that is made for another line, or that another
+     * line uses too. A line whose id no marker can be named after gets no copy.
+     */
+    const updateMarkers = (line: Element, step?: UndoStep) => {
+      const canName = isSafeDomId(line.id)
+      const color = line.getAttribute('stroke')
+      mtypes.forEach((pos) => {
+        const marker = getLinked(line, 'marker-' + pos)
+        if (!marker?.getAttribute('se_type')) { return } // not created by this extension
+        if (!canName || isMadeFor(marker, line)) {
+          if (color === null) {
+            if (bare.has(marker) && !isDrawnElsewhere(line, marker)) { restoreBare(marker) }
+            return
+          }
+          const attrs = coloredAttrs(marker)
+            .filter((name) => (marker.lastElementChild!.getAttribute(name) ?? '') !== color)
+          if (!attrs.length) { return }
+          if (!isDrawnElsewhere(line, marker)) {
+            keepBare(marker)
+            setColors(marker, attrs, color)
+            return
+          }
+        }
+        if (!step || !canName) { return }
+        giveOwnMarker(line, pos, step, (id) => {
+          const copy = marker.cloneNode(true) as Element
+          copy.id = id
+          copy.querySelectorAll('[id]').forEach((part) => { part.id = svgCanvas.getNextId() })
+          if (color) { setColors(copy, coloredAttrs(copy), color) }
+          svgCanvas.findDefs().append(copy)
+          return copy
+        })
+      })
+    }
+
+    /** The elements with markers that an undo step changes, or adds to the drawing. */
+    const markedElements = (step: UndoStep): Set<Element> => {
+      const marked = new Set<Element>()
+      const content = svgCanvas.getSvgContent()
+      const add = (elem: Element) => { if (elem.matches(withMarkers)) { marked.add(elem) } }
+      const look = (cmd: Command) => {
+        if (cmd instanceof BatchCommand) {
+          cmd.stack.forEach(look)
+        } else if (cmd.elem && content.contains(cmd.elem) && !cmd.elem.closest('defs')) {
+          add(cmd.elem)
+          if (cmd instanceof InsertElementCommand) { cmd.elem.querySelectorAll(withMarkers).forEach(add) }
+        }
+      }
+      look(step)
+      return marked
     }
 
     return {
@@ -338,15 +389,23 @@ export default {
         })
       },
       elementChanged (opts: { elems: (Element | null)[] }) {
-        const elem = opts.elems[0]
-        if (elem && (
-          elem.getAttribute('marker-start') ||
-          elem.getAttribute('marker-mid') ||
-          elem.getAttribute('marker-end')
-        )) {
-          colorChanged(elem)
-          updateReferences(elem)
-        }
+        opts.elems.forEach((elem) => {
+          if (elem?.matches(withMarkers)) { updateMarkers(elem) }
+          // Undo took the marker out. A copy of its line that is still to be pasted names it.
+          if (elem?.tagName === 'marker' && !elem.isConnected) { svgCanvas.setRemovedElements(elem.id, elem) }
+        })
+      },
+      beforeUndoStep ({ cmd }: { cmd: Command }) {
+        if (!(cmd instanceof BatchCommand)) { return }
+        // Undo runs backwards. A line that shares the marker made for it goes first here, so it gets that
+        // one back last, when the other lines have it again, and its color does not reach it.
+        const hasOwn = (line: Element) => mtypes.some((pos) => {
+          const marker = getLinked(line, 'marker-' + pos)
+          return marker !== null && isMadeFor(marker, line)
+        })
+        const lines = [...markedElements(cmd)]
+        const own = new Set(lines.filter(hasOwn))
+        for (const line of new Set([...own, ...lines])) { updateMarkers(line, cmd) }
       }
     }
   }
