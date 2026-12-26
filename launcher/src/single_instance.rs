@@ -25,7 +25,7 @@ pub use imp::is_elevated;
 pub use imp::running_port;
 pub use imp::InstanceGuard;
 #[cfg(all(test, unix))]
-use imp::{acquire_all, lock_dirs, running_port_in, LOCK_FILE};
+use imp::{acquire_all, lock_dirs, running_port_in, take, LOCK_FILE};
 
 #[cfg(windows)]
 mod imp {
@@ -214,15 +214,19 @@ mod imp {
         /// Tell a second launch where the server listens, or that it no longer does. Every lock
         /// file gets the port, because a second launch may see only some of them.
         pub fn publish_port(&self, port: Option<u16>) {
-            let text = port.map_or(String::new(), |port| port.to_string());
             for file in &self.files {
-                let written = file
-                    .set_len(0)
-                    .and_then(|()| file.write_all_at(text.as_bytes(), 0));
-                if let Err(e) = written {
-                    crate::log::warn(&format!("a second launch cannot learn the port: {e}"));
-                }
+                write_port(file, port);
             }
+        }
+    }
+
+    fn write_port(file: &File, port: Option<u16>) {
+        let text = port.map_or(String::new(), |port| port.to_string());
+        let written = file
+            .set_len(0)
+            .and_then(|()| file.write_all_at(text.as_bytes(), 0));
+        if let Err(e) = written {
+            crate::log::warn(&format!("a second launch cannot learn the port: {e}"));
         }
     }
 
@@ -239,11 +243,14 @@ mod imp {
             let flags = OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::CLOEXEC;
             let folder = open_own_dir(dir, uid).ok()?;
             let mut file = File::from(openat(folder, LOCK_FILE, flags, Mode::empty()).ok()?);
+            let free = flock(&file, FlockOperation::NonBlockingLockShared);
+            if free != Err(Errno::WOULDBLOCK) {
+                return None;
+            }
+            // Only now, because whoever takes the lock empties the file
             let mut text = String::new();
             file.read_to_string(&mut text).ok()?;
-            let port = text.parse().ok()?;
-            let free = flock(&file, FlockOperation::NonBlockingLockShared);
-            (free == Err(Errno::WOULDBLOCK)).then_some(port)
+            text.parse().ok()
         })
     }
 
@@ -304,8 +311,8 @@ mod imp {
         Ok(folder)
     }
 
-    /// Adds the lock in `dir` to `held`. False means another instance holds it.
-    fn take(dir: &Path, uid: Uid, held: &mut Vec<File>) -> Result<bool> {
+    /// Adds the lock in `dir` to `held`, without a port. False means another instance holds it.
+    pub fn take(dir: &Path, uid: Uid, held: &mut Vec<File>) -> Result<bool> {
         // CLOEXEC, or the server would inherit the lock and outlive the launcher with it
         let file = File::from(openat(
             open_lock_dir(dir, uid)?,
@@ -324,6 +331,7 @@ mod imp {
         }
         match flock(&file, FlockOperation::NonBlockingLockExclusive) {
             Ok(()) => {
+                write_port(&file, None); // the last launcher's port may still be there
                 held.push(file);
                 Ok(true)
             }
@@ -359,9 +367,7 @@ mod imp {
         if denied {
             return Ok(None);
         }
-        let guard = InstanceGuard { files: held };
-        guard.publish_port(None); // the last launcher's port may still be there
-        Ok(Some(guard))
+        Ok(Some(InstanceGuard { files: held }))
     }
 
     /// The lock folders of a launcher started in this process's environment.
@@ -500,6 +506,47 @@ mod tests {
             assert_eq!(port(), None, "still starting");
             guard.publish_port(Some(8137));
             assert_eq!(port(), Some(8137));
+        }
+
+        #[test]
+        fn an_old_port_is_gone_before_the_next_folder_is_tried() {
+            let tmp = tempfile::tempdir().unwrap();
+            let dirs = ["first", "later"].map(|name| tmp.path().join(name));
+            start(&dirs[..1]).unwrap().publish_port(Some(1111));
+            let old = fs::read_to_string(dirs[0].join(LOCK_FILE)).unwrap();
+            assert_eq!(old, "1111", "a killed launcher leaves its port");
+
+            let mut files = Vec::new();
+            assert!(take(&dirs[0], geteuid(), &mut files).unwrap());
+            let port = || running_port_in(&dirs, geteuid());
+            assert_eq!(port(), None, "the later folder is still missing");
+            let guard = InstanceGuard { files };
+            guard.publish_port(Some(8137));
+            assert_eq!(port(), Some(8137));
+        }
+
+        #[test]
+        #[cfg(target_os = "linux")]
+        fn reads_the_port_only_when_somebody_holds_the_lock() {
+            use rustix::fs::inotify::{add_watch, init, CreateFlags, WatchFlags};
+            use rustix::io::Errno;
+            let tmp = tempfile::tempdir().unwrap();
+            let dirs = [tmp.path().join("lock")];
+            let guard = start(&dirs).unwrap();
+            guard.publish_port(Some(8137));
+
+            let reads = init(CreateFlags::NONBLOCK | CreateFlags::CLOEXEC).unwrap();
+            add_watch(&reads, dirs[0].join(LOCK_FILE), WatchFlags::ACCESS).unwrap();
+            let was_read = || match rustix::io::read(&reads, &mut [0u8; 64]) {
+                Ok(_) => true,
+                Err(Errno::WOULDBLOCK) => false,
+                Err(e) => panic!("{e}"),
+            };
+            assert_eq!(running_port_in(&dirs, geteuid()), Some(8137));
+            assert!(was_read(), "somebody holds the lock");
+            drop(guard);
+            assert_eq!(running_port_in(&dirs, geteuid()), None);
+            assert!(!was_read(), "nobody holds the lock");
         }
 
         #[test]
