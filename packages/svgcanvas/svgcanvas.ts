@@ -126,6 +126,7 @@ class SvgCanvas implements ISvgCanvas {
   importIds: Record<string, any>
   extensions: Record<string, any>
   removedElements: Record<string, Element>
+  removedIds: Set<string>
   started: boolean
   startTransform: string | null
   currentMode: string
@@ -242,10 +243,11 @@ class SvgCanvas implements ISvgCanvas {
   declare dblClickEvent: (evt: MouseEvent) => void
   declare mouseUpEvent: (evt: MouseEvent) => void
   declare mouseOutEvent: (evt: MouseEvent) => void
+  declare windowMouseDownEvent: (evt: MouseEvent) => void
   declare windowMouseUpEvent: (evt: MouseEvent) => void
+  declare finishDrag: () => void
   declare DOMMouseScrollEvent: (e: WheelEvent) => void
   declare dragStartTransforms?: Map<Element, string>
-  declare hasDragStartTransform?: boolean
   declare addedNew?: boolean
 
   // From core/path.ts (init wires these on)
@@ -409,6 +411,7 @@ class SvgCanvas implements ISvgCanvas {
     this.extensions = {}
     // No prototype: the keys are ids from the drawing, which can be any text.
     this.removedElements = Object.create(null) as Record<string, Element>
+    this.removedIds = new Set()
     this.started = false
     this.startTransform = null
     this.currentMode = 'select'
@@ -537,10 +540,19 @@ class SvgCanvas implements ISvgCanvas {
     container.addEventListener('dblclick', this.dblClickEvent)
     container.addEventListener('mouseup', this.mouseUpEvent)
     container.addEventListener('mouseleave', this.mouseOutEvent)
-    // A listener of its own: the handler is one function for every canvas on the page, so
-    // removing that would take it from the others too.
+    // Listeners of its own: the handlers are the same functions for every canvas on the page, so
+    // removing those would take them from the others too.
+    const windowMouseDown = (e: MouseEvent): void => { this.windowMouseDownEvent(e) }
     const windowMouseUp = (e: MouseEvent): void => { this.windowMouseUpEvent(e) }
+    const pointerCancel = (): void => { this.finishDrag() }
+    const windowBlur = (): void => {
+      // A page whose focus only moves into one of its frames still has it, once it has arrived there.
+      setTimeout(() => { if (!document.hasFocus()) { this.finishDrag() } })
+    }
+    window.addEventListener('mousedown', windowMouseDown, true)
     window.addEventListener('mouseup', windowMouseUp, true)
+    window.addEventListener('pointercancel', pointerCancel, true)
+    window.addEventListener('blur', windowBlur)
     container.addEventListener('mousewheel', this.DOMMouseScrollEvent as EventListenerOrEventListenerObject)
     container.addEventListener('DOMMouseScroll', this.DOMMouseScrollEvent as EventListenerOrEventListenerObject)
     // Track removers so destroy() can detach every constructor-wired listener.
@@ -553,7 +565,10 @@ class SvgCanvas implements ISvgCanvas {
       () => container.removeEventListener('dblclick', this.dblClickEvent),
       () => container.removeEventListener('mouseup', this.mouseUpEvent),
       () => container.removeEventListener('mouseleave', this.mouseOutEvent),
+      () => window.removeEventListener('mousedown', windowMouseDown, true),
       () => window.removeEventListener('mouseup', windowMouseUp, true),
+      () => window.removeEventListener('pointercancel', pointerCancel, true),
+      () => window.removeEventListener('blur', windowBlur),
       () => container.removeEventListener('mousewheel', this.DOMMouseScrollEvent as EventListenerOrEventListenerObject),
       () => container.removeEventListener('DOMMouseScroll', this.DOMMouseScrollEvent as EventListenerOrEventListenerObject)
     )
@@ -599,7 +614,7 @@ class SvgCanvas implements ISvgCanvas {
 
   /**
    * Detach every event listener wired by the constructor -- the nine `container`
-   * listeners and the global `window` 'storage' and 'mouseup' listeners -- so a
+   * listeners and the global `window` ones ('storage', and those that end a drag) -- so a
    * discarded instance (e.g. an iframe-embedded editor that is torn down, or a
    * test fixture) can be garbage-collected instead of being pinned by the
    * closures of the global listeners. Idempotent.
@@ -1042,8 +1057,13 @@ class SvgCanvas implements ISvgCanvas {
     this.importIds[key] = value
   }
 
+  /** Keeps a removed def for undo and paste. No new element may take its id, or one it holds. */
   setRemovedElements (key: string, value: Element): void {
     this.removedElements[key] = value
+    this.removedIds.add(key)
+    for (const { id } of value.getElementsByTagName('*')) {
+      if (id) this.removedIds.add(id)
+    }
   }
 
   setSvgContent (value: SVGSVGElement): void {
@@ -1135,6 +1155,8 @@ class SvgCanvas implements ISvgCanvas {
    * @function module:svgcanvas.SvgCanvas#setMode
    */
   setMode (name: string): void {
+    // The editor sets the mode that is on already whenever a press selects a shape.
+    if (name !== this.currentMode) { this.finishDrag() }
     this.pathActions.clear(true)
     this.textActions.clear()
     this.curProperties =
@@ -1154,6 +1176,7 @@ class SvgCanvas implements ISvgCanvas {
   clear (): void {
     this.call('beforeClear')
     this.pathActions.clear()
+    this.leaveContext()
     this.clearSelection()
     this.clearSvgContentElement()
     this.currentDrawing = new draw.Drawing(this.svgContent)
@@ -1298,6 +1321,7 @@ class SvgCanvas implements ISvgCanvas {
    * @function module:svgcanvas.SvgCanvas#selectAllInCurrentLayer
    */
   selectAllInCurrentLayer (): void {
+    this.finishDrag()
     const currentLayer = this.getCurrentDrawing().getCurrentLayer()
     if (currentLayer) {
       this.currentMode = 'select'

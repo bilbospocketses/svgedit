@@ -7,6 +7,157 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed (the fields of the top panel -- 2026-12-25)
+
+- Typing a position, a size or an angle for a shape that is rotated about another point than its
+  middle changes only that value. The shape used to jump, and undo did not take it back.
+- Typing an angle turns the shape about its middle to exactly that angle, in one undo step. Typing
+  the angle it already has changes nothing.
+- Typing x or y for a group puts it there. It used to throw the group off the drawing. For a path or
+  a group it is one undo step now, not one for each letter.
+- A number can start with a minus sign or a point while you type it. `-15` used to become 15, and
+  `.5` became 5.
+- Pressing Enter in an emptied field leaves the shape as it is. It used to set the value to 0.
+- Undo takes back a corner radius that you typed and left with a click on the canvas. It used to stay.
+- Typing a number for a shape and then dragging, turning or resizing it is two undo steps, in that order.
+  After an angle, leaving the field could rotate the dragged shape once more.
+- A key in a number field while the mouse button is still down ends the drag where it is. Leaving
+  the field could undo the drag, and undo did not always go back to the start.
+- Aligning to the page also works for a shape or a group from a file that has a move in its
+  transform. It used to stop short by as much as the move.
+
+### Fixed (groups -- 2026-12-25)
+
+- Opening a rotated group with a double click changes nothing that you see. Shapes with a move, a
+  mirroring or a group of their own used to jump, and a half transparent group became weaker. A group
+  with a clip path or a pattern in it can be opened too.
+- Ungrouping keeps every shape of a rotated group in its place, and is one undo step. Undo used to
+  leave the shapes somewhere else.
+- The first shape of a blurred group keeps its blur when you ungroup it.
+- Inside an open group every shape lands where you draw or drag it. In a group that was moved,
+  rotated or stretched, or that is in such a group, it used to land beside that place. The first
+  change there writes the transform of the group into its shapes. They look the same.
+- Opening a group and leaving it again writes nothing, and Undo after it goes on where it was. Undo
+  used to turn a rotated group back without its shapes.
+- A group with a clip path, a mask or a filter of its own looks the same when you open it. It keeps
+  its transform, so a new shape in it still lands beside the place where you draw it.
+- New, Open, Undo and Redo leave the group you are working in. What you drew or imported next used to
+  go into a group that was no longer there, and was missing from the file.
+- So do deleting, duplicating, adding, picking and merging layers. What you drew next used to be missing
+  from the file or to land in the old layer, and a layer you duplicated came out faded. Renaming, moving,
+  hiding and showing a layer now close an open group too.
+- Deleting or cutting the only shape of a link that you have opened, ungrouping inside it and taking
+  the link off leave the link. What you drew or pasted next used to be missing from the file.
+- Ungrouping a blurred or painted group leaves the clip paths and patterns in it alone, and adds no
+  filter that nothing needs.
+
+### Fixed (points of a rotated path -- 2026-12-25)
+
+- Undo and redo of a dragged or deleted point bring a rotated path back to where it was. Redo used to
+  put the whole path somewhere else.
+- Leaving the points of a path that is rotated about another point than its middle leaves it where it
+  is, and so does adding a sub-path to it. The path used to jump, with no undo step.
+
+### Fixed (moving, resizing and snapping -- 2026-12-25)
+
+- Pulling a grip moves only the sides you pull. The far side also moved with some rotated or
+  mirrored groups from a file, with a moved shape inside a moved group, and with a thick outline.
+- With snapping on, a rotated shape stays as you pulled it when you let go of the grip. It used to
+  jump.
+- With snapping on, the side you pull goes to the grid and the other sides stay. When a side is not
+  level or upright, the size goes to whole steps of the grid.
+- With snapping on, moving a shape no longer changes its size. A small circle or rectangle could
+  shrink to nothing, and a short slanted line became level.
+- With snapping on, all lines of a text move together. The lines with a place of their own used to
+  drift away from the first one.
+- The grid no longer lets you pull a shape to no size at all.
+- The angle field shows 0 for a rotation that a file puts behind a stretch or a mirroring. The angle
+  it showed there was not the one you see. The selection box of such a shape stands upright.
+
+### Fixed (opening and saving files -- 2026-12-25)
+
+- Closing the Open window without a file, or picking one that is no SVG or is damaged, leaves the
+  drawing, its undo steps, its name and its file as they are. The drawing used to be gone, and the
+  next Save wrote the empty page over the file.
+- Right after Open there is nothing to undo. One Ctrl+Z used to show an empty page under the name of
+  the file.
+- Open offers SVG files only. It also offered pictures, which it cannot open.
+- After New, Save asks for a new file. It used to write the new drawing over the file opened
+  before.
+- A save that fails says so, with the name of the file, and the drawing stays marked as changed.
+  Nothing used to be said.
+- When the file was moved or deleted, Save suggests its old name instead of `untitled.svg`.
+- S does nothing while the source dialog is open. It could throw away the source typed there.
+- A file that takes long to open, as from a network drive, no longer replaces what you drew meanwhile
+  without asking. After New it no longer opens at all.
+- After a script on the page has loaded a drawing, Save asks for a file. It used to write into the file
+  you had opened before.
+- Picking a file that is no drawing leaves a path you are drawing as it is.
+- A message in the browser's console quotes at most 2,000 characters of the drawing. For a file
+  with a large font in it, it used to quote all of it.
+- A press on the canvas of an embedded editor gives it the keyboard. The keys used to go on to the
+  page around it.
+
+### Fixed (small things with the mouse -- 2026-12-25)
+
+- Undo brings back the dashes of an outline that the eyedropper took away.
+- Letting go of the mouse over the name of a layer, after a resize, a turn or a new shape that left
+  the canvas, no longer switches to that layer. The next shape used to land there.
+- Moving the mouse over the names of the layers changes nothing in the drawing. It used to take
+  away the opacity a layer has, and a file saved with the mouse on a name had the other layers faded.
+- After merging layers a click selects the shapes in the merged layer at once. They used to ignore the
+  mouse until you picked the layer again.
+- A layer with an opacity of its own now fades to half of it while the mouse is on the name of
+  another one.
+- Merge Down on the lowest layer does nothing. In a drawing with a title or gradients before that
+  layer, its shapes used to vanish. With gradients between two layers, the upper one's shapes did.
+- In Chrome, pressing the upper middle grip exactly in its center resizes the shape. It moved it.
+
+### Fixed (typing into a text -- 2026-12-25)
+
+- Typing into a text can be undone, with one step for each time it is edited. Undo used to take back
+  the step before it, and Open threw the typed letters away without asking.
+- Undo gives a text its colored or placed lines back. One typed letter turned them into one plain
+  line for good. Typing itself still does that.
+- Keys that type nothing, such as Shift and the arrows, leave a text as it is. They used to flatten
+  one with several lines.
+- Ctrl+Z while typing also brings those lines back.
+- A text that is emptied and goes away comes back with one undo. It used to come back empty.
+- A new text that you leave empty leaves no undo step. Undo used to bring back an empty text.
+- In Firefox, undo works on a turned text after its letters or its font size were changed.
+
+### Fixed (unsaved changes -- 2026-12-25)
+
+- Closing the editor asks about unsaved changes after every kind of edit. It used to say nothing after
+  Apply Changes in the source dialog, the size, position, opacity and blur fields, grouping and
+  ungrouping, hiding or moving a layer, moving a shape to another layer, typing into a text, and
+  editing an HTML box.
+- The Undo button works right after each edit. After the fields, hiding a layer, typing and an HTML
+  box it used to stay gray until something else was clicked.
+- An edit made while a save is still writing keeps the drawing marked as changed. It is not in the
+  file, and closing the editor used to lose it without a question.
+- New leaves nothing to undo. In a zoomed view it left a step that set the page size, and closing the
+  empty page asked about it.
+
+### Added (Ctrl+S -- 2026-12-25)
+
+- Ctrl+S and Cmd+S save the drawing, also while typing in a text or a field. The browser used to
+  offer to save the web page instead. While a dialog is open they do nothing.
+
+### Fixed (the end of a drag -- 2026-12-25)
+
+- Pressing a key in the middle of a move, a resize or a turn ends it where the mouse has taken it,
+  with one undo step, before the key does its work. An arrow key used to spoil the undo of the drag,
+  Tab carried on with the next shape, and a tool key lost the undo step.
+- Ctrl+A in mid-drag selects the other shapes without moving them.
+- A second mouse button in mid-drag ends the drag too. It used to lose the undo step.
+- When the browser never hears the button come up, as when another window takes the mouse, the shape
+  stays where it was dragged to. It used to follow the mouse, and the next click on a panel was lost.
+- Turning a shape by its grip is one undo step. It took two when the shape had been moved before.
+- Clicking a shape, or one of its grips, leaves its transforms alone. A click used to merge several
+  of them into one, which set the angle field to 0 and could not be undone. They are merged when a
+  drag or a resize really starts, and undoing that brings the old ones back.
+
 ### Added (Docker image -- 2026-12-24)
 
 - svgedit runs from a Docker image for amd64 and arm64: `bilbospocketses/svgedit` on Docker Hub, and
@@ -34,7 +185,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Saving keeps a gradient, filter, marker or symbol that only the drawing's root element uses. It used
   to delete them from the open drawing too. The same goes for one that only a `<style>` rule or an
-  inline style in the open drawing uses, but opening a file still drops such a reference first.
+  inline style uses, also in a file you open or import.
 - Saving also keeps an unused symbol that holds a gradient or shape used elsewhere in the drawing.
 - Saving keeps an `<svg>` nested in a symbol, group, pattern or mask. An imported file with one used
   to lose that artwork from both the open drawing and the saved file, and undo could not restore it.
@@ -43,6 +194,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Import, paste, ungroup, clip paths, blur, markers and the gradient editor read them the same way.
   An imported shape kept the old reference and lost its fill, and the editor showed white.
 - Undo after a save, flips and path edits read them that way too.
+- A shape that has both `href` and `xlink:href` keeps the first, the one that browsers use.
 - An imported shape keeps every filter in its list, and the color to fall back on after a gradient.
   Only the first reference used to stay.
 - Importing a drawing with an id or a reference named `constructor` no longer fails.
@@ -52,12 +204,60 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Opening and saving stay fast on a drawing with a very long run of blanks inside a reference or a text,
   and opening stays fast when very many shapes share one gradient.
 
+### Fixed (undo of a source edit -- 2026-12-24)
+
+- After undoing or redoing a change of the source, saving writes the drawing on the screen. It used
+  to write the one that was undone, and shapes drawn after the undo went missing from the file.
+- Undo and redo also bring back that drawing's layers, current layer and canvas size.
+- The source dialog shows the drawing on the screen after such an undo, not the text typed before.
+- Such an undo while you are drawing a path takes away that path only. It used to delete the last shape
+  of the drawing that came back.
+
+### Fixed (pasting after a save -- 2026-12-24)
+
+- A shape that is cut, then pasted after a save and some drawing, keeps its gradient. A new shape
+  could take the id of the gradient that the save had dropped.
+
+### Fixed (references in styles -- 2026-12-24)
+
+- Opening or importing a drawing keeps a gradient, filter, marker, mask or clip path that a `<style>`
+  rule or an inline style names in the same drawing. The shape used to lose it, and saving then lost
+  it for good.
+- One such rule no longer empties the whole `<style>`. A `<style>` that names another file, or that
+  leaves any doubt about it, is still emptied.
+- An import gives everything new ids, and the references in a `<style>` rule follow them.
+- A gradient in drawing units that a `<style>` rule uses stays where the file has it.
+- A shape that names such a gradient in an attribute gets a copy of its own on opening, so the gradient
+  stays with the shape when you move, paste or duplicate it. It used to stay behind.
+- A round gradient in drawing units that has no focus of its own is drawn in its place after opening.
+  Its focus used to move to the corner of the drawing.
+- An inline style with a `;` inside a quoted text or reference is read as one value.
+- A property written in capitals in an inline style counts when a file is opened, and so does the last
+  one when a property is there twice. The first used to win, and capitals were thrown away.
+
 ### Fixed (markers -- 2026-12-24)
 
 - Choosing another marker, or none, for one line no longer takes an arrowhead away from the other
   lines that share it, as they do in drawings from Inkscape.
 - Undo brings back the marker the line had before. Choosing none had no undo step at all, so undo
   took back whatever came before it.
+- Every line you paste or duplicate gets a marker of its own, also inside a group or a copied layer.
+  Only the first pasted line did, so changing the original line changed the arrowheads of the others.
+- Pasting or duplicating lines with markers is one undo step. It used to add more steps for the markers.
+- A new color for several lines at once reaches the arrowhead of each, not only of the first.
+- A new marker or color for one line leaves the arrowheads of the others alone, also when their marker
+  is named after the line you change, as in some drawings with copied lines.
+- A line you copy is pasted with the arrowhead it had, also when you change, remove or undo the original's
+  before you paste.
+- An arrowhead takes the new color when you change its line with the eyedropper, and the editor warns
+  you when such a change is not saved yet.
+- An arrowhead has its color again when its line gets one back, by undo or by a new color. A line set
+  to no color used to lose the color of its arrowhead for good. A save or a look at the source in
+  between makes no difference.
+- Moving a line that has no color does not make its arrowhead black.
+- Selecting an element works whatever its id is.
+- The panel for several selected shapes stays when they change, or when the eyedropper changes another
+  one. It used to show the panel of a single shape.
 
 ### Fixed (lost gradient edits -- 2026-12-24)
 
@@ -87,6 +287,37 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Apply Changes and Cancel stay clear of the text box when a label needs a second line, as it does
   with a wide font or in a narrow window. The text box used to cover part of the buttons.
+
+### Fixed (older drawing and display faults -- 2026-12-24)
+
+- A long label on a button of the color picker or gradient editor, or in the context menu, now takes
+  more lines and shows in full. It used to be cut off or cover what was next to it.
+- The main menu, the zoom list, the side panel and the export, image properties and source dialogs are
+  readable in both themes. Their text was nearly the color of its background, or in the dark theme
+  invisible.
+- A shape rotated about another point than its middle no longer jumps when it is moved with the arrow
+  keys, aligned or resized. A rotated group keeps its opposite corner in place when it is resized
+  after being taken out of a mirrored, moved or enlarged group, and the angle field shows its angle.
+- A rotated path with a tilted elliptical arc keeps the shape it has under the mouse when it is made
+  wider, narrower or turned over. The arc used to bulge or lean another way once the grip was let go.
+- A rotated shape that is resized until it turns over keeps the look it has under the mouse. A pattern,
+  a gradient with a transform and one that builds on another used to turn back once the grip was let
+  go, and so did text, a shadow, a clip path, markers and dashes.
+- A text moves and grows as a whole, also when it has a part inside another part or inside a link. Such
+  a part used to stay behind, and a part without a font size of its own grew twice as much as the rest.
+  Distances set between letters and lines now grow too, in whatever unit they are, and a text that
+  gives each of its letters a place no longer loses those places when it is moved or resized.
+- Undoing a move or a resize of a text puts all its parts back, also those inside other parts or links,
+  and the distances between its letters and lines.
+- After a move, the size field still changes every part of a text that has no size of its own.
+- A text whose letters have places in `em`, `ex` or another unit of the font moves by as much as you
+  move it. With another font size than the default, an arrow key used to throw it across the drawing.
+- A text without a font or a font size of its own looks in the editor as its file does everywhere else.
+  It used to take both from the editor's window. `currentColor` is black, also in the dark theme.
+- A flipped path or line with a pattern, a shadow or an arrowhead keeps its look in a copy made by
+  pressing it with Alt.
+- A path in very large units with a very small scale keeps its shape in a copy made by pressing it with
+  Alt. The copy used to lose its turn or shrink to a point.
 
 ### Fixed (missing image at startup -- 2026-12-24)
 

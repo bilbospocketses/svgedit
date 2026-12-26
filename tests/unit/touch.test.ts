@@ -37,6 +37,7 @@ beforeAll(() => {
     declare screenX: number | undefined
     declare screenY: number | undefined
     declare button: number
+    declare buttons: number
     declare relatedTarget: EventTarget | null
     constructor (type: string, init: MouseEventInit = {}) {
       super(type, init)
@@ -45,6 +46,7 @@ beforeAll(() => {
       this.screenX = init.screenX
       this.screenY = init.screenY
       this.button = init.button ?? 0
+      this.buttons = init.buttons ?? 0
       this.relatedTarget = init.relatedTarget ?? null
     }
   } as unknown as typeof MouseEvent
@@ -137,6 +139,24 @@ describe('touch adapter', () => {
     })
 
     expect(mouseMove).toBe(1)
+  })
+
+  it('says that the button is down until the touch ends', () => {
+    const svgroot = createSvgRoot()
+    initTouch({ svgroot } as unknown as ISvgCanvas)
+    const target = document.createElement('div')
+    const received: Array<[string, number]> = []
+    for (const type of ['mousedown', 'mousemove', 'mouseup'] as const) {
+      target.addEventListener(type, (ev) => { received.push([ev.type, ev.buttons]) })
+    }
+    for (const type of ['touchstart', 'touchmove', 'touchend', 'touchcancel']) {
+      svgroot.dispatch(type, {
+        type,
+        changedTouches: [{ target, clientX: 0, clientY: 0, screenX: 0, screenY: 0 }],
+        preventDefault: vi.fn()
+      })
+    }
+    expect(received).toEqual([['mousedown', 1], ['mousemove', 1], ['mouseup', 0], ['mouseup', 0]])
   })
 
   it('maps touchcancel to mouseup so an interrupted drag ends', () => {

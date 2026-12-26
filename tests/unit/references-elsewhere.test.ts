@@ -174,6 +174,14 @@ describe('following a reference that is escaped or percent-encoded', () => {
     expect(byId('r').getAttribute('marker-end')).toBe(ref)
   })
 
+  it('a line whose id no marker can be named after still colors the marker it has', async () => {
+    load('<marker id="mkr_end_x"><path stroke="#000000" fill="#000000"/></marker>', '<path id="a b" d="M0,0L9,9" stroke="#ff0000" marker-end="url(#mkr_end_x)"/>')
+    byId('mkr_end_x').setAttribute('se_type', 'box')
+    const markers = (await import('../../src/editor/extensions/ext-markers/ext-markers.js')).default
+    markers.init().elementChanged({ elems: [byId('a b')] })
+    expect(byId('mkr_end_x').firstElementChild!.getAttribute('stroke')).toBe('#ff0000')
+  })
+
   it.each([
     ['url(#arrow)', 'box'], ['url(#arrow)', 'nomarker'], ["url('#arrow')", 'box'], ["url('#arrow')", 'nomarker']
   ])('a line with the marker %s that gets %s instead leaves the old one to the other lines, and undo gives it back', async (ref, choice) => {

@@ -737,4 +737,40 @@ describe('history', function () {
     assert.equal(mgr.getUndoStackSize(), 100)
     assert.equal(mgr.getNextUndoCommandText(), 'cmd109')
   })
+
+  it('a change counts as open from its beginning to its end, and an end without a beginning leaves the next one alone', function () {
+    div1.setAttribute('title', 'old')
+    const before = undoMgr!.undoChangeStackPointer
+    expect(undoMgr!.finishUndoableChange().isEmpty()).toBe(true)
+    expect(undoMgr!.undoChangeStackPointer).toBe(before)
+    expect(undoMgr!.isChangeOpen()).toBe(false)
+    undoMgr!.beginUndoableChange('title', [div1])
+    expect(undoMgr!.isChangeOpen()).toBe(true)
+    div1.setAttribute('title', 'new')
+    expect(undoMgr!.finishUndoableChange().elements()).toEqual([div1])
+    expect(undoMgr!.isChangeOpen()).toBe(false)
+  })
+
+  it('redo looks again when what was still open has become a step, and the pointer stays at the last one', function () {
+    const mgr: history.UndoManager = new history.UndoManager({
+      handleHistoryEvent () { /* empty fn */ },
+      beforeHistoryMove () { if (isOpen) { isOpen = false; mgr.addCommandToHistory(typed) } }
+    })
+    let isOpen = false
+    const [first, second, typed] = [new MockCommand('first'), new MockCommand('second'), new MockCommand('typed')]
+    mgr.addCommandToHistory(first)
+    mgr.addCommandToHistory(second)
+    mgr.undo()
+    isOpen = true
+    mgr.redo()
+    expect(mgr.undoStack).toEqual([first, typed])
+    expect(mgr.undoStackPointer).toBe(2)
+    expect(mgr.getRedoStackSize()).toBe(0)
+    mgr.undo()
+    expect(mgr.getNextRedoCommandText()).toBe('typed')
+
+    // With nothing open it goes on as ever.
+    mgr.redo()
+    expect(mgr.undoStackPointer).toBe(2)
+  })
 })

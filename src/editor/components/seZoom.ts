@@ -124,7 +124,7 @@ export class SeZoom extends LitElement {
     ::slotted(*) {
       margin: 2px;
       padding: 3px;
-      color: var(--se-on-accent);
+      color: var(--se-text);
     }
     ::slotted(*:hover) {
       background-color: var(--se-accent-subtle);

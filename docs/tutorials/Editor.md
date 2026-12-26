@@ -11,6 +11,12 @@ handles appear and the top toolbar switches to path-editing tools. While
 drawing a path, press **Enter** to finish an open path (with at least two
 points) or **Escape** to cancel it.
 
+## Texts
+
+Double-click a text to type into it, and click beside it when you are done. All you typed
+is then one undo step. A text with several colored or placed lines becomes one plain line
+as soon as you type into it; undo brings the lines back.
+
 ## Tips
 
 - **Set stroke (or fill) to "none":** shift-click the **None** swatch (the red ✕

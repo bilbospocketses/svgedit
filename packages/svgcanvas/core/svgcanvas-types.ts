@@ -84,6 +84,11 @@ export interface ISvgCanvas {
   importIds: Record<string, any>
   extensions: Record<string, any>
   removedElements: Record<string, Element>
+  /**
+   * The ids of every def in `removedElements`, and those inside them. One that was put back can
+   * stay here, because the next save may remove it again. Both belong to one drawing and change together.
+   */
+  removedIds: Set<string>
   started: boolean
   startTransform: string | null
   currentMode: string
@@ -191,11 +196,12 @@ export interface ISvgCanvas {
   dblClickEvent: (evt: MouseEvent) => void
   mouseUpEvent: (evt: MouseEvent) => void
   mouseOutEvent: (evt: MouseEvent) => void
+  windowMouseDownEvent: (evt: MouseEvent) => void
   windowMouseUpEvent: (evt: MouseEvent) => void
+  finishDrag: () => void
   DOMMouseScrollEvent: (e: WheelEvent) => void
   dragStartTransforms?: Map<Element, string>
   dragStartBBoxes?: Map<Element, { x: number; y: number; width: number; height: number }>
-  hasDragStartTransform?: boolean
   addedNew?: boolean
 
   // From core/path (init wires these on)

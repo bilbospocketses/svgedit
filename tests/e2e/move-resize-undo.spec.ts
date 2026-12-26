@@ -31,9 +31,33 @@ const movedAlong = (start: Outline[], now: Outline[]): Outline[] => {
   return shift(start, to[0] - from[0], to[1] - from[1])
 }
 
-/** Drags the south-east resize grip of the selected element. */
-async function resize (page: Page) {
-  const box = (await page.locator('#selectorGrip_resize_se').boundingBox())!
+/** The corners of the element's own box, in drawing coordinates. */
+const corners = (page: Page) => page.locator('#t').evaluate((element) => {
+  const shape = element as unknown as SVGGraphicsElement
+  const matrix = (shape.closest('g.layer') as SVGGElement).getScreenCTM()!.inverse().multiply(shape.getScreenCTM()!)
+  const { x, y, width, height } = shape.getBBox()
+  return [[x, y], [x + width, y], [x + width, y + height], [x, y + height]].map(([x, y]) => {
+    const corner = new DOMPoint(x, y).matrixTransform(matrix)
+    return [corner.x, corner.y] as [number, number]
+  })
+})
+
+/** Resizes by a corner and checks that the opposite one stays where it is. */
+async function expectFixedCorner (page: Page, grip: Grip, label: string) {
+  const start = await corners(page)
+  await resize(page, grip)
+  const moves = (await corners(page)).map(([x, y], i) => Math.hypot(x - start[i]![0], y - start[i]![1]))
+  expect(Math.max(...moves), `${label}: it was resized`).toBeGreaterThan(20)
+  expect(Math.min(...moves), `${label}: one corner stays`).toBeLessThan(1)
+  // Corners 0 and 2, and 1 and 3, are opposite each other.
+  expect(moves.indexOf(Math.min(...moves)) % 2, `${label}: the opposite one`).toBe(moves.indexOf(Math.max(...moves)) % 2)
+}
+
+type Grip = 'nw' | 'ne' | 'se' | 'sw'
+
+/** Drags a resize grip of the selected element. */
+async function resize (page: Page, grip: Grip = 'se') {
+  const box = (await page.locator(`#selectorGrip_resize_${grip}`).boundingBox())!
   const [x, y] = [box.x + box.width / 2, box.y + box.height / 2]
   await page.mouse.move(x, y)
   await page.mouse.down()
@@ -77,10 +101,14 @@ test.describe('Moving, resizing and undo', () => {
     'translate rotate': 'translate(40 30) rotate(20 250 170)',
     'rotate translate': 'rotate(20 290 200) translate(40 30)',
     'scale rotate': 'scale(0.8 1.2) rotate(20 250 170)',
-    'matrix rotate matrix': 'matrix(-1 0 0 1 541 0) rotate(20 250 170) matrix(1 0 0.2 1 -34 0)'
+    'matrix rotate matrix': 'matrix(-1 0 0 1 541 0) rotate(20 250 170) matrix(1 0 0.2 1 -34 0)',
+    'a rotation about a corner': 'rotate(20 200 150)',
+    'a rotation about the origin': 'rotate(20)',
+    'a rotation about a corner and a scale': 'rotate(20 200 150) scale(1.2 0.8)'
   })) {
     test(`a move keeps the look of a shape with ${name}, and undo its transform list`, async ({ page }) => {
-      for (const [shapeName, markup] of Object.entries(SHAPES)) {
+      const text = '<text id="t" x="200" y="190" font-size="48" fill="#ff0000">Flip</text>'
+      for (const [shapeName, markup] of Object.entries({ ...SHAPES, text })) {
         const reload = async () => {
           await load(page, markup.replace('id="t"', `id="t" transform="${transform}"`))
           await select(page)
@@ -208,6 +236,48 @@ test.describe('Moving, resizing and undo', () => {
     })
   }
 
+  test('resizing a shape that turns about its corner leaves the opposite corner in place', async ({ page }) => {
+    for (const [name, markup] of Object.entries(SHAPES)) {
+      for (const grip of ['se', 'nw'] as const) {
+        await load(page, markup.replace('id="t"', 'id="t" transform="rotate(20 200 150)"'))
+        await select(page)
+        const start = await outlines(page)
+        await expectFixedCorner(page, grip, `${name}, ${grip}`)
+        await undo(page)
+        expect(await transformOf(page), `${name}, ${grip}: undo`).toBe('rotate(20 200 150)')
+        await expectDrawn(page, start, `${name}, ${grip}: undo`)
+      }
+    }
+  })
+
+  for (const [name, { outer, angle }] of Object.entries({
+    moved: { outer: 'translate(40 30)', angle: 20 },
+    enlarged: { outer: 'scale(1.3)', angle: 20 },
+    'turned and moved': { outer: 'translate(60 -40) rotate(15)', angle: 35 },
+    'mirrored left to right': { outer: 'matrix(-1 0 0 1 541 0)', angle: -20 },
+    'mirrored top to bottom': { outer: 'matrix(1 0 0 -1 0 400)', angle: -20 }
+  })) {
+    test(`a tilted group taken out of a group that was ${name} can be resized by its corners`, async ({ page }) => {
+      const inner = '<rect x="200" y="150" width="100" height="40" fill="#ff0000"/>'
+      for (const grip of ['se', 'nw'] as const) {
+        await load(page, `<g id="g" transform="${outer}"><g id="t" transform="rotate(20 250 170)">${inner}</g>
+          <circle id="other" cx="330" cy="170" r="15"/></g>`)
+        await select(page, ['g'])
+        const grouped = await outlines(page)
+        await page.locator('#tool_ungroup').click()
+        await expectDrawn(page, grouped, `${grip}: ungroup`)
+        await select(page)
+        await expectFixedCorner(page, grip, grip)
+        expect(Number(await page.locator('#angle').evaluate(input => (input as HTMLInputElement).value)), 'the angle shown').toBe(angle)
+        await undo(page)
+        await expectDrawn(page, grouped, `${grip}: undo the resize`)
+        await undo(page)
+        expect(await transformOf(page), `${grip}: undo the ungroup`).toBe('rotate(20 250 170)')
+        await expectDrawn(page, grouped, `${grip}: undo the ungroup`)
+      }
+    })
+  }
+
   test('undoing the resize of a dragged shape keeps the drag', async ({ page }) => {
     await load(page, SHAPES.rect!)
     await select(page)
@@ -300,7 +370,7 @@ test.describe('Moving, resizing and undo', () => {
     })
   }
 
-  test('undo brings back shapes that joined the selection in mid-drag', async ({ page }) => {
+  test('Ctrl+A in mid-drag ends the drag, and the shapes it selects stay where they are', async ({ page }) => {
     const transforms: Record<string, string | null> = { t: null, plain: null, moved: 'translate(10 20)', tilted: 'rotate(30 250 370)' }
     await load(page, `${SHAPES.rect}
       <rect id="plain" x="400" y="150" width="60" height="40" ${PAINT}/>
@@ -318,6 +388,48 @@ test.describe('Moving, resizing and undo', () => {
     await page.mouse.down()
     await page.mouse.move(x + 25, y + 10, { steps: 3 })
     await page.keyboard.press('ControlOrMeta+a')
+    await page.mouse.move(x + 50, y + 20, { steps: 3 })
+    await page.mouse.up()
+    const moved = await drawn()
+    expect(await undoSize()).toBe(steps + 1)
+    expect(await page.evaluate(() => window.svgEditor.svgCanvas.getSelectedElements().map(elem => elem?.id).sort()))
+      .toEqual([...ids].sort())
+
+    await undo(page)
+    for (const [i, id] of ids.entries()) {
+      await expectDrawn(page, start[i]!, `undo ${id}`, id)
+      expect(await transformOf(page, id), `undo ${id}`).toBe(transforms[id])
+    }
+    await redo(page)
+    const zoom = await page.evaluate(() => window.svgEditor.svgCanvas.getZoom())
+    for (const [i, id] of ids.entries()) {
+      const dropped = id === 't' ? shift(start[i]!, 25 / zoom, 10 / zoom) : start[i]!
+      expect(distance(moved[i]!, dropped), `drag ${id}`).toBeLessThan(1)
+      await expectDrawn(page, moved[i]!, `redo ${id}`, id)
+    }
+  })
+
+  // By code only, as an embedding page can: a key ends the drag first.
+  test('undo brings back shapes that code added to the selection in mid-drag', async ({ page }) => {
+    const transforms: Record<string, string | null> = { t: null, plain: null, moved: 'translate(10 20)', tilted: 'rotate(30 250 370)' }
+    await load(page, `${SHAPES.rect}
+      <rect id="plain" x="400" y="150" width="60" height="40" ${PAINT}/>
+      <rect id="moved" x="200" y="250" width="100" height="40" ${PAINT} transform="${transforms.moved}"/>
+      <rect id="tilted" x="200" y="350" width="100" height="40" ${PAINT} transform="${transforms.tilted}"/>`)
+    const ids = Object.keys(transforms)
+    const drawn = () => Promise.all(ids.map(id => outlines(page, id)))
+    const undoSize = () => page.evaluate(() => window.svgEditor.svgCanvas.undoMgr.getUndoStackSize())
+    await select(page)
+    const start = await drawn()
+    const steps = await undoSize()
+
+    const [x, y] = await middleOf(page, '#t')
+    await page.mouse.move(x, y)
+    await page.mouse.down()
+    await page.mouse.move(x + 25, y + 10, { steps: 3 })
+    await page.evaluate((ids) => {
+      window.svgEditor.svgCanvas.addToSelection(ids.map(id => document.getElementById(id)!))
+    }, ids)
     await page.mouse.move(x + 50, y + 20, { steps: 3 })
     await page.mouse.up()
     const moved = await drawn()

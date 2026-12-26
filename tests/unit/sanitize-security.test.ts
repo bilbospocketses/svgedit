@@ -6,7 +6,7 @@
  * (or `dropXMLInternalSubset`). These are the tests that should have caught the
  * sanitizer-hardening findings (#1, #2, #3, #38, #39, #41, #42).
  */
-import { describe, it, expect, beforeEach, afterEach } from 'vitest'
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
 import { NS } from '../../packages/svgcanvas/core/namespaces.js'
 import * as sanitize from '../../packages/svgcanvas/core/sanitize.js'
 import * as utilities from '../../packages/svgcanvas/core/utilities.js'
@@ -116,6 +116,78 @@ describe('sanitizeSvg — <image> href scheme hardening (#2)', () => {
       sanitize.sanitizeSvg(img)
       expect(img.getAttribute('href')).toBe(href)
     }
+  })
+})
+
+describe('the address of a link', () => {
+  let svg: SVGSVGElement
+  const el = (name: string): Element => document.createElementNS(NS.SVG, name)
+
+  beforeEach(() => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {})
+    svg = el('svg') as SVGSVGElement
+    document.body.append(svg)
+    utilities.init({ getSvgRoot: () => svg } as never)
+  })
+  afterEach(() => {
+    svg.remove()
+    vi.restoreAllMocks()
+  })
+
+  const inText = (): Element => {
+    const link = document.createElement('a')
+    svg.append(el('foreignObject'))
+    svg.lastElementChild!.append(link)
+    return link
+  }
+  it.each<[string, () => Element]>([
+    ['a link', () => el('a')], ['a picture', () => el('image')], ['a link in formatted text', inText]
+  ])('%s keeps one exactly when the browser reads a web address in it', (_name, make) => {
+    const written = 'ftp://example.invalid/x'
+    const chars = [...Array(0x100).keys(), 0x2028, 0x3000, 0xFEFF].map((code) => String.fromCharCode(code))
+    const hrefs = chars.flatMap((char) => [0, 1, 3, 4, written.length].map((at) => written.slice(0, at) + char + written.slice(at)))
+    const reader = document.createElement('a')
+    const stays = (href: string): boolean => {
+      reader.setAttribute('href', href)
+      return ['http:', 'https:'].includes(reader.protocol)
+    }
+    const kept = (href: string): boolean => {
+      const link = make()
+      if (!link.parentNode) svg.append(link)
+      link.setAttribute('href', href)
+      sanitize.sanitizeSvg(link)
+      return link.hasAttribute('href')
+    }
+    expect(hrefs.filter((href) => kept(href) !== stays(href))).toEqual([])
+    expect(new Set(hrefs.map(stays)).size, 'some stay, and some do not').toBe(2)
+  })
+
+  it.each([
+    ['a', 'https://example.invalid/new', 'https://example.invalid/old'],
+    ['image', 'new.png', 'old.png'],
+    ['use', '#new', '#old'],
+    ['linearGradient', '#new', '#old'],
+    ['a', '', 'https://example.invalid/old']
+  ])('%s with two link attributes keeps the one that browsers read: %s', (name, href, old) => {
+    for (const order of [['href', 'xlink'], ['xlink', 'href']]) {
+      const link = el(name)
+      svg.append(link)
+      for (const kind of order) {
+        if (kind === 'href') link.setAttribute('href', href)
+        else link.setAttributeNS(NS.XLINK, 'xlink:href', old)
+      }
+      sanitize.sanitizeSvg(link)
+      expect(link.getAttribute('href'), order.join()).toBe(href)
+      expect(link.hasAttributeNS(NS.XLINK, 'href'), order.join()).toBe(false)
+    }
+  })
+
+  it.each([NS.SE, 'urn:example:other'])('an attribute of the namespace %s that is named like a link does not stay as one', (namespace) => {
+    const link = el('a')
+    svg.append(link)
+    link.setAttributeNS(namespace, 'other:href', 'https://example.invalid/x')
+    sanitize.sanitizeSvg(link)
+    expect(link.getAttributeNames().filter((name) => name.endsWith('href'))).toEqual([])
   })
 })
 

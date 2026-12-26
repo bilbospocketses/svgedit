@@ -10,7 +10,7 @@ import Paint from './paint.js'
 import { NS } from './namespaces.js'
 import {
   getVisibleElements, getStrokedBBoxDefaultVisible, findDefs,
-  walkTree, getHref, setHref, getElement
+  walkTree, getHref, setHref, getElement, toOneLine
 } from './utilities.js'
 import {
   convertToNum
@@ -724,7 +724,11 @@ const getTextMethod = (): string => {
  * Updates the text element with the given string.
  */
 const setTextContentMethod = (val: string): void => {
-  svgCanvas.changeSelectedAttribute('#text', val)
+  // The field of the editor holds a single line. A text with line breaks has not changed for that.
+  const changed = svgCanvas.getSelectedElements().filter((elem) => elem && toOneLine(elem.textContent ?? '') !== val)
+  if (changed.length > 0) { svgCanvas.changeSelectedAttribute('#text', val, changed) }
+  // Typing the old text again brings its elements back. A save may have dropped the defs they use.
+  changed.forEach((elem) => { if (elem?.firstElementChild) { svgCanvas.restoreRefElements(elem) } })
   svgCanvas.textActions.init(val)
   svgCanvas.textActions.setCursor()
 }

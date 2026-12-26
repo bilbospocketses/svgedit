@@ -39,7 +39,6 @@ describe('mouseUpEvent (characterization for #89 extraction)', () => {
       _rubberBox: rubberBox,
       _drawnPath: null as Element | null,
       addedNew: false,
-      hasDragStartTransform: false,
       dragStartTransforms: undefined as undefined | Map<Element, string>,
       dragStartBBoxes: undefined as undefined | Map<Element, unknown>,
       _grips: grips,
@@ -74,7 +73,6 @@ describe('mouseUpEvent (characterization for #89 extraction)', () => {
       },
 
       recalculateDimensions: vi.fn(() => null),
-      recalculateAllSelectedDimensions: vi.fn(),
       addCommandToHistory: vi.fn(),
       removeFromSelection: vi.fn(),
       selectOnly: vi.fn(),
@@ -209,7 +207,6 @@ describe('mouseUpEvent (characterization for #89 extraction)', () => {
 
     expect(canvas._grips.resize).toHaveBeenCalled()
     expect(canvas.dragStartTransforms).toBeUndefined()
-    expect(canvas.hasDragStartTransform).toBe(false)
   })
 
   it('hands recalculateDimensions the transform each dragged element started with', () => {
@@ -252,6 +249,18 @@ describe('mouseUpEvent (characterization for #89 extraction)', () => {
     canvas._selected = [path]
     canvas._rStartX = 50
     canvas._rStartY = 50
+
+    fireMouseUp({ target: path })
+
+    expect(canvas.pathActions.select).toHaveBeenCalledWith(path)
+  })
+
+  it('takes a release for a click also where the zoom has rounded the point of the press', () => {
+    const path = svgEl('path')
+    contentGroup.appendChild(path)
+    canvas._selected = [path]
+    canvas._rStartX = 50.00000000000001
+    canvas._rStartY = 49.99999999999999
 
     fireMouseUp({ target: path })
 
@@ -400,14 +409,35 @@ describe('mouseUpEvent (characterization for #89 extraction)', () => {
     expect(canvas.textActions.mouseUp).toHaveBeenCalled()
   })
 
-  it('rotate mode commits the undoable change, recalculates, and fires changed', () => {
+  it('rotate mode commits the undoable change and its recalculation as one step, and fires changed', () => {
+    const el = svgEl('rect')
+    contentGroup.appendChild(el)
+    const recalculated = {}
+    const batch = { isEmpty: () => false, addSubCommand: vi.fn() }
     canvas._mode = 'rotate'
+    canvas._selected = [el]
+    canvas.dragStartTransforms = new Map([[el, '']])
+    canvas.undoMgr.finishUndoableChange = vi.fn(() => batch)
+    canvas.recalculateDimensions = vi.fn(() => recalculated)
     fireMouseUp()
     expect(canvas._mode).toBe('select')
-    expect(canvas.undoMgr.finishUndoableChange).toHaveBeenCalled()
-    expect(canvas.addCommandToHistory).toHaveBeenCalled() // batch not empty
-    expect(canvas.recalculateAllSelectedDimensions).toHaveBeenCalled()
+    expect(canvas.undoMgr.finishUndoableChange).toHaveBeenCalledTimes(1)
+    expect(canvas.recalculateDimensions).toHaveBeenCalledWith(el)
+    expect(batch.addSubCommand).toHaveBeenCalledWith(recalculated)
+    expect(canvas.addCommandToHistory).toHaveBeenCalledExactlyOnceWith(batch)
     expect(canvas.call).toHaveBeenCalledWith('changed', canvas._selected)
+    expect(canvas.runExtensions).toHaveBeenCalledTimes(1)
+  })
+
+  it('rotate mode leaves an element alone that was not turned', () => {
+    canvas._mode = 'rotate'
+    canvas._selected = [svgEl('rect')]
+    canvas.undoMgr.finishUndoableChange = vi.fn(() => ({ isEmpty: () => true }))
+    fireMouseUp()
+    expect(canvas._mode).toBe('select')
+    expect(canvas.recalculateDimensions).not.toHaveBeenCalled()
+    expect(canvas.addCommandToHistory).not.toHaveBeenCalled()
+    expect(canvas.call).not.toHaveBeenCalled()
   })
 
   // ---- runExtensions feedback --------------------------------------------
@@ -439,7 +469,6 @@ describe('mouseUpEvent (characterization for #89 extraction)', () => {
     canvas.dragStartBBoxes = new Map()
     fireMouseUp()
     expect(canvas.runExtensions).toHaveBeenCalledTimes(1)
-    expect(canvas.hasDragStartTransform).toBe(false)
     expect(canvas.dragStartTransforms).toBeUndefined()
     expect(canvas.dragStartBBoxes).toBeUndefined()
     expect(canvas.setStartTransform).toHaveBeenCalledWith(null)

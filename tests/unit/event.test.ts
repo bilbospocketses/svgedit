@@ -167,7 +167,7 @@ describe('event', () => {
   })
 
   it('mouseDownEvent() starts a new drag, also when the last one never ended', () => {
-    canvas.hasDragStartTransform = true
+    canvas.dragStartTransforms = new Map([[rubberBox, '']])
     canvas.mouseDownEvent({
       clientX: 10,
       clientY: 20,
@@ -177,7 +177,7 @@ describe('event', () => {
       preventDefault () {},
       target: contentGroup
     })
-    expect(canvas.hasDragStartTransform).toBe(false)
+    expect(canvas.dragStartTransforms).toBeUndefined()
   })
 
   it('mouseOutEvent() dispatches mouseup with coordinates', () => {

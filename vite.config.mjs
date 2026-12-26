@@ -11,11 +11,13 @@ const editorEntries = [
 ]
 
 const htmlStringPlugin = string({
+  // With `**/` in front, a pattern does not depend on the folder that the command is started in, and the
+  // name of the checkout is no part of it: parentheses in a full path would count as pattern signs.
   include: [
-    'src/editor/dialogs/**/*.html',
-    'src/editor/panels/*.html',
-    'src/editor/templates/*.html',
-    'src/editor/extensions/*/*.html'
+    '**/src/editor/dialogs/**/*.html',
+    '**/src/editor/panels/*.html',
+    '**/src/editor/templates/*.html',
+    '**/src/editor/extensions/*/*.html'
   ]
 })
 htmlStringPlugin.enforce = 'post'

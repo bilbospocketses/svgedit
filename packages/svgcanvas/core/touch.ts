@@ -36,6 +36,7 @@ const touchHandler = (ev: TouchEvent): void => {
     shiftKey: false,
     metaKey: false,
     button: 0, // main button (usually left)
+    buttons: type === 'mouseup' ? 0 : 1,
     relatedTarget: null
   })
   if (changedTouches.length < 2) {

@@ -289,7 +289,8 @@ export class SelectorManager {
     this.selectorParentGroup = null
     this.rubberBandBox = null
     this.selectors = []
-    this.selectorMap = {}
+    // No prototype, here and in initGroup: the keys are ids from the drawing, which can be any text.
+    this.selectorMap = Object.create(null) as Record<string, Selector>
     this.selectorGrips = {
       nw: null,
       n: null,
@@ -328,7 +329,7 @@ export class SelectorManager {
     this.selectorParentGroup?.append(this.selectorGripsGroup)
     svgCanvas.getSvgRoot().append(this.selectorParentGroup)
 
-    this.selectorMap = {}
+    this.selectorMap = Object.create(null) as Record<string, Selector>
     this.selectors = []
     this.rubberBandBox = null
 
@@ -356,7 +357,9 @@ export class SelectorManager {
         attr: {
           id: ('selectorGrip_rotateconnector'),
           stroke: '#22C',
-          'stroke-width': '1'
+          'stroke-width': '1',
+          // It ends on the upper middle grip, which has to get the press.
+          'pointer-events': 'none'
         }
       }) as SVGElement
     this.selectorGripsGroup.append(this.rotateGripConnector)

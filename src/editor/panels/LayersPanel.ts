@@ -13,6 +13,8 @@ const safeClick = (el: HTMLElement | null, handler: EventListenerOrEventListener
 class LayersPanel {
   updateContextPanel: () => void
   editor: Editor
+  /** What fades the other layers while the mouse is on a name. */
+  private fades: Animation[] = []
 
   constructor (editor: Editor) {
     this.updateContextPanel = editor.topPanel.updateContextPanel.bind(editor.topPanel)
@@ -136,18 +138,8 @@ class LayersPanel {
     this.populateLayers()
   }
 
-  index (el: Element | null): number {
-    if (!el) return -1
-    const tbody = document.querySelector('#layerlist tbody')
-    if (!tbody) return -1
-    return Array.from(tbody.children).indexOf(el)
-  }
-
   mergeLayer (): void {
-    if (
-      (this.index(document.querySelector('#layerlist tr.layersel')) - 1) ===
-      this.editor.svgCanvas.getCurrentDrawing().getNumLayers() - 1
-    ) {
+    if (this.editor.svgCanvas.indexCurrentLayer() < 1) {
       return
     }
     this.editor.svgCanvas.mergeLayer()
@@ -184,31 +176,24 @@ class LayersPanel {
   /**
    * This function highlights the layer passed in (by fading out the other layers).
    * If no layer is passed in, this function restores the other layers.
+   * Animations fade them, as those only change what is seen: an attribute, a class or a style on a layer
+   * would get into the file, an export, a copy or an undo step.
    */
   toggleHighlightLayer (layerNameToHighlight?: string): void {
-    let i
-    const curNames = []
-    const numLayers = this.editor.svgCanvas.getCurrentDrawing().getNumLayers()
-    for (i = 0; i < numLayers; i++) {
-      curNames[i] = this.editor.svgCanvas.getCurrentDrawing().getLayerName(i)
-    }
-
-    if (layerNameToHighlight) {
-      curNames.forEach((curName) => {
-        if (curName !== layerNameToHighlight) {
-          this.editor.svgCanvas
-            .getCurrentDrawing()
-            .setLayerOpacity(curName, 0.5)
-        }
-      })
-    } else {
-      curNames.forEach((curName) => {
-        this.editor.svgCanvas.getCurrentDrawing().setLayerOpacity(curName, 1.0)
-      })
+    this.fades.forEach((fade) => { fade.cancel() })
+    this.fades = []
+    if (!layerNameToHighlight) return
+    for (const layer of this.editor.svgCanvas.getCurrentDrawing().all_layers) {
+      if (layer.getName() === layerNameToHighlight) continue
+      const group = layer.getGroup()
+      const opacity = Number(getComputedStyle(group).opacity) / 2
+      this.fades.push(group.animate({ opacity: [opacity, opacity] }, { duration: 0, fill: 'forwards' }))
     }
   }
 
   populateLayers (): void {
+    // The name under the mouse goes, and the mouse never leaves it.
+    this.toggleHighlightLayer()
     this.editor.svgCanvas.clearSelection()
     const layerlist = $id('layerlist')?.querySelector('tbody')
     if (!layerlist) return
