@@ -42,10 +42,12 @@
 # a number is handed out again.
 #
 # The command's stdout and stderr go, merged into one stream, to this step's output and to FILE (when
-# given; otherwise to a temporary file, removed at the end). On a stall it prints a hang record (what
-# was running, how long, when the last line came, the last lines and the process tree), stops the
-# step, lists the containers, stops the step's own, and exits 124. Otherwise it exits with the
-# command's own status. If the command ends but its output stays open with nothing new for
+# given; otherwise to a temporary file, removed at the end). On a stall it takes a hang record (what
+# was running, how long, when the last line came, the last lines and the process tree, each line cut
+# to 500 characters), stops the step, and only then prints the record: an output that nobody reads
+# cannot hold up the stop, and the tree is from before it. When the stop itself has to wait, the record
+# comes after that wait. Then it lists the containers, stops the step's own, and exits 124. Otherwise it
+# exits with the command's own status. If the command ends but its output stays open with nothing new for
 # STALL_DRAIN_S seconds (default 30), all processes the step still has are named and stopped, also
 # those that do not hold the output. If nothing holds the output open, what the command left running
 # is left alone.
@@ -80,7 +82,8 @@
 # their arguments, which can hold secrets. For this script's own tests, STALL_S overrides STALL_MIN in
 # seconds, STALL_POLL_S sets the poll interval, and STALL_NET_DEV the file read in place of
 # /proc/net/dev. Every number may be a fraction; the windows round up to a whole second. The poll
-# interval must be above 0. STALL_SUSPECT_S overrides STALL_SUSPECT_MIN in seconds.
+# interval, the stall window and the suspect time must be above 0. STALL_SUSPECT_S overrides STALL_SUSPECT_MIN
+# in seconds.
 #
 # A line that cannot be written is lost, and the watching and the stop go on. If tee could not write all of
 # the output, a command that ended with 0 exits 1, and the duration line says so. A reader that went away,
@@ -89,7 +92,7 @@
 # ended with 0, its terminal was gone and a child it left had to be stopped, the .ps1 exits 1, this script 0.
 #
 # What it does not promise. While nobody reads its output and that stays open (a paused terminal), it waits
-# at its write, and neither a stall nor a signal is acted on. If this script itself gets KILL, or the machine
+# at its next write, and acts on no stall and no signal while it waits there. If this script itself gets KILL, or the machine
 # can start no process, the step runs on unwatched. A program whose main thread has ended counts as ended.
 # With no room left for the log, a step that prints can be stopped as silent. A line of hundreds of MB without
 # an end is held or printed whole. For stall-watch.ps1 also: after a stall a container of its step can run
@@ -107,8 +110,10 @@ kind=""
 containers=""
 while [ $# -gt 0 ]; do
   case $1 in
-    --log) log=$2; shift 2 ;;
-    --name) name=$2; shift 2 ;;
+    --log|--name)
+      if [ $# -lt 2 ]; then echo "stall-watch.sh: $1 needs a value" >&2; exit 2; fi
+      if [ "$1" = --log ]; then log=$2; else name=$2; fi
+      shift 2 ;;
     --kind) kind=${2:-}; shift; if [ $# -gt 0 ]; then shift; fi ;;
     --containers)
       containers=${2:-}
@@ -149,6 +154,10 @@ poll_s=${STALL_POLL_S:-5}
 tick=$(getconf CLK_TCK 2> /dev/null || echo 100)
 if [ -n "${STALL_S:-}" ]; then stall_s=$(whole STALL_S "$STALL_S" 1) || exit 2
 else stall_s=$(whole STALL_MIN "${STALL_MIN:-20}" 60) || exit 2; fi
+if [ "$stall_s" = 0 ]; then
+  echo "stall-watch.sh: STALL_MIN and STALL_S must be above 0: every step would be stopped at its first poll" >&2
+  exit 2
+fi
 if [ -n "${STALL_SUSPECT_S:-}" ]; then suspect_s=$(whole STALL_SUSPECT_S "$STALL_SUSPECT_S" 1) || exit 2
 else suspect_s=$(whole STALL_SUSPECT_MIN "${STALL_SUSPECT_MIN:-60}" 60) || exit 2; fi
 if [ "$suspect_s" = 0 ]; then
@@ -528,7 +537,8 @@ give_up() {
 # quiet time. stopped says that nobody who was known of the step is left
 stopped=0
 stop_step() {
-  local key waiting last="" quiet=0 grace=$(( grace_s * 1000 )) early=$(( stall_s < 20 ? stall_s * 500 : 10000 )) pause=200
+  local key waiting state quiet=0 grace=$(( grace_s * 1000 )) early=$(( stall_s < 20 ? stall_s * 500 : 10000 )) pause=200
+  local -A states=()
   refused=()
   if [ "$grace" -gt 0 ]; then
     # Each finds its TERM waiting when it goes on
@@ -553,7 +563,10 @@ stop_step() {
       nap 0.2
       continue
     fi
-    if [ "$known ${left[*]}" = "$last" ]; then quiet=$(( quiet + pause )); else last="$known ${left[*]}"; quiet=0; fi
+    # Only a state that was never seen in this stop is a change: one that goes to and fro would keep it waiting for ever.
+    # Sorted, since the order of left says nothing
+    state="$known $(printf '%s\n' "${left[@]}" | sort)"
+    if [ -n "${states[$state]:-}" ]; then quiet=$(( quiet + pause )); else states[$state]=1; quiet=0; fi
     if [ "$early" -gt 0 ] && [ "$quiet" -ge "$early" ]; then
       early=0
       echo "::notice title=${name} stop::still there after the kill: $who; waiting until nothing has changed for $(minutes "$stall_s"), then giving up"
@@ -664,6 +677,19 @@ stop_containers() {
   echo "::warning title=${name} containers::the containers labeled $containers were not all seen to stop; they can still be running"
 }
 
+# The hang record of a stall, from before the stop, until it has been printed
+record=""
+tell_record() {
+  if [ -n "$record" ]; then printf '%s\n' "$record"; fi
+  record=""
+}
+# Cuts each line it reads to 500 characters. The first cut is in bytes, of which a character has at most 4,
+# so that bash never gets a line of many MB
+short() {
+  local line
+  tr -d '\0' | cut -b -2000 | while IFS= read -r line || [ -n "$line" ]; do printf '%s\n' "${line:0:500}"; done
+}
+
 # SIG$1 arrived: stops the step and exits with $2. Until the command is known, its own start and that
 # of tee included, the signal is only noted, and the start below acts on it; so it is while any other
 # child is being started
@@ -682,6 +708,8 @@ interrupted() {
   {
     # A stop that was given up is not tried again
     if [ "$unproven" = 0 ] && stop_step; then check_output; fi
+    # Of a stall whose stop this signal cut short
+    tell_record
     stop_containers
     end_reader
     if [ "$unproven" = 1 ]; then ending="its end is not proven"; else ending="no process of this step is seen any more"; fi
@@ -763,19 +791,26 @@ while ! ended "$cmd"; do
     stalled=1
     if [ "$kind" = own ]; then why="no output for $(minutes $(( quiet / 1000 ))) (it is our own code, whose CPU use alone is no progress)"
     else why="no output, and no gain in CPU, reading or writing, for $(minutes $(( quiet / 1000 )))"; fi
-    echo "::error title=${name} stalled::${why}, after $(minutes $(( clock - start ))); stopping it. The hang record is in the step's log."
-    echo "===== HANG RECORD: ${name} ====="
-    echo "running:     $*"
-    echo "elapsed:     $(minutes $(( clock - start )))"
-    echo "last output: $(minutes $(( clock - spoke ))) ago, at $(date -u -r "$log" +%H:%M:%SZ)"
-    echo "activity:    $(activity "$cpu_since" "$io_since") since the last output; $(activity "$cpu_total" "$io_total") in all"
-    echo "----- last 40 lines -----"
-    tail -n 40 "$log"
-    echo "----- process tree -----"
-    procs
-    echo "===== END HANG RECORD ====="
-    # The step first: docker can hang, and must not keep a hung step alive
+    # Nothing is printed before the stop, not even this first line, which needs no other program
+    record="::error title=${name} stalled::${why}, after $(minutes $(( clock - start ))); stopping it. The hang record is in the step's log."
+    record+=$'\n'$(
+      trap '' INT TERM HUP QUIT
+      {
+        echo "===== HANG RECORD: ${name} ====="
+        echo "running:     $*"
+        echo "elapsed:     $(minutes $(( clock - start )))"
+        echo "last output: $(minutes $(( clock - spoke ))) ago, at $(date -u -r "$log" +%H:%M:%SZ)"
+        echo "activity:    $(activity "$cpu_since" "$io_since") since the last output; $(activity "$cpu_total" "$io_total") in all"
+        echo "----- last 40 lines -----"
+        tail -n 40 "$log"
+        echo "----- process tree -----"
+        procs
+        echo "===== END HANG RECORD ====="
+      } | short
+    )
     stop_step
+    tell_record
+    # Docker comes last: it can hang, and must not keep a hung step alive
     echo "----- containers, after the stop -----"
     ask_docker ps
     case $? in

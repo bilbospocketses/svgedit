@@ -32,8 +32,10 @@
 # there and cannot be read still belongs to the step. Hidden reading and writing alone makes no poll unknown: a process
 # whose CPU can be read is judged by its CPU, or no step with a sudo child could ever stall.
 #
-# With no progress for STALL_MIN minutes (default 20), the step has stalled: it prints a hang record (what was
-# running, how long, when the last line came, the last lines and the step's processes), stops the step and exits 124.
+# With no progress for STALL_MIN minutes (default 20), the step has stalled: it takes a hang record (what was
+# running, how long, when the last line came, the last lines and the step's processes, each cut to 500 characters), stops the
+# step, and only then prints the record and exits 124: an output that nobody reads cannot hold up the stop. When the stop
+# itself has to wait, the record comes after that wait.
 # Otherwise it exits with the command's own exit code. Quiet time is counted in polls, as in stall-watch.sh: each poll
 # without progress adds the poll interval, so a clock that is set, or a machine that sleeps, adds no quiet time.
 #
@@ -89,8 +91,8 @@
 # least: what a process does after the last poll that saw it is not counted) and what the runner received, as a notice.
 # That last count is for the notice alone. It says "at least" when a reading failed, and "unknown" when there is nothing to compare.
 # Processes are named without their arguments, which can hold secrets. For this script's own tests, STALL_S overrides
-# STALL_MIN in seconds, STALL_SUSPECT_S does the same for STALL_SUSPECT_MIN, and STALL_POLL_S, which must be above 0, sets
-# the poll interval; and on Linux the Windows rules apply when the caller has a function Get-CimInstance that gives the
+# STALL_MIN in seconds, STALL_SUSPECT_S does the same for STALL_SUSPECT_MIN, and STALL_POLL_S sets the poll interval. These
+# five must be above 0. And on Linux the Windows rules apply when the caller has a function Get-CimInstance that gives the
 # process list.
 # $own is this script's own exit code, unset until it has one. Each exit sets it, gives it to the host, and only then exits.
 # An interrupt can replace the exit itself, but not the code: before the host has it, the stop runs the outermost finally,
@@ -133,6 +135,7 @@ $drainS = Read-Setting STALL_DRAIN_S 30
 $rxStep = 1MB * (Read-Setting STALL_RX_MIB 4)
 $suspectS = if ($env:STALL_SUSPECT_S) { Read-Setting STALL_SUSPECT_S 0 } else { 60 * (Read-Setting STALL_SUSPECT_MIN 60) }
 if (-not $refused -and $pollS -le 0) { $refused = "STALL_POLL_S must be above 0: $pollS" }
+if (-not $refused -and $stallS -le 0) { $refused = 'STALL_MIN and STALL_S must be above 0: every step would be stopped at its first poll' }
 if (-not $refused -and $suspectS -le 0) { $refused = 'STALL_SUSPECT_MIN and STALL_SUSPECT_S must be above 0: a notice at every poll says nothing' }
 # There was a floor under what counts as progress. Nobody may rely on one that is not there
 if ($env:STALL_CPU_S -or $env:STALL_IO_MIB) { $refused = 'STALL_CPU_S and STALL_IO_MIB are gone: any gain is progress for --kind outside, and none is for --kind own' }
@@ -313,9 +316,20 @@ function Get-Tree([int]$root) {
     $all | Where-Object { $born.ContainsKey([int]$_.ProcessId) -and $_.ProcessId -ne $PID } |
         Select-Object ProcessId, ParentProcessId, Name, KernelModeTime, UserModeTime, ReadTransferCount, WriteTransferCount, OtherTransferCount, @{ Name = 'Born'; Expression = { Get-Ticks $_.CreationDate } }
 }
-# The program only: arguments can hold secrets
-function Show-Tree([object[]]$Tree) {
-    foreach ($p in $Tree) { Write-Line ('{0,7} ppid {1,7} {2}' -f $p.ProcessId, $p.ParentProcessId, $p.Name) }
+# A line for each process. The program only: arguments can hold secrets
+function Format-Tree([object[]]$Tree) {
+    foreach ($p in $Tree) { '{0,7} ppid {1,7} {2}' -f $p.ProcessId, $p.ParentProcessId, $p.Name }
+}
+# The first 500 characters of a line, without half of a pair of surrogates at the end
+function Get-Short([string]$s) {
+    if ($s.Length -le 500) { return $s }
+    $s.Substring(0, $(if ([char]::IsHighSurrogate($s[499])) { 499 } else { 500 }))
+}
+# The hang record of a stall, from before the stop, until it has been printed
+$record = @()
+function Show-Record {
+    foreach ($l in $script:record) { Write-Line $l }
+    $script:record = @()
 }
 
 $exe = (Get-Command $Command[0] -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1).Source
@@ -709,18 +723,22 @@ try {
                 $elapsed = $running.Elapsed.TotalSeconds
                 $why = if ($kind -ceq 'own') { "no output for $(Format-Span $quiet) (it is our own code, whose CPU use alone is no progress)" }
                 else { "no output, and no gain in CPU, reading or writing, for $(Format-Span $quiet)" }
-                Write-Line "::error title=$Name stalled::$why, after $(Format-Span $elapsed); stopping it. The hang record is in the step's log."
-                Write-Line "===== HANG RECORD: $Name ====="
-                Write-Line "running:     $($Command -join ' ')"
-                Write-Line "elapsed:     $(Format-Span $elapsed)"
-                Write-Line "last output: $(Format-Span $sinceLine.Elapsed.TotalSeconds) ago, at $($script:lastLine.ToString('HH:mm:ss'))Z"
-                Write-Line "activity:    $(Format-Activity $cpuSince $ioSince) since the last output; $(Format-Activity $cpuTotal $ioTotal) in all"
-                Write-Line '----- last 40 lines -----'
-                foreach ($l in $tail) { Write-Line $l }
-                Write-Line '----- process tree -----'
-                Show-Tree $step
-                Write-Line '===== END HANG RECORD ====='
+                # Nothing is printed before the stop, not even the first line
+                $record = @(
+                    "::error title=$Name stalled::$why, after $(Format-Span $elapsed); stopping it. The hang record is in the step's log."
+                    "===== HANG RECORD: $Name ====="
+                    "running:     $($Command -join ' ')"
+                    "elapsed:     $(Format-Span $elapsed)"
+                    "last output: $(Format-Span $sinceLine.Elapsed.TotalSeconds) ago, at $($script:lastLine.ToString('HH:mm:ss'))Z"
+                    "activity:    $(Format-Activity $cpuSince $ioSince) since the last output; $(Format-Activity $cpuTotal $ioTotal) in all"
+                    '----- last 40 lines -----'
+                    $tail
+                    '----- process tree -----'
+                    Format-Tree $step
+                    '===== END HANG RECORD ====='
+                ) | ForEach-Object { Get-Short $_ }
                 Stop-Step
+                Show-Record
                 break
             }
         }
@@ -751,7 +769,7 @@ try {
             }
             $quiet = 0
             Write-Line "::notice title=$Name leftovers::the command ended, but its output stayed open for $($drainS)s with nothing new; stopping what it left running"
-            if (Measure-Tree) { Show-Tree $step } else { Write-Line "(the process list could not be read: $treeError)" }
+            if (Measure-Tree) { foreach ($l in Format-Tree $step) { Write-Line $l } } else { Write-Line "(the process list could not be read: $treeError)" }
             Stop-Step
         }
         if (-not $more) { Start-Sleep -Milliseconds 100 }
@@ -784,7 +802,8 @@ try {
     try {
         if ($signals -and $proc -and (-not $proc.HasExited -or $signals.RequestedSignal)) { Stop-Step }
     } finally {
-        if ($signals) { $signals.Dispose() }
+        # Of a stall whose stop was cut short
+        try { Show-Record } finally { if ($signals) { $signals.Dispose() } }
     }
 }
 } finally {

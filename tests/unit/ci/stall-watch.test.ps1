@@ -11,6 +11,7 @@
 # - *-reused-*-work: the same, but its number was an earlier process's until the last poll before a
 #   stall, and only its own work, counted from zero, can prevent that stall
 # - *-late-child: it starts a process of its own, and in the drain it then ends
+# In stall-long-line the command's last line has 100000 characters.
 # Every wait is for an event, so a slow machine only makes it longer. One that never comes stops the
 # output, and the watchdog around this test ends it as a stall.
 param([string]$Role = 'test', [string]$Box, [string]$Case, [string]$Watchdog = "$PSScriptRoot/../../../.github/scripts/stall-watch.ps1")
@@ -21,6 +22,7 @@ $ErrorActionPreference = 'Stop'
 $limits = @{ STALL_POLL_S = '0.5'; STALL_S = '2'; STALL_DRAIN_S = '2' }
 $stallPolls = [double]$limits.STALL_S / [double]$limits.STALL_POLL_S
 $workTurns = 8
+$longLine = 'its start ' + 'x' * 99990
 
 function Write-Flag([string]$name, [string]$text) {
     [System.IO.File]::WriteAllText("$Box/$name.new", $text)
@@ -52,6 +54,7 @@ if ($Role -eq 'command') {
     Write-Flag command $PID
     (Invoke-Role middle).WaitForExit()
     Write-Flag orphaned ''
+    if ($Case -eq 'stall-long-line') { [Console]::Out.WriteLine($longLine) }
     if ($Case -like 'stall*') { Wait-Flag }
     if ($Case -like '*-work') { Wait-Flag worked }
     exit 5
@@ -174,6 +177,11 @@ if ($Role -eq 'watchdog') {
         [Diagnostics.CodeAnalysis.SuppressMessageAttribute('PSAvoidOverwritingBuiltInCmdlets', '', Justification='TEST-ONLY: supplies the process list that the Windows rules read, so that they also run on Linux.')]
         param()
         Wait-Turn
+        # What the watchdog has said when its stop begins
+        if (-not (Test-Path "$Box/said-before") -and (Get-PSCallStack).Command -contains 'Stop-Step') {
+            $from = [System.IO.StreamReader]::new([System.IO.FileStream]::new("$Box/output", 'Open', 'Read', 'ReadWrite'))
+            try { Write-Flag said-before $from.ReadToEnd() } finally { $from.Dispose() }
+        }
         $all = @(Get-AllProcesses @args)
         # What the real list holds can only be read, so what is changed is a copy
         $fields = 'ProcessId', 'ParentProcessId', 'Name', 'CommandLine', 'KernelModeTime', 'UserModeTime', 'ReadTransferCount', 'WriteTransferCount', 'OtherTransferCount', 'CreationDate'
@@ -327,6 +335,17 @@ function Test-Case {
         if ($Case -like 'stall*') {
             Assert ($output -match '(?m)^::error title=probe stalled::') 'the step stalled'
             Assert ($watch.ExitCode -eq 124) "the exit code is 124, not $($watch.ExitCode)"
+            # An output that nobody reads would hold up a stop that comes after a line
+            $before = Get-Flag said-before
+            Assert ($before -notmatch 'title=probe stalled::|HANG RECORD') 'nothing of the record is printed before the stop'
+            $record = [regex]::Match($output, '(?s)===== HANG RECORD: probe =====(.*)===== END HANG RECORD =====').Groups[1].Value -split '\r?\n'
+            $tree = @($record | Select-Object -Skip (1 + [array]::IndexOf($record, '----- process tree -----')))
+            Assert (@($tree -match "^ *$(Get-Flag command) ppid ").Count -eq 1) "the tree in the record names the command, as it was before the stop: $($tree -join ' | ')"
+            if ($Case -eq 'stall-long-line') {
+                Assert (@($record | Where-Object { $_.Length -gt 500 }).Count -eq 0) 'no line of the record has more than 500 characters'
+                Assert ($longLine.Substring(0, 500) -cin $record) 'the record has the start of the long line'
+                Assert ($longLine -cin ($output -split '\r?\n')) 'the output has the long line whole'
+            }
         } else {
             Assert ($output -match '(?m)^::notice title=probe leftovers::') 'the output stayed open'
             Assert ($watch.ExitCode -eq 5) "the exit code is 5, not $($watch.ExitCode)"
@@ -366,7 +385,7 @@ function Test-Case {
 
 $cases = 'stall', 'drain', 'stall-control', 'drain-control', 'stall-refused', 'drain-refused',
     'drain-cpu-work', 'drain-io-work', 'drain-reused-cpu-work', 'drain-reused-io-work', 'stall-late-child', 'drain-late-child',
-    'stall-uncounted-start', 'drain-uncounted-start', 'stall-uncounted-later', 'drain-uncounted-later', 'drain-uncounted'
+    'stall-uncounted-start', 'drain-uncounted-start', 'stall-uncounted-later', 'drain-uncounted-later', 'drain-uncounted', 'stall-long-line'
 if ($Case) {
     $chosen = $Case -split ','
     $unknown = @($chosen | Where-Object { $_ -notin $cases })

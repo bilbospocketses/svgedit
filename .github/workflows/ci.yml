@@ -16,8 +16,8 @@
 # No job has a time limit: a slow runner makes a step slow, not wrong. Each step
 # that installs, builds, downloads or tests runs under
 # .github/scripts/stall-watch.sh (stall-watch.ps1 on Windows), which stops it
-# only after 20 minutes without progress. It then prints a hang record and stops
-# everything the step started. Either way it reports the step's duration and its
+# only after 20 minutes without progress. It then stops everything the step
+# started and prints a hang record. Either way it reports the step's duration and its
 # longest silence as a notice.
 #
 # What progress is depends on whose code does the work, and each call says so:

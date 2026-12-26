@@ -192,7 +192,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   check while the step goes on, or lets a stopped step run on.
 - CI: the notice with a step's duration also gives its longest silence. It says "at least" where work
   or received data can be missing from the figures.
-- CI: a time limit may be a fraction, and one that is not a number stops the step before it starts.
+- CI: a step without progress is stopped before its hang record is printed, so an output that nobody
+  reads cannot hold up the stop. No line of the record is longer than 500 characters.
+- CI: a time limit may be a fraction. One that is not a number stops the step before it starts, and
+  so does a limit of 0 for the time without progress.
 - CI on Linux: the temporary log of a step is removed at its end.
 
 ### Added (Docker image -- 2026-12-24)

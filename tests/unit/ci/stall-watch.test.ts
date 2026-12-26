@@ -12,6 +12,8 @@ const SCRIPT = fileURLToPath(new URL('../../../.github/scripts/stall-watch.sh', 
 const POLL = { STALL_POLL_S: '1' }
 // timing: allow -- must-time-out rows: the command never makes progress, so any window ends the same way
 const SHORT_WINDOW = { ...POLL, STALL_S: '3' }
+// timing: allow -- the step ends by its own trap, so the grace before a KILL only has to be longer than that
+const LONG_GRACE = { ...SHORT_WINDOW, STALL_GRACE_S: '600' }
 // Eight looks without progress are a stall, and what these steps do, they do for twelve.
 // timing: allow -- every look waits until work was done since the last one, however long that takes
 const WORK_WINDOW = { STALL_POLL_S: '0.5', STALL_S: '4', STALL_NET_DEV: '/dev/null' }
@@ -148,6 +150,10 @@ const watch = (ctx: TestContext, command: string, env: Record<string, string>, o
 const watchWithClock = (ctx: TestContext, command: string, env: Record<string, string>) =>
   run(ctx, [SCRIPT, '--kind', 'own', '--name', 'probe', '--', 'bash', '-c', `${LOOKS}; ${command}`], { ...POLL, ...env }, STAND_IN_CLOCK)
 
+/** The lines of the hang record. */
+const hangRecord = (output: string) =>
+  (/===== HANG RECORD: probe =====\n(.*)\n===== END HANG RECORD =====/s.exec(output)?.[1] ?? '').split('\n')
+
 /** Runs a silent command that does something before each look, and expects it to reach its own end. */
 async function expectToLive (ctx: TestContext, command: string, files: Record<string, string> = {}) {
   const { status, output } = await run(ctx, [SCRIPT, '--kind', 'outside', '--name', 'probe', '--', 'bash', '-c', `${command}; exit 7`], WORK_WINDOW, files)
@@ -262,6 +268,75 @@ describe.concurrent('stall-watch.sh', () => {
     ctx.expect(status).toBe(124)
   })
 
+  // An output that nobody reads would hold up a stop that comes after a line.
+  it('stops a stalled step before it prints a line of the hang record', async ctx => {
+    // The step ends once its note is in the log, and so has been printed.
+    const step = 'trap \'echo told to stop; until grep -qx "told to stop" "$BOX/step.log"; do /bin/sleep 0.05; done; exit\' TERM; /bin/sleep 600 & wait'
+    const script = `bash "${SCRIPT}" --kind own --name probe --log "$BOX/step.log" -- bash -c "$STEP"`
+    const { status, output } = await run(ctx, ['-c', script], { ...LONG_GRACE, STEP: step })
+    const lines = output.split('\n')
+    const said = lines.indexOf('told to stop')
+    ctx.expect(said).toBeGreaterThanOrEqual(0)
+    ctx.expect(lines.findIndex(line => line.startsWith('::error title=probe stalled::'))).toBeGreaterThan(said)
+    ctx.expect(lines.indexOf('===== HANG RECORD: probe =====')).toBeGreaterThan(said)
+    ctx.expect(status).toBe(124)
+  })
+
+  it('takes the process tree of the hang record before the stop', async ctx => {
+    const { status, output } = await run(ctx, [SCRIPT, '--kind', 'own', '--name', 'probe', '--', 'bash', '-c', 'exec "$BOX/stuck-probe"'], SHORT_WINDOW,
+      { 'stuck-probe': '#!/bin/bash\n/bin/sleep 600\nexit\n' })
+    const record = hangRecord(output)
+    const tree = record.slice(record.indexOf('----- process tree -----'))
+    ctx.expect(tree.filter(line => line.endsWith(' stuck-probe'))).toHaveLength(1)
+    ctx.expect(status).toBe(124)
+  })
+
+  it('cuts a very long last line to 500 characters in the hang record', async ctx => {
+    const { status, output } = await watch(ctx, 'printf "its start %099990d\\n" 0; sleep 600', SHORT_WINDOW, [], 'own')
+    const line = `its start ${'0'.repeat(99990)}`
+    const record = hangRecord(output)
+    // Compared as true or false: a failure would print the whole line.
+    ctx.expect(output.split('\n').includes(line)).toBe(true)
+    ctx.expect(record).toContain(line.slice(0, 500))
+    ctx.expect(Math.max(...record.map(text => text.length))).toBe(500)
+    ctx.expect(status).toBe(124)
+  })
+
+  it('keeps the hang record when a signal cuts the stop short', async ctx => {
+    const { status, output } = await watch(ctx, 'trap \'kill -TERM "$PPID"; exit\' TERM; /bin/sleep 600 & wait', LONG_GRACE, [], 'own')
+    ctx.expect(output).toContain('::error title=probe stalled::')
+    ctx.expect(output).toContain('HANG RECORD: probe')
+    ctx.expect(output).toContain('title=probe interrupted::SIGTERM')
+    ctx.expect(status).toBe(143)
+  })
+
+  // Runs the script's own stop_step; what it calls is this row's. A window of 2 s is ten looks without a change.
+  it.for([
+    { sees: 'the process list fail at every other look', look: 'known=$(( looks % 2 )); left=(11:1 12:1)', looks: 12 },
+    { sees: 'a process come and go', look: 'left=(11:1); if [ $(( looks % 2 )) = 0 ]; then left+=(12:1); fi', looks: 12 },
+    { sees: 'the same processes in another order', look: 'left=(11:1 12:1); if [ $(( looks % 2 )) = 0 ]; then left=(12:1 11:1); fi', looks: 11 },
+    { sees: 'no change at all', look: 'left=(11:1)', looks: 11 }
+  ])('gives up a stop in which it sees $sees', async ({ look, looks }, ctx) => {
+    const text = await readFile(SCRIPT, 'utf8')
+    const from = text.indexOf('\nstop_step() {\n')
+    ctx.expect(from).toBeGreaterThan(0)
+    const stopStep = text.slice(from, text.indexOf('\n}\n', from) + 3)
+    const script = `set -uo pipefail
+      name=unit stall_s=2 grace_s=0 blind=0 who=both known=1 looks=0
+      declare -A refused=()
+      look() { looks=$((looks + 1)); if [ "$looks" -gt 200 ]; then echo 'it never gives up'; exit 3; fi; ${look}; }
+      freeze_step() { look; }
+      send_left() { :; }
+      nap() { :; }
+      minutes() { echo "$1 s"; }
+      give_up() { echo "given up after $looks looks: $1"; }
+      ${stopStep}
+      stop_step`
+    const { status, output } = await run(ctx, ['-c', script], {})
+    ctx.expect(output.trimEnd().split('\n').at(-1)).toBe(`given up after ${looks} looks: still running after the kill`)
+    ctx.expect(status).toBe(1)
+  })
+
   it('leaves nothing of a stalled step running', async ctx => {
     const command = `
       setsid bash "$BOX/stray" polite &
@@ -320,6 +395,19 @@ describe.concurrent('stall-watch.sh', () => {
     const { status, output } = await watch(ctx, 'echo ran', { STALL_POLL_S: '0.0' })
     ctx.expect(output).toContain('STALL_POLL_S must be above 0: 0.0')
     ctx.expect(output).not.toContain('ran')
+    ctx.expect(status).toBe(2)
+  })
+
+  it.for(['STALL_S', 'STALL_MIN'])('refuses a %s of 0, which would stop every step at its first look', async (setting, ctx) => {
+    const { status, output } = await watch(ctx, 'echo ran', { [setting]: '0' })
+    ctx.expect(output).toContain('STALL_MIN and STALL_S must be above 0')
+    ctx.expect(output).not.toContain('ran')
+    ctx.expect(status).toBe(2)
+  })
+
+  it.for(['--log', '--name'])('refuses %s without a value', async (option, ctx) => {
+    const { status, output } = await run(ctx, [SCRIPT, '--kind', 'own', option], POLL)
+    ctx.expect(output).toContain(`stall-watch.sh: ${option} needs a value`)
     ctx.expect(status).toBe(2)
   })
 
