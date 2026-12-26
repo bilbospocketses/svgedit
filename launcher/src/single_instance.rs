@@ -243,6 +243,10 @@ mod imp {
             let flags = OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::CLOEXEC;
             let folder = open_own_dir(dir, uid).ok()?;
             let mut file = File::from(openat(folder, LOCK_FILE, flags, Mode::empty()).ok()?);
+            // No port to give. Asking would hold a free lock for an instant, and deny a new start
+            if file.metadata().ok()?.len() == 0 {
+                return None;
+            }
             let free = flock(&file, FlockOperation::NonBlockingLockShared);
             if free != Err(Errno::WOULDBLOCK) {
                 return None;
