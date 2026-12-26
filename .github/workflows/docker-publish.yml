@@ -101,7 +101,7 @@ jobs:
         run: |
           tag=$RELEASE_TAG
           if [ -z "$tag" ]; then tag="v$(jq --raw-output .version package.json)"; fi
-          bash .github/scripts/stall-watch.sh --name "Docker tags" -- node scripts/docker-tags.ts "$tag" origin
+          bash .github/scripts/stall-watch.sh --kind outside --name "Docker tags" -- node scripts/docker-tags.ts "$tag" origin
           echo "tag=$tag" >> "$GITHUB_OUTPUT"
         env:
           RELEASE_TAG: ${{ github.event_name == 'push' && github.ref_name || '' }}
@@ -124,23 +124,23 @@ jobs:
 
       # Docker's built-in builder cannot attach the provenance and package list exported below.
       - name: Start a builder
-        run: bash .github/scripts/stall-watch.sh --name "Start a builder" -- docker buildx create --use --bootstrap --driver docker-container
+        run: bash .github/scripts/stall-watch.sh --kind outside --name "Start a builder" -- docker buildx create --use --bootstrap --driver docker-container
 
       - name: Build the image
-        run: bash .github/scripts/stall-watch.sh --name "Build the image" -- docker buildx build --progress plain --load --tag svgedit:ci .
+        run: bash .github/scripts/stall-watch.sh --kind outside --name "Build the image" -- docker buildx build --progress plain --load --tag svgedit:ci .
 
       - name: Test the image
-        run: bash .github/scripts/stall-watch.sh --name "Test the image" -- bash .github/scripts/docker-smoke.sh svgedit:ci
+        run: bash .github/scripts/stall-watch.sh --kind own --name "Test the image" --containers svgedit-step=smoke -- bash .github/scripts/docker-smoke.sh svgedit:ci
 
       - name: Scan the image
         if: github.event_name != 'pull_request'
-        run: bash .github/scripts/stall-watch.sh --name "Scan the image" -- bash .github/scripts/docker-scan.sh svgedit:ci
+        run: bash .github/scripts/stall-watch.sh --kind outside --name "Scan the image" --containers svgedit-step=scan -- bash .github/scripts/docker-scan.sh svgedit:ci
 
       # The same build from the same builder's cache, so these are the layers just tested.
       - name: Export the image with its provenance and package list
         if: github.event_name != 'pull_request'
         run: >-
-          bash .github/scripts/stall-watch.sh --name "Export the image" --
+          bash .github/scripts/stall-watch.sh --kind outside --name "Export the image" --
           docker buildx build --progress plain --provenance=mode=max --sbom=true
           --output "type=oci,tar=false,dest=$RUNNER_TEMP/image" .
 
@@ -178,7 +178,7 @@ jobs:
       - name: Work out the Docker tags
         id: names
         run: |
-          bash .github/scripts/stall-watch.sh --log "$RUNNER_TEMP/names" --name "Docker tags" -- node scripts/docker-tags.ts "$RELEASE" origin
+          bash .github/scripts/stall-watch.sh --kind outside --log "$RUNNER_TEMP/names" --name "Docker tags" -- node scripts/docker-tags.ts "$RELEASE" origin
           cat "$RUNNER_TEMP/names" >> "$GITHUB_OUTPUT"
         env:
           RELEASE: ${{ needs.plan.outputs.release }}
@@ -202,7 +202,7 @@ jobs:
       # by the tags on GitHub: the registry that denies may hold an image the push below cannot see.
       - name: Look for the version in both registries
         id: published
-        run: bash .github/scripts/stall-watch.sh --name "Published image" -- node scripts/docker-published.ts "$RELEASE" origin "$GITHUB_OUTPUT"
+        run: bash .github/scripts/stall-watch.sh --kind outside --name "Published image" -- node scripts/docker-published.ts "$RELEASE" origin "$GITHUB_OUTPUT"
         env:
           RELEASE: ${{ needs.plan.outputs.release }}
 

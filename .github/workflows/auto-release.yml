@@ -52,7 +52,7 @@ jobs:
           package-manager-cache: false
       - name: Work out what to release
         id: plan
-        run: bash .github/scripts/stall-watch.sh --name "Release plan" -- node scripts/release/auto-release.ts plan
+        run: bash .github/scripts/stall-watch.sh --kind outside --name "Release plan" -- node scripts/release/auto-release.ts plan
         env:
           GH_TOKEN: ${{ github.token }}
           RELEASE_VERSION: ${{ inputs.version }}
@@ -99,7 +99,7 @@ jobs:
           node-version: '24'
           package-manager-cache: false
       - name: Open the bump PR
-        run: bash .github/scripts/stall-watch.sh --name "Bump PR" -- node scripts/release/auto-release.ts bump
+        run: bash .github/scripts/stall-watch.sh --kind outside --name "Bump PR" -- node scripts/release/auto-release.ts bump
         env:
           GH_TOKEN: ${{ steps.app.outputs.token }}
           RELEASE_LABEL: ${{ needs.plan.outputs.label }}
@@ -125,7 +125,7 @@ jobs:
           node-version: '24'
           package-manager-cache: false
       - name: Tag the release
-        run: bash .github/scripts/stall-watch.sh --name "Release tag" -- node scripts/release/auto-release.ts tag
+        run: bash .github/scripts/stall-watch.sh --kind outside --name "Release tag" -- node scripts/release/auto-release.ts tag
         env:
           GH_TOKEN: ${{ steps.app.outputs.token }}
           RELEASE_VERSION: ${{ needs.plan.outputs.version }}

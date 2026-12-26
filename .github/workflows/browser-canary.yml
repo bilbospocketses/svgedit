@@ -49,7 +49,7 @@ jobs:
           cache: 'npm'
 
       - name: Install dependencies
-        run: bash .github/scripts/stall-watch.sh --name "Install dependencies" -- npm ci
+        run: bash .github/scripts/stall-watch.sh --kind outside --name "Install dependencies" -- npm ci
         env:
           PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD: '1'
 
@@ -61,16 +61,16 @@ jobs:
         run: |
           # dearmor as the runner user — `sudo gpg` fails with "cannot open /dev/tty" in the
           # no-tty CI shell; sudo is only needed for the privileged keyring write (tee).
-          bash .github/scripts/stall-watch.sh --name "Chrome signing key" -- \
+          bash .github/scripts/stall-watch.sh --kind outside --name "Chrome signing key" -- \
             bash -o pipefail -c 'wget -q -O - https://dl.google.com/linux/linux_signing_key.pub | gpg --dearmor | sudo tee /usr/share/keyrings/google-chrome.gpg > /dev/null'
           echo "deb [arch=amd64 signed-by=/usr/share/keyrings/google-chrome.gpg] https://dl.google.com/linux/chrome/deb/ stable main" | sudo tee /etc/apt/sources.list.d/google-chrome.list
-          bash .github/scripts/stall-watch.sh --name "apt-get update" -- sudo apt-get update
-          bash .github/scripts/stall-watch.sh --name "apt-get install" -- sudo apt-get install -y google-chrome-beta
+          bash .github/scripts/stall-watch.sh --kind outside --name "apt-get update" -- sudo apt-get update
+          bash .github/scripts/stall-watch.sh --kind outside --name "apt-get install" -- sudo apt-get install -y google-chrome-beta
 
       - name: Build
-        run: bash .github/scripts/stall-watch.sh --name Build -- npm run build
+        run: bash .github/scripts/stall-watch.sh --kind outside --name Build -- npm run build
 
       - name: E2e against Chrome Beta (non-blocking signal)
-        run: bash .github/scripts/stall-watch.sh --name "E2e against Chrome Beta" -- npx playwright test --project chromium
+        run: bash .github/scripts/stall-watch.sh --kind own --name "E2e against Chrome Beta" -- npx playwright test --project chromium
         env:
           CHROMIUM_CHANNEL: chrome-beta

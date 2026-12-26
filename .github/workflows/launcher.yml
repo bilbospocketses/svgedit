@@ -63,24 +63,24 @@ jobs:
       - name: Set up Rust (stable + target + components)
         if: runner.os != 'Windows'
         run: |
-          bash ../.github/scripts/stall-watch.sh --name "rustup toolchain install" -- \
+          bash ../.github/scripts/stall-watch.sh --kind outside --name "rustup toolchain install" -- \
             rustup toolchain install stable --profile minimal --component clippy --component rustfmt --no-self-update
           rustup default stable
-          bash ../.github/scripts/stall-watch.sh --name "rustup target add" -- rustup target add ${{ matrix.target }}
+          bash ../.github/scripts/stall-watch.sh --kind outside --name "rustup target add" -- rustup target add ${{ matrix.target }}
       - name: Set up Rust (stable + target + components)
         if: runner.os == 'Windows'
         shell: pwsh
         run: |
-          pwsh -NoProfile -File ../.github/scripts/stall-watch.ps1 "rustup toolchain install" rustup toolchain install stable --profile minimal --component clippy --component rustfmt --no-self-update
+          pwsh -NoProfile -File ../.github/scripts/stall-watch.ps1 --kind outside "rustup toolchain install" rustup toolchain install stable --profile minimal --component clippy --component rustfmt --no-self-update
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           rustup default stable
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          pwsh -NoProfile -File ../.github/scripts/stall-watch.ps1 "rustup target add" rustup target add ${{ matrix.target }}
+          pwsh -NoProfile -File ../.github/scripts/stall-watch.ps1 --kind outside "rustup target add" rustup target add ${{ matrix.target }}
       - name: Install musl linker
         if: matrix.target == 'x86_64-unknown-linux-musl'
         run: |
-          bash ../.github/scripts/stall-watch.sh --name "apt-get update" -- sudo apt-get update
-          bash ../.github/scripts/stall-watch.sh --name "apt-get install" -- sudo apt-get install -y musl-tools
+          bash ../.github/scripts/stall-watch.sh --kind outside --name "apt-get update" -- sudo apt-get update
+          bash ../.github/scripts/stall-watch.sh --kind outside --name "apt-get install" -- sudo apt-get install -y musl-tools
       # Cache the crates.io index + downloaded sources + compiled deps per
       # (os, target, Cargo.lock). github-owned actions/cache — the repo's
       # allowed_actions=selected list blocks Swatinem/rust-cache (non-owner). #131.
@@ -97,38 +97,38 @@ jobs:
             ${{ runner.os }}-cargo-${{ matrix.target }}-
       - name: cargo fmt --check
         if: runner.os != 'Windows'
-        run: bash ../.github/scripts/stall-watch.sh --name "cargo fmt" -- cargo fmt --check
+        run: bash ../.github/scripts/stall-watch.sh --kind outside --name "cargo fmt" -- cargo fmt --check
       - name: cargo fmt --check
         if: runner.os == 'Windows'
         shell: pwsh
-        run: pwsh -NoProfile -File ../.github/scripts/stall-watch.ps1 "cargo fmt" cargo fmt --check
+        run: pwsh -NoProfile -File ../.github/scripts/stall-watch.ps1 --kind outside "cargo fmt" cargo fmt --check
       - name: cargo clippy
         if: runner.os != 'Windows'
-        run: bash ../.github/scripts/stall-watch.sh --name "cargo clippy" -- cargo clippy --all-targets --target ${{ matrix.target }} -- -D warnings
+        run: bash ../.github/scripts/stall-watch.sh --kind outside --name "cargo clippy" -- cargo clippy --all-targets --target ${{ matrix.target }} -- -D warnings
       - name: cargo clippy
         if: runner.os == 'Windows'
         shell: pwsh
-        run: pwsh -NoProfile -File ../.github/scripts/stall-watch.ps1 "cargo clippy" cargo clippy --all-targets --target ${{ matrix.target }} -- -D warnings
+        run: pwsh -NoProfile -File ../.github/scripts/stall-watch.ps1 --kind outside "cargo clippy" cargo clippy --all-targets --target ${{ matrix.target }} -- -D warnings
       - name: cargo test
         if: runner.os != 'Windows'
-        run: bash ../.github/scripts/stall-watch.sh --name "cargo test" -- cargo test --target ${{ matrix.target }}
+        run: bash ../.github/scripts/stall-watch.sh --kind own --name "cargo test" -- cargo test --target ${{ matrix.target }}
       - name: cargo test
         if: runner.os == 'Windows'
         shell: pwsh
-        run: pwsh -NoProfile -File ../.github/scripts/stall-watch.ps1 "cargo test" cargo test --target ${{ matrix.target }}
+        run: pwsh -NoProfile -File ../.github/scripts/stall-watch.ps1 --kind own "cargo test" cargo test --target ${{ matrix.target }}
       - name: cargo build --release
         if: runner.os != 'Windows'
-        run: bash ../.github/scripts/stall-watch.sh --name "cargo build" -- cargo build --release --target ${{ matrix.target }}
+        run: bash ../.github/scripts/stall-watch.sh --kind outside --name "cargo build" -- cargo build --release --target ${{ matrix.target }}
       - name: cargo build --release
         if: runner.os == 'Windows'
         shell: pwsh
-        run: pwsh -NoProfile -File ../.github/scripts/stall-watch.ps1 "cargo build" cargo build --release --target ${{ matrix.target }}
+        run: pwsh -NoProfile -File ../.github/scripts/stall-watch.ps1 --kind outside "cargo build" cargo build --release --target ${{ matrix.target }}
       # Only here does stall-watch.ps1 read a real Windows process list. ci.yml tests its Linux
       # twin, with the other unit tests.
       - name: Test stall-watch.ps1
         if: runner.os == 'Windows'
         shell: pwsh
-        run: pwsh -NoProfile -File ../.github/scripts/stall-watch.ps1 "stall-watch.ps1 tests" pwsh -NoProfile -File ../tests/unit/ci/stall-watch.test.ps1
+        run: pwsh -NoProfile -File ../.github/scripts/stall-watch.ps1 --kind own "stall-watch.ps1 tests" pwsh -NoProfile -File ../tests/unit/ci/stall-watch.test.ps1
       - name: Verify Linux binary is static
         if: matrix.target == 'x86_64-unknown-linux-musl'
         run: |

@@ -1,6 +1,7 @@
-# Tests which processes stall-watch.ps1 counts and stops, with real ones, and that it outlives a
-# count it cannot read. The launcher workflow runs it on Windows, where it reads the real process
-# list. It also runs on Linux, with a list made from /proc.
+# Tests which processes stall-watch.ps1 counts and stops by its Windows rules, with real ones, and that
+# it outlives a count it cannot read. The launcher workflow runs it on Windows, where it reads the real
+# process list. It also runs on Linux, with a list made from /proc, which the watchdog takes because
+# this file has a function Get-CimInstance.
 #
 #   pwsh -NoProfile -File tests/unit/ci/stall-watch.test.ps1 [-Watchdog SCRIPT] [-Case NAME,NAME...]
 #
@@ -14,13 +15,14 @@
 # output, and the watchdog around this test ends it as a stall.
 param([string]$Role = 'test', [string]$Box, [string]$Case, [string]$Watchdog = "$PSScriptRoot/../../../.github/scripts/stall-watch.ps1")
 $ErrorActionPreference = 'Stop'
-# Four polls without progress are a stall, and only the work of the *-work cases is ever progress.
+# Four polls without progress are a stall. The *-work cases run an outside tool, whose work is progress; in all others the step
+# is our own code, so that the little CPU that an idle pwsh uses is none.
 # timing: allow -- how often the watchdog looks, and windows it counts in looks, not by a clock
-$limits = @{ STALL_POLL_S = '0.5'; STALL_S = '2'; STALL_DRAIN_S = '2'; STALL_CPU_S = '1000000'; STALL_IO_MIB = '1000000' }
+$limits = @{ STALL_POLL_S = '0.5'; STALL_S = '2'; STALL_DRAIN_S = '2' }
 $stallPolls = [double]$limits.STALL_S / [double]$limits.STALL_POLL_S
 $workTurns = 8
 
-function Set-Flag([string]$name, [string]$text) {
+function Write-Flag([string]$name, [string]$text) {
     [System.IO.File]::WriteAllText("$Box/$name.new", $text)
     [System.IO.File]::Move("$Box/$name.new", "$Box/$name")
 }
@@ -39,7 +41,7 @@ function Get-Running([string]$id) {
     $p
 }
 # Starts this file again, as one of the processes below
-function Start-Role([string]$role, [hashtable]$settings = @{}) {
+function Invoke-Role([string]$role, [hashtable]$settings = @{}) {
     $psi = [System.Diagnostics.ProcessStartInfo]::new([Environment]::ProcessPath)
     foreach ($a in '-NoProfile', '-File', $PSCommandPath, '-Role', $role, '-Box', $Box, '-Case', $Case, '-Watchdog', $Watchdog) { $psi.ArgumentList.Add($a) }
     foreach ($name in $settings.Keys) { $psi.Environment[$name] = $settings[$name] }
@@ -47,17 +49,17 @@ function Start-Role([string]$role, [hashtable]$settings = @{}) {
 }
 
 if ($Role -eq 'command') {
-    Set-Flag command $PID
-    (Start-Role middle).WaitForExit()
-    Set-Flag orphaned ''
+    Write-Flag command $PID
+    (Invoke-Role middle).WaitForExit()
+    Write-Flag orphaned ''
     if ($Case -like 'stall*') { Wait-Flag }
     if ($Case -like '*-work') { Wait-Flag worked }
     exit 5
 }
 if ($Role -eq 'middle') {
-    Set-Flag middle $PID
-    $two = (Start-Role first), (Start-Role idle)
-    Set-Flag grandchildren "$($two.Id)"
+    Write-Flag middle $PID
+    $two = (Invoke-Role first), (Invoke-Role idle)
+    Write-Flag grandchildren "$($two.Id)"
     Wait-Flag seen
     exit
 }
@@ -68,19 +70,19 @@ if ($Role -eq 'first') {
             if ($Case -like '*-io-work') {
                 [System.IO.File]::WriteAllBytes("$Box/data", [byte[]]::new(2MB))
             } else {
-                # timing: allow -- an amount of work, not a time: twice the CPU that counts as progress
+                # timing: allow -- an amount of work, not a time
                 $enough = [System.Diagnostics.Process]::GetCurrentProcess().TotalProcessorTime.TotalSeconds + 0.2
                 while ([System.Diagnostics.Process]::GetCurrentProcess().TotalProcessorTime.TotalSeconds -lt $enough) { }
             }
-            Set-Flag "done$turn" ''
+            Write-Flag "done$turn" ''
         }
-        Set-Flag worked ''
+        Write-Flag worked ''
     }
     if ($Case -like '*-late-child') {
         Wait-Flag orphaned
         # In the drain only its polls can see the late child
         if ($Case -like 'drain*') { Wait-Flag drained }
-        Set-Flag late (Start-Role idle).Id
+        Write-Flag late (Invoke-Role idle).Id
         if ($Case -like 'drain*') { Wait-Flag saw-late; exit }
     }
     Wait-Flag
@@ -107,7 +109,13 @@ if ($Role -eq 'watchdog') {
                     $command = [System.IO.File]::ReadAllText("$dir/cmdline").Replace("`0", ' ')
                     # Another user's cannot be read, and only this test's matter
                     $io = if ($command.Contains($Box)) { [System.IO.File]::ReadAllText("$dir/io") } else { '' }
-                } catch { continue }
+                } catch {
+                    # One that has ended is not listed. With one that is there and cannot be read, the list is unknown
+                    $now = ''
+                    try { $now = [System.IO.File]::ReadAllText("$dir/stat") } catch { $null = $_ }
+                    if ([System.IO.Directory]::Exists($dir) -and $now -notmatch '^\d+ \((?s:.*)\) [ZX]') { throw }
+                    continue
+                }
                 $f = ($stat -replace '^.*\) ').Split(' ')
                 if ($f[0] -in 'Z', 'X') { continue }
                 $key = "$id/$($f[19])"
@@ -138,21 +146,22 @@ if ($Role -eq 'watchdog') {
             if ($state.Turn -ge $workTurns) { $state.Command.WaitForExit(); return }
             if ($state.First.HasExited) { return }
             $state.Turn++
-            Set-Flag "turn$($state.Turn)" ''
+            Write-Flag "turn$($state.Turn)" ''
             while (-not (Test-Path "$Box/done$($state.Turn)") -and -not $state.First.HasExited) { Start-Sleep -Milliseconds 100 }
         }
         if ($Case -eq 'stall-late-child') { Wait-Flag held-late }
         if ($Case -eq 'drain-late-child' -and $state.Command.HasExited) {
             # The first poll of the drain sees the late child, and by the next its parent has ended
             if ($state.SawLate) { $state.First.WaitForExit(); return }
-            Set-Flag drained ''
+            Write-Flag drained ''
             Wait-Flag held-late
             $state.SawLate = $true
         }
     }
-    # The process list as it is, but with only the first grandchild's work in the *-work cases. No
-    # system can be made to use a number again, so for *-reused-*-work the list first shows an earlier
-    # child of the command with the first grandchild's number, which had done far more and is idle.
+    # The process list as it is, but in the *-work cases with only the first grandchild's work, and of
+    # that only the kind the case is about. No system can be made to use a number again, so for
+    # *-reused-*-work the list first shows an earlier child of the command with the first grandchild's
+    # number, which had done far more and is idle.
     # For the control it says that these numbers were used again:
     # - stranger 1 is a child of an earlier process that had the command's number
     # - stranger 2 is a child of an earlier process that had the middle one's number
@@ -162,6 +171,8 @@ if ($Role -eq 'watchdog') {
     # - stranger 5 is a child of stranger 4
     # - stranger 6 is a child of an earlier process that had the first grandchild's number
     function Get-CimInstance {
+        [Diagnostics.CodeAnalysis.SuppressMessageAttribute('PSAvoidOverwritingBuiltInCmdlets', '', Justification='TEST-ONLY: supplies the process list that the Windows rules read, so that they also run on Linux.')]
+        param()
         Wait-Turn
         $all = @(Get-AllProcesses @args)
         # What the real list holds can only be read, so what is changed is a copy
@@ -172,8 +183,15 @@ if ($Role -eq 'watchdog') {
             $others = "$command", (Get-Flag middle), (-split (Get-Flag grandchildren))[1]
             $all = foreach ($p in $all) {
                 if ("$($p.ProcessId)" -in $others) {
-                    $p = $p | Select-Object ProcessId, ParentProcessId, Name, CommandLine, CreationDate
-                } elseif ($Case -like '*-reused-*' -and $p.ProcessId -eq $state.First.Id) {
+                    # Counters that stay at 0: one that is missing would be unknown
+                    $p = $p | Select-Object $fields
+                    $p.KernelModeTime = $p.UserModeTime = $p.ReadTransferCount = $p.WriteTransferCount = $p.OtherTransferCount = 0
+                } elseif ($p.ProcessId -eq $state.First.Id) {
+                    $p = $p | Select-Object $fields
+                    if ($Case -like '*-io-work') { $p.KernelModeTime = $p.UserModeTime = 0 }
+                    else { $p.ReadTransferCount = $p.WriteTransferCount = $p.OtherTransferCount = 0 }
+                }
+                if ($Case -like '*-reused-*' -and $p.ProcessId -eq $state.First.Id) {
                     $p = $p | Select-Object $fields
                     $p.ParentProcessId = $command
                     if ($state.Turn -lt $stallPolls) {
@@ -207,14 +225,14 @@ if ($Role -eq 'watchdog') {
         }
         if (-not $state.Polled) {
             $state.Polled = $true
-            Set-Flag seen ''
+            Write-Flag seen ''
         }
-        if ($state.SawLate -and -not (Test-Path "$Box/saw-late")) { Set-Flag saw-late '' }
+        if ($state.SawLate -and -not (Test-Path "$Box/saw-late")) { Write-Flag saw-late '' }
         $all
     }
     # The first grandchild may not be stopped, as if it was another user's
     if ($Case -like '*refused') {
-        function Stop-Process {
+        Set-Item Function:Stop-Process {
             param($InputObject, [switch]$Force)
             if ($InputObject.Id -eq [int](-split (Get-Flag grandchildren))[0]) {
                 [System.IO.File]::WriteAllText("$Box/refused", '')
@@ -256,18 +274,20 @@ if ($Role -eq 'watchdog') {
     $file.AutoFlush = $true
     [Console]::SetOut($file)
     [Console]::SetError($file)
-    $command = 'probe', [Environment]::ProcessPath, '-NoProfile', '-File', $PSCommandPath, '-Role', 'command', '-Box', $Box, '-Case', $Case
+    $command = '--kind', $(if ($Case -like '*-work') { 'outside' } else { 'own' }), 'probe', [Environment]::ProcessPath, '-NoProfile', '-File', $PSCommandPath, '-Role', 'command', '-Box', $Box, '-Case', $Case
     & $Watchdog @command
     $file.Dispose()
     exit $LASTEXITCODE
 }
 
 function Assert([bool]$ok, [string]$what) { if (-not $ok) { throw "not so: $what" } }
-# Has it ended? On Linux it then stays in the list as a zombie until its parent takes note
+# Has it ended? On Linux it then stays in the list as a zombie until its parent takes note. An entry that is there and
+# cannot be read says nothing, so that fails the case
 function Test-Ended([System.Diagnostics.Process]$p) {
     if ($p.HasExited) { return $true }
     if ($IsWindows) { return $false }
-    try { [System.IO.File]::ReadAllText("/proc/$($p.Id)/stat") -match '^\d+ \((?s:.*)\) [ZX]' } catch { $true }
+    try { [System.IO.File]::ReadAllText("/proc/$($p.Id)/stat") -match '^\d+ \((?s:.*)\) [ZX]' }
+    catch { if ([System.IO.Directory]::Exists("/proc/$($p.Id)")) { throw "process $($p.Id) is there and cannot be read: $($_.Exception.Message)" }; $true }
 }
 # Waits for a flag that a process of the step sets
 function Wait-Step([string]$name) {
@@ -282,28 +302,23 @@ function Test-Case {
     try {
         $strangers = @()
         if ($Case -like '*control') {
-            $strangers = 1..6 | ForEach-Object { Start-Role idle }
-            Set-Flag strangers "$($strangers.Id)"
+            $strangers = 1..6 | ForEach-Object { Invoke-Role idle }
+            Write-Flag strangers "$($strangers.Id)"
         }
         $all += $strangers
         $settings = $limits.Clone()
-        # The first grandchild does twice as much before each poll.
-        # timing: allow -- an amount of work, in seconds of CPU, not a time to finish in
-        if ($Case -like '*-cpu-work') { $settings.STALL_CPU_S = '0.1' }
-        # timing: allow -- an amount of work, in MiB, not a time
-        if ($Case -like '*-io-work') { $settings.STALL_IO_MIB = '1' }
-        $watch = Start-Role watchdog $settings
+        $watch = Invoke-Role watchdog $settings
         $all += $watch
         Wait-Step grandchildren
         $grandchildren = -split (Get-Flag grandchildren) | ForEach-Object { Get-Running $_ }
         Assert ($grandchildren.Count -eq 2) 'two grandchildren run'
         $all += $grandchildren
-        Set-Flag held ''
+        Write-Flag held ''
         if ($Case -like '*-late-child') {
             Wait-Step late
             $late = Get-Running (Get-Flag late)
             $all += $late
-            Set-Flag held-late ''
+            Write-Flag held-late ''
         }
         $watch.WaitForExit()
 
@@ -316,13 +331,13 @@ function Test-Case {
             Assert ($output -match '(?m)^::notice title=probe leftovers::') 'the output stayed open'
             Assert ($watch.ExitCode -eq 5) "the exit code is 5, not $($watch.ExitCode)"
         }
-        $named = [regex]::Match($output, '(?m)^::warning title=probe still running::not stopped: (.*?)\r?$').Groups[1].Value
+        $named = [regex]::Match($output, '(?m)^::error title=probe stop::this user may not kill it, end not proven: 1 process\(es\): (.*?)\r?$').Groups[1].Value
         if ($Case -like '*refused') {
             Assert (Test-Path "$Box/refused") 'the watchdog tried to stop the first grandchild'
-            Assert ($named -match "^$($grandchildren[0].Id) pwsh(\.exe)?$") "the first grandchild alone is named, not '$named'"
+            Assert ($named -match "^$($grandchildren[0].Id) pwsh(\.exe)? \(start \d+\)$") "the first grandchild alone is named, not '$named'"
             Assert (-not $grandchildren[0].HasExited) 'the first grandchild still runs'
         } else {
-            Assert (-not $named) "nothing is left, but it named '$named'"
+            Assert ($output -notmatch 'not proven') 'the end of the step is proven'
             Assert ($output -notmatch 'could not (always )?be read') 'the process list could be read'
             Assert (Test-Ended $grandchildren[0]) 'the first grandchild has ended'
         }

@@ -14,36 +14,34 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Launcher on Linux: each user's lock has a folder of its own, open to that user alone. An instance
   holds a lock in each place that can have one: the runtime folder, the data root and `/tmp`. Two
   starts in different environments, such as a desktop session and cron, thus still see each other.
+- Starting svgedit again on Linux opens the one that is already running, from wherever you start it:
+  the desktop, a terminal or cron.
 - Launcher on Linux: a relative `XDG_RUNTIME_DIR` is ignored, and a first start under a strict umask
   no longer leaves a lock folder that later starts cannot use.
 - Launcher on Linux: a lock folder that is a link or belongs to someone else is refused, and a lock
   file that is a link is not followed. The effective user id decides if an instance is elevated.
-- CI watchdog on Linux: a step's own output, CPU use and I/O count as progress, as on Windows.
-  Data the runner receives counts only while the step runs a process as another user.
-- CI watchdog on Linux: work still counts after a process leaves the step's process group or session
-  and its parent exits.
-- CI watchdog: every limit may be a fraction, and none above 0 is rounded down to 0. On Linux a
-  setting that is not a number stops the step at once with a message.
-- CI watchdog: setting the clock, or a machine that sleeps, no longer makes a healthy step look
-  stalled or hides a real stall. Quiet time is counted in polls instead of read from the clock.
-- CI watchdog on Linux: if a finished step leaves processes behind and one holds its output open,
-  they get 30 quiet seconds to end before they are stopped, as on Windows.
-- CI watchdog on Linux: a stall stops the step's processes wherever they are, not only its process
-  group. A process number that has gone to another process is never signaled.
-- CI watchdog on Windows: a process stays part of the step when its parent has ended, as on Linux.
-  Its CPU use and I/O count as progress, and it is stopped with what it starts. Its number and its
-  start time must both match, and a process that started before its parent is not taken for a child,
-  so an unrelated process with a reused number is left alone.
-- CI watchdog on Windows: a network count that cannot be read no longer ends the watchdog while the
-  step goes on. The duration notice then says "at least", or that the amount is unknown.
-- CI watchdog: a process that is still running after that is named in a warning, by number and
-  program. On Linux this can be a root process under `sudo` that ignores TERM; on Windows, one that
-  the user may not end.
-- CI watchdog: the duration notice says "at least" before the CPU and I/O a step used, because work
-  done between a process's last poll and its end is not seen.
-- CI watchdog on Linux: the temporary log it makes when no `--log` is given is removed at the end.
-- CI watchdog: a stall stops only containers with the step's own label, and on Windows a failed
-  process-list read no longer skips the kill.
+- CI stops a step only after 20 minutes without progress, now by one rule on Linux and Windows. For
+  our own tests and checks, only new output is progress. For other programs, such as npm, cargo or
+  apt, any CPU use, reading or writing counts too. Each step names its kind, and a unit test fails
+  when one does not.
+- CI: another program that is silent for an hour but still busy gets a notice, and runs on.
+- CI: what a step started stays part of it when its parent process has ended. Its work counts, and it
+  is stopped with the step. Another program that gets the same process number is left alone.
+- CI: a stopped step takes everything it started with it, and on Linux so does an interrupted one. The
+  container that tests or scans the Docker image is stopped too, and no other container.
+- CI: when something of a step cannot be stopped, an error names it by program and number, and the
+  step fails even if its command had passed. Programs are listed without their arguments, which can
+  hold secrets.
+- CI: if a finished step leaves processes behind and one holds its output open, they get 30 quiet
+  seconds to end before they are stopped.
+- CI: setting the clock, or a machine that sleeps, no longer makes a healthy step look stalled or
+  hides a real stall.
+- CI: a process list or a network count that cannot be read is taken as unknown. It no longer ends the
+  check while the step goes on, or lets a stopped step run on.
+- CI: the notice with a step's duration also gives its longest silence. It says "at least" where work
+  or received data can be missing from the figures.
+- CI: a time limit may be a fraction, and one that is not a number stops the step before it starts.
+- CI on Linux: the temporary log of a step is removed at its end.
 
 ### Added (Docker image -- 2026-12-24)
 

@@ -12,14 +12,9 @@ const SCRIPT = fileURLToPath(new URL('../../../.github/scripts/stall-watch.sh', 
 const POLL = { STALL_POLL_S: '1' }
 // timing: allow -- must-time-out rows: the command never makes progress, so any window ends the same way
 const SHORT_WINDOW = { ...POLL, STALL_S: '3' }
-// Eight looks without progress are a stall.
+// Eight looks without progress are a stall, and what these steps do, they do for twelve.
 // timing: allow -- every look waits until work was done since the last one, however long that takes
 const WORK_WINDOW = { STALL_POLL_S: '0.5', STALL_S: '4', STALL_NET_DEV: '/dev/null' }
-// Of the two limits, one is under what the worker does between two looks and one is out of its reach.
-// timing: allow -- an amount of work, not a time: the worker uses twice this CPU before every look
-const CPU_ONLY = { ...WORK_WINDOW, STALL_CPU_S: '0.05', STALL_IO_MIB: '1000000' }
-// timing: allow -- MiB: the worker writes 2 before every look
-const IO_ONLY = { ...WORK_WINDOW, STALL_CPU_S: '1000000', STALL_IO_MIB: '1' }
 
 // No test may reach the real docker: a stall can stop containers.
 const DOCKER = `#!/bin/bash
@@ -30,11 +25,16 @@ case "$*" in
 esac
 `
 
-// Stands in for the script's wait between two looks, and makes it last until the worker has worked.
+// Stands in for the script's wait between two looks. With WORK_WINDOW it writes one line to the pipe
+// `wake` before each look, makes the file `twelfth` before that one, and lasts until the worker has worked.
 const SLEEP = `#!/bin/bash
 box=\${0%/*}
 /bin/sleep "$@"
-if [ "$1" != ${WORK_WINDOW.STALL_POLL_S} ] || [ ! -e "$box/worker" ]; then exit; fi
+if [ "$1" != ${WORK_WINDOW.STALL_POLL_S} ]; then exit; fi
+echo >> "$box/looks"
+if [ "$(wc -l < "$box/looks")" -ge 12 ]; then touch "$box/twelfth"; fi
+if [ -p "$box/wake" ]; then echo 1<> "$box/wake"; fi
+if [ ! -e "$box/worker" ]; then exit; fi
 touch "$box/turn"
 while [ -e "$box/turn" ] && [ ! -e "$box/over" ]; do /bin/sleep 0.1; done
 `
@@ -44,18 +44,17 @@ const WORKER = `box=\${BASH_SOURCE%/*}
 ticks () { read -r -a stat < "/proc/$BASHPID/stat"; used=$((stat[13] + stat[14])); }
 work () {
   while [ ! -e "$box/turn" ] && [ -d "$box" ]; do /bin/sleep 0.1; done
-  if [ "$1" = io ]; then printf '%*s' 2097152 '' > "$box/data"; return; fi
   ticks; local enough=$((used + 10))
   while [ "$used" -lt "$enough" ]; do ticks; done
 }
 if [ "$1" = hand-over ]; then
   # One look sees this process; it ends before the next, leaving the work to a new one.
-  work cpu; rm -f "$box/turn"
+  work; rm -f "$box/turn"
   while [ ! -e "$box/turn" ] && [ -d "$box" ]; do /bin/sleep 0.1; done
-  bash "\${BASH_SOURCE}" cpu &
+  bash "\${BASH_SOURCE}" &
   exit
 fi
-for _ in {1..12}; do work "$1"; rm -f "$box/turn"; done
+for _ in {1..12}; do work; rm -f "$box/turn"; done
 touch "$box/over"
 if [ -p "$box/done" ]; then echo 1<> "$box/done"; fi
 `
@@ -141,22 +140,26 @@ async function run (ctx: TestContext, args: string[], env: Record<string, string
   return { status, output, docker: calls.split('\n').filter(Boolean), box }
 }
 
-const watch = (ctx: TestContext, command: string, env: Record<string, string>, options: string[] = []) =>
-  run(ctx, [SCRIPT, '--name', 'probe', ...options, '--', 'bash', '-c', command], env)
+type Kind = 'own' | 'outside'
+const watch = (ctx: TestContext, command: string, env: Record<string, string>, options: string[] = [], kind: Kind = 'outside') =>
+  run(ctx, [SCRIPT, '--kind', kind, '--name', 'probe', ...options, '--', 'bash', '-c', command], env)
 
+// Our own code: the loop that counts the looks starts programs all the time, which is progress for an outside one.
 const watchWithClock = (ctx: TestContext, command: string, env: Record<string, string>) =>
-  run(ctx, [SCRIPT, '--name', 'probe', '--', 'bash', '-c', `${LOOKS}; ${command}`], { ...POLL, ...env }, STAND_IN_CLOCK)
+  run(ctx, [SCRIPT, '--kind', 'own', '--name', 'probe', '--', 'bash', '-c', `${LOOKS}; ${command}`], { ...POLL, ...env }, STAND_IN_CLOCK)
 
-/** Runs a command whose only activity is the worker's, and expects it to reach its own end. */
-async function expectToLive (ctx: TestContext, command: string, env: Record<string, string>) {
-  const { status, output } = await run(ctx, [SCRIPT, '--name', 'probe', '--', 'bash', '-c', `${command}; exit 7`], env, { worker: WORKER })
+/** Runs a silent command that does something before each look, and expects it to reach its own end. */
+async function expectToLive (ctx: TestContext, command: string, files: Record<string, string> = {}) {
+  const { status, output } = await run(ctx, [SCRIPT, '--kind', 'outside', '--name', 'probe', '--', 'bash', '-c', `${command}; exit 7`], WORK_WINDOW, files)
   ctx.expect(output).not.toContain('HANG RECORD')
   ctx.expect(status).toBe(7)
 }
 
-/** The same, for a worker the command starts and then only waits for. */
+/** The same, for a worker the command starts and then only waits for, without doing anything itself. */
 const expectToLiveOn = (ctx: TestContext, start: string) =>
-  expectToLive(ctx, `mkfifo "$BOX/done"; exec 3<> "$BOX/done"; ${start}; read -r <&3`, CPU_ONLY)
+  expectToLive(ctx, `mkfifo "$BOX/done"; exec 3<> "$BOX/done"; ${start}; read -r <&3`, { worker: WORKER })
+
+const BURN = 'until [ -e "$BOX/twelfth" ]; do :; done'
 
 /** Waits until no stray is left; one that was not killed never ends, and the test times out. */
 async function expectNoStray (ctx: TestContext, { box, output }: Result, started: number) {
@@ -167,30 +170,36 @@ async function expectNoStray (ctx: TestContext, { box, output }: Result, started
 }
 
 describe.concurrent('stall-watch.sh', () => {
-  it('stops a command that prints nothing and does nothing', async ctx => {
-    const { status, output } = await watch(ctx, 'sleep 600', SHORT_WINDOW)
+  it.for<Kind>(['own', 'outside'])('stops a command that prints nothing and does nothing: %s', async (kind, ctx) => {
+    const { status, output } = await watch(ctx, 'sleep 600', SHORT_WINDOW, [], kind)
     ctx.expect(output).toContain('HANG RECORD: probe')
     ctx.expect(status).toBe(124)
   })
 
-  it('lets a silent command run while it uses CPU', async ctx => {
-    await expectToLive(ctx, '. "$BOX/worker" cpu', CPU_ONLY)
+  it('lets a silent outside command run while it uses CPU', async ctx => {
+    await expectToLive(ctx, BURN)
   })
 
-  it('lets a silent command run while it writes to files', async ctx => {
-    await expectToLive(ctx, '. "$BOX/worker" io', IO_ONLY)
+  it('lets a silent outside command run while it reads and writes, however little', async ctx => {
+    await expectToLive(ctx, 'mkfifo "$BOX/wake"; exec 3<> "$BOX/wake"; for n in {1..12}; do read -r <&3; echo > "$BOX/data"; done')
+  })
+
+  it('stops our own code when it only uses CPU', async ctx => {
+    const { status, output } = await watch(ctx, `${BURN}; exit 7`, WORK_WINDOW, [], 'own')
+    ctx.expect(output).toContain('HANG RECORD: probe')
+    ctx.expect(status).toBe(124)
   })
 
   it('counts the work of a child process', async ctx => {
-    await expectToLive(ctx, 'bash "$BOX/worker" cpu', CPU_ONLY)
+    await expectToLive(ctx, 'bash "$BOX/worker"', { worker: WORKER })
   })
 
   it('counts an orphan in a process group of its own', async ctx => {
-    await expectToLiveOn(ctx, 'env -i bash -c \'set -m; bash "$0" cpu &\' "$BOX/worker"')
+    await expectToLiveOn(ctx, 'env -i bash -c \'set -m; bash "$0" &\' "$BOX/worker"')
   })
 
   it('counts an orphan in a session of its own', async ctx => {
-    await expectToLiveOn(ctx, 'setsid bash -c \'bash "$BOX/worker" cpu &\'')
+    await expectToLiveOn(ctx, 'setsid bash -c \'bash "$BOX/worker" &\'')
   })
 
   it('counts an orphan with a cleared environment once its parent has been seen', async ctx => {
@@ -211,7 +220,7 @@ describe.concurrent('stall-watch.sh', () => {
       feeder=$!
       set +m
       trap 'kill -- "-$feeder"; wait "$feeder"' EXIT
-      bash "${SCRIPT}" --name probe -- sleep 600
+      bash "${SCRIPT}" --kind outside --name probe -- sleep 600
       exit`
     const { status, output } = await run(ctx, ['-c', script], SHORT_WINDOW)
     ctx.expect(output).toContain('HANG RECORD: probe')
@@ -249,7 +258,7 @@ describe.concurrent('stall-watch.sh', () => {
     const command = 'bash "$BOX/stray" deaf --password=hunter2 > /dev/null 2>&1 & echo $! > "$BOX/root"; sleep 600'
     const { status, output, box } = await watch(ctx, command, { ...SHORT_WINDOW, 'BASH_FUNC_kill%%': KILL })
     const pid = (await readFile(join(box, 'root'), 'utf8')).trim()
-    ctx.expect(output.split('\n')).toContain(`::warning title=probe still running::not stopped: ${pid} bash`)
+    ctx.expect(output).toMatch(new RegExp(`^::error title=probe stop::this user may not kill it, end not proven: 1 process\\(es\\): ${pid} bash \\(start \\d+\\)$`, 'm'))
     ctx.expect(status).toBe(124)
   })
 
@@ -260,7 +269,7 @@ describe.concurrent('stall-watch.sh', () => {
       setsid env -i bash "$BOX/stray" deaf &
       env -i bash -c 'set -m; bash "$0" deaf &' "$BOX/stray"
       set -- 4; ${STRAYS_UP}; sleep 600`
-    const result = await run(ctx, [SCRIPT, '--name', 'probe', '--', 'bash', '-c', command], WORK_WINDOW, { worker: WORKER })
+    const result = await run(ctx, [SCRIPT, '--kind', 'outside', '--name', 'probe', '--', 'bash', '-c', command], WORK_WINDOW, { worker: WORKER })
     ctx.expect(result.output).toContain('told to stop')
     ctx.expect(result.status).toBe(124)
     await expectNoStray(ctx, result, 4)
@@ -272,7 +281,7 @@ describe.concurrent('stall-watch.sh', () => {
       bash "$BOX/stray" outside > /dev/null 2>&1 & one=$!
       setsid bash "$BOX/stray" outside > /dev/null 2>&1 & two=$!
       set -- 2; ${STRAYS_UP}
-      bash "${SCRIPT}" --name probe -- sleep 600
+      bash "${SCRIPT}" --kind outside --name probe -- sleep 600
       code=$?; kill -0 $one && kill -0 $two && echo both alive
       kill $one $two; exit $code`
     const { status, output } = await run(ctx, ['-c', script], WORK_WINDOW, { worker: WORKER })
@@ -293,14 +302,14 @@ describe.concurrent('stall-watch.sh', () => {
   })
 
   // timing: allow -- must-time-out rows: the command never makes progress, so any window ends the same way
-  const FRACTIONS = [{ STALL_S: '2.5' }, { STALL_S: '', STALL_MIN: '0.05' }, { STALL_CPU_S: '0.001' }, { STALL_IO_MIB: '0.0000001' }]
+  const FRACTIONS = [{ STALL_S: '2.5' }, { STALL_S: '', STALL_MIN: '0.05' }, { STALL_SUSPECT_S: '0.4' }]
   it.for(FRACTIONS)('takes a fraction, and never rounds it to 0: %o', async (fraction, ctx) => {
     const { status, output } = await watch(ctx, 'sleep 600', { ...SHORT_WINDOW, ...fraction })
     ctx.expect(output).toContain('HANG RECORD: probe')
     ctx.expect(status).toBe(124)
   })
 
-  it.for(['STALL_S', 'STALL_MIN', 'STALL_POLL_S', 'STALL_DRAIN_S', 'STALL_CPU_S', 'STALL_IO_MIB'])('refuses a %s that is not a number', async (setting, ctx) => {
+  it.for(['STALL_S', 'STALL_MIN', 'STALL_POLL_S', 'STALL_DRAIN_S', 'STALL_GRACE_S', 'STALL_SUSPECT_S', 'STALL_SUSPECT_MIN', 'STALL_RX_MIB', 'STALL_DOCKER_S'])('refuses a %s that is not a number', async (setting, ctx) => {
     const { status, output } = await watch(ctx, 'echo ran', { [setting]: 'soon' })
     ctx.expect(output).toContain(`${setting} is not a number: soon`)
     ctx.expect(output).not.toContain('ran')
@@ -312,6 +321,29 @@ describe.concurrent('stall-watch.sh', () => {
     ctx.expect(output).toContain('STALL_POLL_S must be above 0: 0.0')
     ctx.expect(output).not.toContain('ran')
     ctx.expect(status).toBe(2)
+  })
+
+  it.for(['STALL_CPU_S', 'STALL_IO_MIB'])('refuses the removed setting %s', async (setting, ctx) => {
+    const { status, output } = await watch(ctx, 'echo ran', { [setting]: '1' })
+    ctx.expect(output).toContain('STALL_CPU_S and STALL_IO_MIB are gone')
+    ctx.expect(output).not.toContain('ran')
+    ctx.expect(status).toBe(2)
+  })
+
+  it.for([[], ['--kind', 'ours'], ['--kind']])('refuses a command without saying whose it is: %o', async (kind, ctx) => {
+    const { status, output } = await run(ctx, [SCRIPT, '--name', 'probe', ...kind, '--', 'echo', 'ran'], POLL)
+    ctx.expect(output).toContain('--kind own or --kind outside is needed')
+    ctx.expect(output).not.toContain('ran')
+    ctx.expect(status).toBe(2)
+  })
+
+  // A bare key would match other steps' containers too.
+  it.for(['step', 'step=', '=probe-1'])('refuses the container label %s', async (label, ctx) => {
+    const { status, output, docker } = await watch(ctx, 'echo ran', POLL, ['--containers', label])
+    ctx.expect(output).toContain('--containers needs KEY=VALUE')
+    ctx.expect(output).not.toContain('ran')
+    ctx.expect(status).toBe(2)
+    ctx.expect(docker).toEqual([])
   })
 
   it('lets a process the command left behind finish', async ctx => {
@@ -334,8 +366,12 @@ describe.concurrent('stall-watch.sh', () => {
       env -i bash -c 'set -m; bash "$0" deaf &' "$BOX/stray"
       set -- 2; ${STRAYS_UP}; exit 5`
     // timing: allow -- a must-time-out row: the leftovers never print or end
-    const result = await run(ctx, [SCRIPT, '--name', 'probe', '--', 'bash', '-c', command], { ...POLL, STALL_S: '600', STALL_DRAIN_S: '2.5' })
-    ctx.expect(result.output).toContain('/stray deaf')
+    const result = await run(ctx, [SCRIPT, '--kind', 'outside', '--name', 'probe', '--', 'bash', '-c', command], { ...POLL, STALL_S: '600', STALL_DRAIN_S: '2.5' })
+    ctx.expect(result.output).toContain('leftovers')
+    ctx.expect(result.output).not.toContain('not proven')
+    // They are listed by program: arguments can hold secrets.
+    ctx.expect(result.output).toMatch(/^ *\d+ .* bash$/m)
+    ctx.expect(result.output).not.toContain('/stray')
     ctx.expect(result.status).toBe(5)
     await expectNoStray(ctx, result, 2)
   })
@@ -347,7 +383,7 @@ describe.concurrent('stall-watch.sh', () => {
   })
 
   it('keeps a log the caller named', async ctx => {
-    const { status, box } = await run(ctx, ['-c', `bash "${SCRIPT}" --log "$BOX/logs/step.log" -- echo hello`], POLL)
+    const { status, box } = await run(ctx, ['-c', `bash "${SCRIPT}" --kind own --log "$BOX/logs/step.log" -- echo hello`], POLL)
     ctx.expect(status).toBe(0)
     ctx.expect(await readFile(join(box, 'logs/step.log'), 'utf8')).toBe('hello\n')
   })

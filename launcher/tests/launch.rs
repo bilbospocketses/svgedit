@@ -24,11 +24,19 @@ struct App {
 }
 
 /// Every launcher of one user holds the same lock in /tmp, so another run of these tests, from
-/// another checkout, has to wait.
+/// another checkout, has to wait. The user's own svgedit can hold it for hours, so that is said.
 fn wait_for_other_runs() -> File {
-    let user = rustix::process::geteuid().as_raw();
-    let file = File::create(format!("/tmp/svgedit-launch-tests-{user}")).unwrap();
+    let user = rustix::process::geteuid();
+    let id = user.as_raw();
+    let file = File::create(format!("/tmp/svgedit-launch-tests-{id}")).unwrap();
     flock(&file, FlockOperation::LockExclusive).unwrap();
+    let level = if user.is_root() { "admin" } else { "user" };
+    if let Ok(lock) = File::open(format!("/tmp/svgedit-{level}-{id}/instance.lock")) {
+        assert!(
+            flock(&lock, FlockOperation::NonBlockingLockShared).is_ok(),
+            "svgedit is running on this computer; quit it and run the tests again"
+        );
+    }
     file
 }
 
