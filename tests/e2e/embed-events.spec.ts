@@ -150,7 +150,14 @@ test.describe('embed: events', () => {
     await expect.poll(() => changeCount(page), { message, timeout: 120_000 }).toBe(start + 2)
   })
 
-  for (const field of ['tool_letter_spacing', 'tool_word_spacing', 'tool_text_length']) {
+  // Each length is well above the text's own. In a short one the letters lie on top of each other, and how wide
+  // that looks depends on the font more than on the number.
+  const TYPED = {
+    tool_letter_spacing: ['12', '14', '16'],
+    tool_word_spacing: ['12', '14', '16'],
+    tool_text_length: ['320', '360', '400']
+  }
+  for (const [field, numbers] of Object.entries(TYPED)) {
     test(`change fires once for a number typed into ${field}, and not for each letter`, async ({ page }) => {
       await openEmbedHost(page)
       await page.evaluate(() => window.__svgeditEmbed.editor.loadFromString!(
@@ -178,13 +185,14 @@ test.describe('embed: events', () => {
         return { text: text!, margin: frame! - text! }
       }
       const start = await changeCount(page)
-      for (const [entries, [last, key]] of ([['2', 'Enter'], ['4', 'Tab'], ['6', 'Enter']] as const).entries()) {
+      for (const [entries, number] of numbers.entries()) {
+        const key = entries === 1 ? 'Tab' : 'Enter'
         await input.click({ clickCount: 3 })
         const before = await widths()
-        await page.keyboard.type('1')
-        expect(await changed(), 'after the first letter').toBe(entries)
-        await page.keyboard.type(last)
-        expect(await changed(), 'after the second letter').toBe(entries)
+        for (const letter of number) {
+          await page.keyboard.type(letter)
+          expect(await changed(), `after the ${letter} of ${number}`).toBe(entries)
+        }
         expect((await widths()).text, 'the text shows the number').not.toBeCloseTo(before.text, 0)
         await expect.poll(async () => Math.abs((await widths()).margin - before.margin),
           { message: 'HUNG: the frame does not follow the text', timeout: 120_000 }).toBeLessThan(1)
@@ -194,7 +202,7 @@ test.describe('embed: events', () => {
         await expect.poll(() => changeCount(page), { message: 'HUNG: the host hears of no change', timeout: 120_000 }).toBe(start + entries + 1)
         // Its own number typed again, and the field only entered and left.
         await input.click({ clickCount: 3 })
-        await page.keyboard.type(`1${last}`)
+        await page.keyboard.type(number)
         await page.keyboard.press(key)
         await input.click()
         await page.keyboard.press('Tab')
