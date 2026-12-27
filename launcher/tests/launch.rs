@@ -2,7 +2,8 @@
 //! and which address the browser was given.
 #![cfg(unix)]
 
-use std::fs;
+use rustix::fs::{flock, FlockOperation};
+use std::fs::{self, File};
 use std::io::{Read, Write};
 use std::net::TcpListener;
 use std::os::unix::fs::PermissionsExt;
@@ -19,6 +20,24 @@ static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());
 struct App {
     dir: TempDir,
     _turn: MutexGuard<'static, ()>,
+    _user_turn: File,
+}
+
+/// Every launcher of one user holds the same lock in /tmp, so another run of these tests, from
+/// another checkout, has to wait. The user's own svgedit can hold it for hours, so that is said.
+fn wait_for_other_runs() -> File {
+    let user = rustix::process::geteuid();
+    let id = user.as_raw();
+    let file = File::create(format!("/tmp/svgedit-launch-tests-{id}")).unwrap();
+    flock(&file, FlockOperation::LockExclusive).unwrap();
+    let level = if user.is_root() { "admin" } else { "user" };
+    if let Ok(lock) = File::open(format!("/tmp/svgedit-{level}-{id}/instance.lock")) {
+        assert!(
+            flock(&lock, FlockOperation::NonBlockingLockShared).is_ok(),
+            "svgedit is running on this computer; quit it and run the tests again"
+        );
+    }
+    file
 }
 
 /// A running launcher, stopped the way a user's system stops it.
@@ -63,6 +82,7 @@ impl App {
         let app = Self {
             dir: tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).unwrap(),
             _turn: turn,
+            _user_turn: wait_for_other_runs(),
         };
         write(&app.at("app/current/dist/server/index.js"), "");
         fs::hard_link(env!("CARGO_BIN_EXE_svgedit"), app.at("app/current/svgedit")).unwrap();
@@ -118,6 +138,21 @@ impl App {
         running
     }
 
+    /// Start the launcher while another one runs, and wait until it ended. One that starts a server
+    /// of its own never ends by itself, so that is looked for as well.
+    fn start_again(&self, command: &mut Command) {
+        let mut again = Running(command.spawn().unwrap());
+        loop {
+            let ended = again.0.try_wait().unwrap();
+            assert_eq!(self.read("ran"), "bundled\n", "it started a second server");
+            if let Some(status) = ended {
+                assert!(status.success(), "it ended with {status}");
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+
     fn wait_for_browser(&self, times: usize, mut ended: impl FnMut() -> bool) {
         let log = "data/logs/svgedit-launcher.log";
         while self.read("opened").lines().count() < times
@@ -169,8 +204,20 @@ fn opens_its_own_server_when_config_json_names_another() {
     assert_eq!(app.read("opened"), url);
 
     // Starting the app again only opens the browser, on the same server.
-    assert!(app.launcher().status().unwrap().success());
+    app.start_again(&mut app.launcher());
     app.wait_for_browser(2, || false);
     assert_eq!(app.read("opened"), url.repeat(2));
+
+    // So does a start that sees neither its runtime folder nor its data folder.
+    let mut elsewhere = app.launcher();
+    elsewhere
+        .env_remove("XDG_RUNTIME_DIR")
+        .env("SVGEDIT_DATA_ROOT", app.at("other-data"));
+    app.start_again(&mut elsewhere);
+    app.wait_for_browser(3, || {
+        let log = "other-data/logs/svgedit-launcher.log";
+        app.read(log).contains("not opening")
+    });
+    assert_eq!(app.read("opened"), url.repeat(3));
     assert_eq!(app.read("ran"), "bundled\n");
 }

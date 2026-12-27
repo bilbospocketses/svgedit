@@ -118,7 +118,7 @@ describe('publishing the Docker image', () => {
     expect(step(publish, 'Publish every tag')).toContain('docker buildx imagetools create "${options[@]}"')
   })
 
-  // An upload prints nothing for a long time, and the watcher would stop it halfway.
+  // The watcher may stop its step, and an upload stopped halfway leaves half a release.
   it('pushes without the stall watcher, as release.yml does', () => {
     expect(step(publish, 'Publish every tag')).not.toContain('stall-watch')
     expect(step(job('publish', workflow('release.yml')), 'Publish the release')).not.toContain('stall-watch')

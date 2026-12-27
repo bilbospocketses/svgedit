@@ -19,4 +19,4 @@ grype=ghcr.io/anchore/grype:v0.124.0@sha256:4a04a5aa499cf7b31034a7a64adc098d642a
 dir=$(mktemp -d)
 trap 'rm -r -- "$dir"' EXIT
 docker save --output "$dir/image.tar" "$1"
-docker run --rm --volume "$dir:/scan:ro" "$grype" docker-archive:/scan/image.tar --only-fixed --fail-on high
+docker run --rm --label svgedit-step=scan --volume "$dir:/scan:ro" "$grype" docker-archive:/scan/image.tar --only-fixed --fail-on high

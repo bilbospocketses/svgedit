@@ -12,7 +12,7 @@ if [ $# -ne 1 ]; then
   exit 2
 fi
 
-id=$(docker run --detach --publish 127.0.0.1::8100 "$1") # docker-keep: svgedit:ci
+id=$(docker run --detach --label svgedit-step=smoke --publish 127.0.0.1::8100 "$1") # docker-keep: svgedit:ci
 trap 'docker rm --force --volumes "$id" > /dev/null' EXIT
 
 fail() {

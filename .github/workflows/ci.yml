@@ -15,13 +15,23 @@
 #
 # No job has a time limit: a slow runner makes a step slow, not wrong. Each step
 # that installs, builds, downloads or tests runs under
-# .github/scripts/stall-watch.sh, which stops it only when, for 20 minutes, it
-# has printed no line and the runner has received under 4 MiB, prints a hang
-# record when it does, and reports the step's duration as a notice. The script
-# is a copy of bilbospocketses/streamflex's (PR #64, 64defdd), where the rule
-# and its measurements are written up. Steps that use an action (checkout,
-# setup-node, cache, artifact upload and download) are GitHub's own and are
-# not wrapped.
+# .github/scripts/stall-watch.sh (stall-watch.ps1 on Windows), which stops it
+# only after 20 minutes without progress. It then stops everything the step
+# started and prints a hang record. Either way it reports the step's duration and its
+# longest silence as a notice.
+#
+# What progress is depends on whose code does the work, and each call says so:
+#   --kind own      our tests and checks. Only output counts, so they have to
+#                   print while they run.
+#   --kind outside  any other program. Its CPU use, reading and writing count
+#                   too, however little. An hour without output gets a notice.
+# A step that starts containers gives them a label and names it with
+# --containers, or they would outlive a stopped step. tests/unit/ci checks both.
+# The scripts' headers have the full rule. This repository shares the two files
+# with others of ours, so a change to them is made in all.
+#
+# Steps that use an action (checkout, setup-node, cache, artifact upload and
+# download) are GitHub's own and are not wrapped.
 
 name: CI
 
@@ -64,7 +74,7 @@ jobs:
       # gate's central allow.txt, and reaches this repo when the pin is bumped.
       # On a push to master the base is master itself, so there is nothing to scan.
       - name: Fetch the base branch
-        run: bash .github/scripts/stall-watch.sh --name "git fetch" -- git fetch --no-tags origin "+refs/heads/${BASE}:refs/remotes/origin/${BASE}"
+        run: bash .github/scripts/stall-watch.sh --kind outside --name "git fetch" -- git fetch --no-tags origin "+refs/heads/${BASE}:refs/remotes/origin/${BASE}"
         env:
           BASE: ${{ github.base_ref || github.event.repository.default_branch }}
       - name: Check out the American-spelling gate
@@ -77,7 +87,7 @@ jobs:
       - name: Check American spelling
         # The runner's own Python 3; the gate is stdlib-only.
         run: >-
-          bash .github/scripts/stall-watch.sh --name "Check American spelling" --
+          bash .github/scripts/stall-watch.sh --kind own --name "Check American spelling" --
           python3 .american-spelling/check-american-spelling.py
           --repo .
           --base "origin/${BASE}"
@@ -105,7 +115,7 @@ jobs:
       - name: Check the declared Docker images
         # The runner's own Python 3; the checker is stdlib-only.
         run: >-
-          bash .github/scripts/stall-watch.sh --name "Check the declared Docker images" --
+          bash .github/scripts/stall-watch.sh --kind own --name "Check the declared Docker images" --
           python3 .docker-keeps/docker_keeps.py check --repo . --ref HEAD --name svgedit
       - name: Remove the checker checkout
         run: rm -rf .docker-keeps
@@ -116,27 +126,27 @@ jobs:
           cache: 'npm'
 
       - name: Install dependencies
-        run: bash .github/scripts/stall-watch.sh --name "Install dependencies" -- npm ci
+        run: bash .github/scripts/stall-watch.sh --kind outside --name "Install dependencies" -- npm ci
         env:
           PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD: '1'
 
       - name: Check the version is the same everywhere
-        run: bash .github/scripts/stall-watch.sh --name "Version check" -- npm run version:check
+        run: bash .github/scripts/stall-watch.sh --kind own --name "Version check" -- npm run version:check
 
       - name: Lint
-        run: bash .github/scripts/stall-watch.sh --name Lint -- npm run lint
+        run: bash .github/scripts/stall-watch.sh --kind outside --name Lint -- npm run lint
 
       - name: Type check
-        run: bash .github/scripts/stall-watch.sh --name "Type check" -- npm run tsc -- --build
+        run: bash .github/scripts/stall-watch.sh --kind outside --name "Type check" -- npm run tsc -- --build
 
       - name: Type check (tests)
-        run: bash .github/scripts/stall-watch.sh --name "Type check (tests)" -- npm run typecheck:tests
+        run: bash .github/scripts/stall-watch.sh --kind outside --name "Type check (tests)" -- npm run typecheck:tests
 
       - name: Build
-        run: bash .github/scripts/stall-watch.sh --name Build -- npm run build
+        run: bash .github/scripts/stall-watch.sh --kind outside --name Build -- npm run build
 
       - name: Unit tests
-        run: bash .github/scripts/stall-watch.sh --name "Unit tests" -- npx vitest run
+        run: bash .github/scripts/stall-watch.sh --kind own --name "Unit tests" -- npx vitest run
 
       - name: Upload build artifact
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -163,7 +173,7 @@ jobs:
           cache: 'npm'
 
       - name: Install dependencies
-        run: bash .github/scripts/stall-watch.sh --name "Install dependencies" -- npm ci
+        run: bash .github/scripts/stall-watch.sh --kind outside --name "Install dependencies" -- npm ci
         env:
           PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD: '1'
 
@@ -180,9 +190,9 @@ jobs:
         # (npm) and the container tag (github-actions) are different Dependabot
         # ecosystems and can't bump atomically, so they drift. This is a cached no-op
         # when they match; browser-only otherwise (system deps come from the container).
-        run: bash .github/scripts/stall-watch.sh --name "Install matching Playwright browser" -- npx playwright install chromium
+        run: bash .github/scripts/stall-watch.sh --kind outside --name "Install matching Playwright browser" -- npx playwright install chromium
       - name: E2e tests (chromium)
-        run: bash .github/scripts/stall-watch.sh --name "E2e tests (chromium)" -- npx playwright test --project chromium
+        run: bash .github/scripts/stall-watch.sh --kind own --name "E2e tests (chromium)" -- npx playwright test --project chromium
 
   e2e-firefox:
     needs: build-and-unit
@@ -201,7 +211,7 @@ jobs:
           cache: 'npm'
 
       - name: Install dependencies
-        run: bash .github/scripts/stall-watch.sh --name "Install dependencies" -- npm ci
+        run: bash .github/scripts/stall-watch.sh --kind outside --name "Install dependencies" -- npm ci
         env:
           PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD: '1'
 
@@ -218,6 +228,6 @@ jobs:
         # (npm) and the container tag (github-actions) are different Dependabot
         # ecosystems and can't bump atomically, so they drift. This is a cached no-op
         # when they match; browser-only otherwise (system deps come from the container).
-        run: bash .github/scripts/stall-watch.sh --name "Install matching Playwright browser" -- npx playwright install firefox
+        run: bash .github/scripts/stall-watch.sh --kind outside --name "Install matching Playwright browser" -- npx playwright install firefox
       - name: E2e tests (firefox)
-        run: bash .github/scripts/stall-watch.sh --name "E2e tests (firefox)" -- npx playwright test --project firefox
+        run: bash .github/scripts/stall-watch.sh --kind own --name "E2e tests (firefox)" -- npx playwright test --project firefox

@@ -158,6 +158,46 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   of them into one, which set the angle field to 0 and could not be undone. They are merged when a
   drag or a resize really starts, and undoing that brings the old ones back.
 
+### Fixed (Linux and Windows behave alike -- 2026-12-24)
+
+- Launcher on Linux: a normal and an elevated instance use separate locks, as on Windows. With one
+  shared file, a file root had created left a normal user with no instance guard.
+- Launcher on Linux: each user's lock has a folder of its own, open to that user alone. An instance
+  holds a lock in each place that can have one: the runtime folder, the data root and `/tmp`. Two
+  starts in different environments, such as a desktop session and cron, thus still see each other.
+  Two computers that share a home folder do not get in each other's way: each runs its own svgedit.
+- Starting svgedit again on Linux opens the one that is already running, from wherever you start it:
+  the desktop, a terminal or cron.
+- Launcher on Linux: a relative `XDG_RUNTIME_DIR` is ignored, and a first start under a strict umask
+  no longer leaves a lock folder that later starts cannot use.
+- Launcher on Linux: a lock folder that is a link or belongs to someone else is refused, and a lock
+  file that is a link is not followed. The effective user id decides if an instance is elevated.
+- CI stops a step only after 20 minutes without progress, now by one rule on Linux and Windows. For
+  our own tests and checks, only new output is progress. For other programs, such as npm, cargo or
+  apt, any CPU use, reading or writing counts too. Each step names its kind, and a unit test fails
+  when one does not.
+- CI: another program that is silent for an hour but still busy gets a notice, and runs on.
+- CI: what a step started stays part of it when its parent process has ended. Its work counts, and it
+  is stopped with the step. Another program that gets the same process number is left alone.
+- CI: a stopped step takes everything it started with it, and on Linux so does an interrupted one. The
+  container that tests or scans the Docker image is stopped too, and no other container.
+- CI: when something of a step cannot be stopped, an error names it by program and number, and the
+  step fails even if its command had passed. Programs are listed without their arguments, which can
+  hold secrets.
+- CI: if a finished step leaves processes behind and one holds its output open, they get 30 quiet
+  seconds to end before they are stopped.
+- CI: setting the clock, or a machine that sleeps, no longer makes a healthy step look stalled or
+  hides a real stall.
+- CI: a process list or a network count that cannot be read is taken as unknown. It no longer ends the
+  check while the step goes on, or lets a stopped step run on.
+- CI: the notice with a step's duration also gives its longest silence. It says "at least" where work
+  or received data can be missing from the figures.
+- CI: a step without progress is stopped before its hang record is printed, so an output that nobody
+  reads cannot hold up the stop. No line of the record is longer than 500 characters.
+- CI: a time limit may be a fraction. One that is not a number stops the step before it starts, and
+  so does a limit of 0 for the time without progress.
+- CI on Linux: the temporary log of a step is removed at its end.
+
 ### Added (Docker image -- 2026-12-24)
 
 - svgedit runs from a Docker image for amd64 and arm64: `bilbospocketses/svgedit` on Docker Hub, and
