@@ -21,11 +21,10 @@
   const XDOMAIN = true
   const svgEditor = new Editor(document.getElementById('container'))
   svgEditor.setConfig({
-    allowInitialUserOverride: true,
     extensions: [],
     noDefaultExtensions: false,
     userExtensions: []
-  })
+  }, { allowInitialUserOverride: true })
   svgEditor.init()
   if (typeof XDOMAIN !== 'undefined' && XDOMAIN) {
     // ext-xdomain-messaging (the sole allowedOrigins consumer) isn't present

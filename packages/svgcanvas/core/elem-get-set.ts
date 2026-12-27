@@ -238,7 +238,8 @@ const setResolutionMethod = (x: number | 'fit', y: number): boolean => {
         dy.push(bbox.y * -1)
       })
 
-      const cmd = svgCanvas.moveSelectedElements(dx, dy, false)
+      // A move by nothing can still rewrite a transform, and that is no change that anyone asked for.
+      const cmd = (bbox.x || bbox.y) && svgCanvas.moveSelectedElements(dx, dy, false)
       if (cmd && batchCmd) {
         batchCmd.addSubCommand(cmd)
       }
@@ -269,6 +270,9 @@ const setResolutionMethod = (x: number | 'fit', y: number): boolean => {
 
     svgCanvas.addCommandToHistory(batchCmd)
     svgCanvas.call('changed', [svgContent])
+  } else if (batchCmd && !batchCmd.isEmpty()) {
+    // The page had the right size already, and its shapes have moved. The move has told of them.
+    svgCanvas.addCommandToHistory(batchCmd)
   }
   return true
 }
@@ -539,13 +543,14 @@ const notifyTextChange = (textElements: Element[]): void => {
  * reset the text cursor when no selected element has content, then notify
  * listeners. `curTextKey` is set for font family/colour/size; `setCursor` is
  * suppressed for text-anchor and font-colour (matching prior per-method code).
+ * `notify` is off while a number is still being typed: whoever records the step then tells of it.
  */
 const applyTextAttr = (
   attr: string,
   value: string | number,
-  opts: { curTextKey?: string; setCursor?: boolean; preventUndo?: boolean } = {}
+  opts: { curTextKey?: string; setCursor?: boolean; preventUndo?: boolean; notify?: boolean } = {}
 ): void => {
-  const { curTextKey, setCursor = true, preventUndo = false } = opts
+  const { curTextKey, setCursor = true, preventUndo = false, notify = true } = opts
   const textElements = getSelectedTextElements()
   const changedTextElements = getChangedTextElements(textElements, attr, value)
   if (curTextKey) { svgCanvas.setCurText(curTextKey, value) }
@@ -559,7 +564,7 @@ const applyTextAttr = (
   if (setCursor && !textElements.some(el => el.textContent)) {
     svgCanvas.textActions.setCursor()
   }
-  notifyTextChange(changedTextElements)
+  if (notify) { notifyTextChange(changedTextElements) }
 }
 
 /**
@@ -596,8 +601,8 @@ const addTextDecorationMethod = (value: string): void => {
   textElements.forEach((elem: Element) => {
     const oldValue = elem.getAttribute('text-decoration') ?? ''
     if (!oldValue.includes(value)) {
-      batchCmd.addSubCommand(new ChangeElementCommand(elem, { 'text-decoration': oldValue }))
       svgCanvas.changeSelectedAttributeNoUndo('text-decoration', `${oldValue} ${value}`.trim(), [elem])
+      batchCmd.addSubCommand(new ChangeElementCommand(elem, { 'text-decoration': oldValue }))
     }
   })
   if (!batchCmd.isEmpty()) {
@@ -619,8 +624,8 @@ const removeTextDecorationMethod = (value: string): void => {
   const batchCmd = new BatchCommand()
   textElements.forEach((elem: Element) => {
     const actualValues = elem.getAttribute('text-decoration') ?? ''
-    batchCmd.addSubCommand(new ChangeElementCommand(elem, { 'text-decoration': actualValues }))
     svgCanvas.changeSelectedAttributeNoUndo('text-decoration', actualValues.replace(value, '').trim(), [elem])
+    batchCmd.addSubCommand(new ChangeElementCommand(elem, { 'text-decoration': actualValues }))
   })
   if (!batchCmd.isEmpty()) {
     svgCanvas.undoMgr.addCommandToHistory(batchCmd)
@@ -656,22 +661,22 @@ const setTextAnchorMethod = (value: string): void => {
 /**
  * Set the new letter spacing.
  */
-const setLetterSpacingMethod = (value: string): void => {
-  applyTextAttr('letter-spacing', value)
+const setLetterSpacingMethod = (value: string, preventUndo = false): void => {
+  applyTextAttr('letter-spacing', value, { preventUndo, notify: !preventUndo })
 }
 
 /**
  * Set the new word spacing.
  */
-const setWordSpacingMethod = (value: string): void => {
-  applyTextAttr('word-spacing', value)
+const setWordSpacingMethod = (value: string, preventUndo = false): void => {
+  applyTextAttr('word-spacing', value, { preventUndo, notify: !preventUndo })
 }
 
 /**
  * Set the new text length.
  */
-const setTextLengthMethod = (value: string): void => {
-  applyTextAttr('textLength', value)
+const setTextLengthMethod = (value: string, preventUndo = false): void => {
+  applyTextAttr('textLength', value, { preventUndo, notify: !preventUndo })
 }
 
 /**

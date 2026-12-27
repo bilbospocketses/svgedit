@@ -13,6 +13,7 @@ import {
 import {
   isGecko
 } from '../common/browser.js'
+import { error } from '../common/logger.js'
 import { readUrlIds } from './used-ids.js'
 import { isValueTyped } from './blur-event.js'
 import { moveElement } from './selected-elem.js'
@@ -48,10 +49,16 @@ const refreshLayers = (): void => {
 export const getUndoManager = (): InstanceType<typeof UndoManager> => {
   const maxHistory: number = svgCanvas?.configObj?.curConfig?.maxUndoHistory ?? 100
   return new UndoManager({
-    beforeUndoStep (cmd: hstry.Command): void {
-      // The canvas makes its undo manager before it can run extensions.
-      svgCanvas.runExtensions?.({ action: 'beforeUndoStep', vars: { cmd } })
+    beforeUndoStep (cmd: hstry.Command, step: hstry.BatchCommand): void {
+      try {
+        // The canvas makes its undo manager before it can run extensions.
+        svgCanvas.runExtensions?.({ action: 'beforeUndoStep', vars: { cmd, step } })
+      } catch (err) {
+        // The tool has made its change, so its step is stored all the same.
+        error('An extension failed before an undo step was stored', err, 'undo')
+      }
     },
+    noUndoStep (): void { svgCanvas.runExtensions?.({ action: 'noUndoStep' }) },
     takeOpening: draw.takeOpening,
     returnOpening: draw.returnOpening,
     beforeHistoryMove (): void {

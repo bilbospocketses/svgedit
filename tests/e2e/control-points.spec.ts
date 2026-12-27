@@ -110,6 +110,46 @@ test.describe('Control points', () => {
     expect([...new Set(grips)].sort()).toEqual([...corners].sort())
   })
 
+  for (const [name, transform] of [['', ''], [', turned', ' transform="rotate(30 150 130)"']] as const) {
+    for (const index of [0, 1]) {
+      test(`deleting point ${index} of a path with two points${name} takes the path away, and one Undo brings all of it back`, async ({ page }) => {
+        const errors: string[] = []
+        page.on('pageerror', ({ message }) => { errors.push(message) })
+        await setSvgSource(page, `<svg width="640" height="480" xmlns="http://www.w3.org/2000/svg"><g class="layer"><title>Layer 1</title>
+          <path id="a" d="M100,100 L200,160" stroke="#000000" stroke-width="5" fill="none"${transform}/><rect id="b" x="300" y="100" width="60" height="40"/></g></svg>`)
+        await page.waitForFunction(() => document.getElementById('b'))
+        await page.evaluate(() => { window.svgEditor.svgCanvas.undoMgr.resetUndoStack() })
+        const drawing = () => page.evaluate(() =>
+          [...document.querySelectorAll('#svgcontent g.layer > :not(title)')].map(({ id, attributes }) =>
+            [id, ...['d', 'transform'].map(name => attributes.getNamedItem(name)?.value)]))
+        const whole = await drawing()
+        const grips = await editPoints(page, 'a').then(() => gripPoints(page))
+        expect(grips).toHaveLength(2)
+        for (const round of ['the first time', 'after Undo']) {
+          const { x, y, width, height } = (await page.locator(`#pathpointgrip_${index}`).boundingBox())!
+          await page.mouse.click(x + width / 2, y + height / 2)
+          await page.locator('#tool_node_delete').click()
+          expect(errors, round).toEqual([])
+          expect((await drawing()).map(([id]) => id), `${round}: what is left`).toEqual(['b'])
+          expect(await gripPoints(page), `${round}: point grips`).toEqual([])
+          expect(await page.evaluate(() => {
+            const { svgCanvas } = window.svgEditor
+            return [svgCanvas.getMode(), svgCanvas.getSelectedElements().length, svgCanvas.undoMgr.isChangeOpen(), svgCanvas.undoMgr.getUndoStackSize()]
+          }), `${round}: mode, selected, open change, undo steps`).toEqual(['select', 0, false, 1])
+          await undo(page)
+          expect(await drawing(), `${round}: undo`).toEqual(whole)
+          await redo(page)
+          expect((await drawing()).map(([id]) => id), `${round}: redo`).toEqual(['b'])
+          await undo(page)
+          expect(await gripPoints(page), `${round}: point grips after undo`).toEqual([])
+          await editPoints(page, 'a')
+          expect(await gripPoints(page), `${round}: opened again`).toEqual(grips)
+        }
+        expect(errors).toEqual([])
+      })
+    }
+  }
+
   test.describe('a path opened again after a change', () => {
     test.beforeEach(async ({ page }) => {
       await page.evaluate(() => { window.svgEditor.setConfig({ gridSnapping: false }) })

@@ -139,7 +139,8 @@ export const pasteElementsMethod = (type?: 'in_place' | 'point', x?: number, y?:
         dy.push(cy)
       })
 
-      const cmd = svgCanvas.moveSelectedElements(dx, dy, false)
+      // A move by nothing makes no change that could take along what follows the copies.
+      const cmd = (cx || cy) && svgCanvas.moveSelectedElements(dx, dy, false)
       if (cmd) batchCmd.addSubCommand(cmd)
     }
   }

@@ -21,11 +21,10 @@
   const EditorCtor = (window.Editor && window.Editor.default) || window.Editor
   const svgEditor = new EditorCtor(document.getElementById('container'))
   svgEditor.setConfig({
-    allowInitialUserOverride: true,
     extensions: [],
     noDefaultExtensions: false,
     userExtensions: []
-  })
+  }, { allowInitialUserOverride: true })
   svgEditor.init()
 </script>
 

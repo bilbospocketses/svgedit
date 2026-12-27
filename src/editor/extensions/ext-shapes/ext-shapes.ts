@@ -53,6 +53,8 @@ export default {
 
         const rawD = $id('tool_shapelib')!.dataset.draw ?? ''
         const currentD = isSafePathData(rawD) ? rawD : ''
+        // No shape is picked yet, so there is nothing to draw.
+        if (!currentD) { return undefined }
         startX = opts.start_x
         const x = startX
         startY = opts.start_y

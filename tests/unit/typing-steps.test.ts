@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it } from 'vitest'
-import { InsertElementCommand } from '../../packages/svgcanvas/core/history.js'
+import { type BatchCommand, ChangeElementCommand, InsertElementCommand } from '../../packages/svgcanvas/core/history.js'
 import { NS } from '../../packages/svgcanvas/core/namespaces.js'
 import { createSvgCanvasFixture } from './helpers/createSvgCanvasFixture'
 
@@ -99,6 +99,66 @@ describe('typing into a text', () => {
     type('onetwo')
     expect(text.outerHTML).toBe(before)
     expect(steps()).toBe(0)
+  })
+
+  describe('that takes something along', () => {
+    /** An extension draws a line anew with each step, as long as the text has letters. */
+    const addFollower = (text: Element): Element => {
+      const line = add('<line x1="9" x2="80"/>')
+      svgCanvas.extensions.test = {
+        beforeUndoStep: ({ step }: { step: BatchCommand }) => {
+          if (!step.elements().includes(text)) return
+          const [x1, y1] = [line.getAttribute('x1'), line.getAttribute('y1')]
+          line.setAttribute('x1', String(text.textContent!.length))
+          line.setAttribute('y1', '5')
+          step.addSubCommand(new ChangeElementCommand(line, { x1, y1 }))
+        }
+      }
+      return line
+    }
+
+    it('is one step, from the first old values to the last new ones', () => {
+      const text = add('<text>a</text>')
+      const line = addFollower(text)
+      const other = add('<rect width="5"/>')
+      svgCanvas.changeSelectedAttribute('width', '7', [other])
+      const before = line.outerHTML
+      svgCanvas.selectOnly([text])
+      type('ab', 'abc', 'abcd')
+      expect(steps()).toBe(2)
+      const after = line.outerHTML
+      expect(line.getAttribute('x1')).toBe('4')
+      for (let round = 0; round < 2; round++) {
+        svgCanvas.undoMgr.undo()
+        expect([text.textContent, line.outerHTML]).toEqual(['a', before])
+        svgCanvas.undoMgr.redo()
+        expect([text.textContent, line.outerHTML]).toEqual(['abcd', after])
+      }
+      svgCanvas.undoMgr.undo()
+      svgCanvas.undoMgr.undo()
+      expect(other.getAttribute('width')).toBe('5')
+    })
+
+    it('puts it back with the old text, and leaves no step', () => {
+      const text = add('<text>a</text>')
+      const line = addFollower(text)
+      const before = line.outerHTML
+      svgCanvas.selectOnly([text])
+      type('ab', 'abc', 'a')
+      expect([steps(), line.outerHTML]).toEqual([0, before])
+    })
+
+    it('goes on when only a later letter takes something along', () => {
+      const text = add('<text>a</text>')
+      svgCanvas.selectOnly([text])
+      type('ab')
+      const line = addFollower(text)
+      const before = line.outerHTML
+      type('abc')
+      expect([steps(), line.getAttribute('x1')]).toEqual([1, '3'])
+      svgCanvas.undoMgr.undo()
+      expect([text.textContent, line.outerHTML]).toEqual(['a', before])
+    })
   })
 
   it('writes only to the texts that differ', () => {

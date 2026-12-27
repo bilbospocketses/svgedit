@@ -325,6 +325,18 @@ describe('a new color for a line whose marker another line uses too', () => {
     expect([look('x'), look('y')]).toEqual([['mkr_end_x', BLACK], ['mkr_end_x', BLACK]])
   })
 
+  it('a moved point of a line leaves its marker alone, also one that is made for another line', () => {
+    load(['x', 'y'].map((id) => line(id, 'marker-end="url(#mkr_end_x)"')).join(''), marker('mkr_end_x'))
+    byId('y').setAttribute('stroke', BLUE)
+    const d = byId('y').getAttribute('d')
+    byId('y').setAttribute('d', 'M0,0L9,20')
+    const steps = svgCanvas.undoMgr.getUndoStackSize()
+    // A path records it as a single change, and not in a batch.
+    svgCanvas.addCommandToHistory(new svgCanvas.history.ChangeElementCommand(byId('y'), { d }))
+    expect(svgCanvas.undoMgr.getUndoStackSize()).toBe(steps + 1)
+    expect([look('x'), look('y')]).toEqual([['mkr_end_x', BLACK], ['mkr_end_x', BLACK]])
+  })
+
   it('a line with one marker at both ends that nothing else uses keeps it, and colors it', () => {
     load(line('x', 'marker-start="url(#mkr_end_x)" marker-end="url(#mkr_end_x)"'), marker('mkr_end_x'))
     recolorInOneStep(['x'], { x: ['mkr_end_x', BLUE] })

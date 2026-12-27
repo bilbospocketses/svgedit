@@ -20,6 +20,10 @@ export const NS = {
 /** Union of NS object keys */
 export type NSKey = keyof typeof NS
 
+/** Whether an element is a connector line. A copy of one keeps the mark, but its id is an ordinary one. */
+export const isConnector = (elem: Element): boolean =>
+  elem.id.startsWith('conn_') && elem.hasAttributeNS(NS.SE, 'connector')
+
 /**
  * Returns the namespace URI map with values swapped to their lowercase keys.
  */

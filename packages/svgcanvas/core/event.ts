@@ -22,7 +22,7 @@ import * as pathModule from './path.js'
 import * as hstry from './history.js'
 import { getParentMatrix } from './selected-elem.js'
 import { findPos } from '../common/util.js'
-import { NS } from './namespaces.js'
+import { NS, isConnector } from './namespaces.js'
 
 const {
   InsertElementCommand,
@@ -264,7 +264,10 @@ const applyFhPathLogic = (shape: SVGPolylineElement, realX: number, realY: numbe
         svgCanvas.setSumDistance(svgCanvas.getSumDistance() - svgCanvas.getThreSholdDist())
 
         // Faster than completely re-writing the points attribute.
-        const point = new DOMPoint(svgCanvas.getBSpline('x'), svgCanvas.getBSpline('y'))
+        // The list takes only points that the drawing makes, and no DOMPoint.
+        const point = svgCanvas.getSvgRoot().createSVGPoint()
+        point.x = svgCanvas.getBSpline('x')
+        point.y = svgCanvas.getBSpline('y')
         shape.points.appendItem(point)
       }
     }
@@ -791,8 +794,15 @@ const recordDrag = (startTransforms: Map<Element, string>, isMove: boolean): voi
     }
   }
 
-  if (!batchCmd.isEmpty()) {
+  // A connector line has no transform any more, but it can have been drawn anew between its shapes.
+  const isLine = [...startTransforms.keys()].some(isConnector)
+  if (isLine || !batchCmd.isEmpty()) {
     svgCanvas.addCommandToHistory(batchCmd)
+  } else {
+    svgCanvas.runExtensions({ action: 'noUndoStep' })
+  }
+  if (!batchCmd.isEmpty()) {
+    svgCanvas.call('changed', [...startTransforms.keys()].filter(elem => elem.isConnected))
   }
 }
 
@@ -834,6 +844,7 @@ const finishSelecting = (release: MouseEvent | undefined, justSelected: Element 
   if (startTransforms) {
     if (isBackAtStart) {
       undoDrag(startTransforms)
+      svgCanvas.call('transition', selectedElements)
     } else {
       recordDrag(startTransforms, isMove)
     }
@@ -882,6 +893,8 @@ const finishRotating = (): void => {
     if (cmd) { batchCmd.addSubCommand(cmd) }
   }
   svgCanvas.addCommandToHistory(batchCmd)
+  // Whoever hears of the change takes the elements in `dragStartTransforms` for moved, and not for turned.
+  forgetDrag()
   svgCanvas.call('changed', svgCanvas.getSelectedElements())
 }
 

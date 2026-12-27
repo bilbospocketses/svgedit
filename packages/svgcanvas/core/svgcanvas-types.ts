@@ -144,7 +144,6 @@ export interface ISvgCanvas {
   parameter?: any
   nextParameter?: any
   spaceKey: boolean
-  canvas: ISvgCanvas
 
   // ── Instance fields: wired on by core/*.ts init() calls ────────────────
 
@@ -157,9 +156,9 @@ export interface ISvgCanvas {
   addTextDecoration: (value: string) => void
   removeTextDecoration: (value: string) => void
   setTextAnchor: (value: string) => void
-  setLetterSpacing: (value: string) => void
-  setWordSpacing: (value: string) => void
-  setTextLength: (value: string) => void
+  setLetterSpacing: (value: string, preventUndo?: boolean) => void
+  setWordSpacing: (value: string, preventUndo?: boolean) => void
+  setTextLength: (value: string, preventUndo?: boolean) => void
   setLengthAdjust: (value: string) => void
   getFontFamily: () => string
   setFontFamily: (val: string) => void

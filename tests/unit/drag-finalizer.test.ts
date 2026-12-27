@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { getMatrix, transformPoint } from '../../packages/svgcanvas/core/math.js'
+import { NS } from '../../packages/svgcanvas/core/namespaces.js'
 import SvgCanvas from '../../packages/svgcanvas/svgcanvas.js'
 import { createSvgCanvasFixture } from './helpers/createSvgCanvasFixture'
 
@@ -567,6 +568,40 @@ describe('one end for every drag of a selection', () => {
     svgCanvas.undoMgr.undo()
     expect(rectA.hasAttribute('transform')).toBe(false)
     expect(visualOrigin(rectA)).toEqual({ x: 200, y: 150 })
+  })
+
+  it('tells the extensions of a drag without a step, as when code removes the shape in mid-drag', () => {
+    const told: string[] = []
+    svgCanvas.extensions.test = {
+      beforeUndoStep: () => { told.push('step') },
+      noUndoStep: () => { told.push('no step') }
+    }
+    startDrag(rectA, 250, 170, 300, 190)
+    rectA.remove()
+    expect(told).toEqual([])
+    dispatchMouse(container, 'mouseup', 300, 190)
+    expect([told, svgCanvas.undoMgr.getUndoStackSize()]).toEqual([['no step'], 0])
+    svgCanvas.selectOnly([rectB], true)
+    startDrag(rectB, 250, 270, 300, 290)
+    dispatchMouse(rectB, 'mouseup', 300, 290)
+    expect([told, svgCanvas.undoMgr.getUndoStackSize()]).toEqual([['no step', 'step'], 1])
+  })
+
+  it.each([
+    ['a connector line, which can have been drawn anew', 'conn_1', ['step', 'no step']],
+    ['a copy of one, which is an ordinary line', 'svg_9', ['no step']]
+  ])('offers the extensions a step without a change only for %s', (_name, id, expected) => {
+    const told: string[] = []
+    svgCanvas.extensions.test = {
+      beforeUndoStep: () => { told.push('step') },
+      noUndoStep: () => { told.push('no step') }
+    }
+    rectA.id = id
+    rectA.setAttributeNS(NS.SE, 'se:connector', 'a b')
+    startDrag(rectA, 250, 170, 300, 190)
+    rectA.remove()
+    dispatchMouse(container, 'mouseup', 300, 190)
+    expect([told, svgCanvas.undoMgr.getUndoStackSize()]).toEqual([expected, 0])
   })
 
   it('dragging a rotated multi-transform shape after clicking has one undo step that restores the old transform string', () => {

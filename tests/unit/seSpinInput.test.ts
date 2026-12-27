@@ -57,4 +57,32 @@ describe('se-spin-input #4 live-preview / commit', () => {
     input.dispatchEvent(new Event('change', { bubbles: true }))
     expect(changes).toBe(1)
   })
+
+  it('tells of nothing at a click, nor at Enter, while nothing is typed', async () => {
+    await flush(el)
+    const input = el.shadowRoot!.querySelector('input')!
+    const enter = () => input.dispatchEvent(new KeyboardEvent('keyup', { key: 'Enter', bubbles: true }))
+    let changes = 0
+    el.addEventListener('change', () => changes++)
+    input.value = '7'
+    input.dispatchEvent(new Event('click', { bubbles: true }))
+    enter()
+    expect(changes, 'nothing typed').toBe(0)
+
+    input.dispatchEvent(new Event('input', { bubbles: true }))
+    enter()
+    expect(changes, 'typed').toBe(1)
+    enter()
+    expect(changes, 'told already').toBe(1)
+
+    input.dispatchEvent(new Event('input', { bubbles: true }))
+    input.dispatchEvent(new Event('change', { bubbles: true }))
+    enter()
+    expect(changes, 'told by the browser').toBe(2)
+
+    input.dispatchEvent(new Event('input', { bubbles: true }))
+    input.dispatchEvent(new Event('blur'))
+    enter()
+    expect(changes, 'typed before the field was left').toBe(2)
+  })
 })

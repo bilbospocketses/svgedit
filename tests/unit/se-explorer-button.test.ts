@@ -88,5 +88,16 @@ describe('se-explorerbutton #117 shape-library XSS', () => {
     el._activeShape = 'c2'
     await el.updateComplete
     assert.deepEqual(buttons().filter((b) => b.pressed).map((b) => b.dataset.shape), ['c2'])
+
+    // A click on a shape picks it, closes the list, and goes on to the listeners of the host.
+    let heard = 0
+    el.addEventListener('click', () => { heard++ })
+    el._opened = true
+    buttons()[0].dispatchEvent(new MouseEvent('click', { bubbles: true, composed: true }))
+    await el.updateComplete
+    assert.equal(el.dataset.draw, 'M0,0')
+    assert.equal(el._opened, false)
+    assert.equal(heard, 1)
+    assert.deepEqual(buttons().filter((b) => b.pressed).map((b) => b.dataset.shape), ['c1'])
   })
 })

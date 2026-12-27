@@ -429,7 +429,7 @@ class Editor {
         this.configObj.curConfig.extensions.map(async (extname: string) => {
           try {
             // Vite cannot statically analyze these dynamic extension imports.
-            const imported = await import(/* @vite-ignore */ `${this.configObj.curConfig.extPath}/${encodeURIComponent(extname)}/${encodeURIComponent(extname)}.js`) as { default: { name?: string; init?: (...args: unknown[]) => unknown } }
+            const imported = await import(/* @vite-ignore */ `${this.configObj.extensionFolder()}/${encodeURIComponent(extname)}/${encodeURIComponent(extname)}.js`) as { default: { name?: string; init?: (...args: unknown[]) => unknown } }
             const { name = extname, init: initfn } = imported.default
             // await (not return) so a rejecting init() is isolated to this
             // extension instead of escaping to Promise.all (#36 F3).
@@ -496,7 +496,7 @@ class Editor {
   cancelTool () {
     const mode = this.svgCanvas.getMode()
     // list of modes that are currently save to cancel
-    const modesToCancel = ['zoom', 'rect', 'square', 'circle', 'ellipse', 'line', 'text', 'star', 'polygon', 'shapelib', 'image']
+    const modesToCancel = ['zoom', 'rect', 'square', 'circle', 'ellipse', 'line', 'text', 'star', 'polygon', 'shapelib', 'image', 'connector']
     if (modesToCancel.includes(mode)) {
       this.leftPanel.clickSelect()
     }

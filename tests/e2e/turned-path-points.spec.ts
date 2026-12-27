@@ -116,6 +116,36 @@ test.describe('Undo and redo of a change to the points of a path', () => {
   }
 })
 
+test.describe('Reorient path', () => {
+  test.beforeEach(async ({ page }) => {
+    await visitAndApproveStorage(page)
+    await setSnapping(page, false)
+  })
+
+  for (const name of ['a turned path', 'a path turned about another point', 'a moved and turned path']) {
+    test(`writes the rotation of ${name} into its points in one step, and Undo and Redo are exact`, async ({ page }) => {
+      await load(page, PATHS[name]!)
+      const attributes = () => page.locator('#t').evaluate(shape => ['d', 'transform'].map(name => shape.getAttribute(name)))
+      const [start, before, steps] = [await outlines(page), await attributes(), await undoSize(page)]
+      expect(before[1], 'at first').toContain('rotate(20')
+      await select(page)
+      await page.locator('#tool_reorient').click()
+      const after = await attributes()
+      expect(after[0], 'the points').not.toBe(before[0])
+      expect(after[1], 'the transform').toBeNull()
+      expectAt(await outlines(page), start, 'reoriented')
+      expect(await undoSize(page), 'one step').toBe(steps + 1)
+      for (const round of ['', ' again']) {
+        await undo(page)
+        expect(await attributes(), `undo${round}`).toEqual(before)
+        await redo(page)
+        expect(await attributes(), `redo${round}`).toEqual(after)
+      }
+      expectAt(await outlinesOfFile(page), start, 'the file')
+    })
+  }
+})
+
 test.describe('Leaving the points of a turned path', () => {
   const ASIDE = path('rotate(20 200 280)')
   const attributes = (page: Page) => page.locator('#t').evaluate(shape => ['d', 'transform'].map(name => shape.getAttribute(name)))
