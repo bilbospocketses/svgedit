@@ -905,10 +905,6 @@ export const getBBoxWithTransform = (
         const f = vals[5] ?? 0
         rotatedBBox = { ...rotatedBBox, x: rotatedBBox.x + e, y: rotatedBBox.y + f }
       }
-      const isRightAngle = Math.abs(angle % 90) < 0.001
-      if (tag !== 'path' && isRightAngle && typeof addSVGElementsFromJson === 'function') {
-        addSVGElementsFromJson({ element: 'path', attr: {} })
-      }
       return rotatedBBox
     }
   }

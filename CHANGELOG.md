@@ -7,6 +7,53 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed (options in the page address -- 2026-12-27)
+
+- The options `extPath`, `forceStorage`, `lockExtensions` and `preventAllURLConfig` are read from
+  `setConfig()` only, as `imgPath` and `userExtensions` are. The page address does not set them any
+  more.
+- `noDefaultExtensions=true` in the page address works on the pages that come with the editor. They
+  used to ignore it. `false` counts as no.
+
+### Fixed (tools that drew nothing -- 2026-12-26)
+
+- The pencil draws again. The line used to vanish when you let go.
+- The connector tool connects two shapes, by two clicks or one pull, and the line follows when you move
+  one of them. It used to leave a short stub in the file, without an undo step.
+- A shape that you pick from the shape library is drawn. It used to be an empty path. Without a pick
+  the tool draws nothing.
+- Another number of points for a star, or of sides for a polygon, is one undo step.
+- Clone and To path no longer stay hidden after you selected a connector line and then deleted it.
+- Escape leaves the connector tool and drops a line that you have begun.
+- A connector line in a file that you open goes along at once when you move a point of a path that it
+  connects, and it stays with a shape that you give another id. That shape used to lose its line.
+- Starting a connector line in an opened file leaves the lines that are there alone. One of them could
+  vanish, without an undo step.
+- A connector line that lies between its shapes stays there, without an undo step, when you drag,
+  turn, align or flip it alone or press an arrow key.
+- A connector line shows no grips any more, as it is drawn from shape to shape.
+- A connector line with an arrow follows a circle, an ellipse or a path that was moved or rotated
+  before. It used to stay behind.
+- Undo of a page that was fitted to its content puts a connector line back too when it is in another
+  layer than its shapes.
+- Fitting a page to its content is one undo step also when the page keeps its size. The shapes used
+  to move without one. When nothing has to move, the drawing stays as it is.
+- A connector line from another program that has fewer than three points stays as it is. It used to
+  end halfway between its shapes or cause an error.
+- Grouping or linking nothing but connector lines does nothing, and they stay selected. It used to
+  add an empty group or link.
+- A shape in a file whose id begins with `conn_`, as that of a connector line does, can be grouped and
+  linked. It used to be left out.
+- Undo of a clone or a paste also puts back a connector line in the file that was waiting for a shape
+  with the id of the copy.
+- A rectangle that is rotated by 90 or 180 degrees leaves no empty paths in the drawing and in the
+  file.
+- Redo puts an underline, an overline or a line through a text on and off again. It used to do
+  nothing.
+- Deleting a point of a path that has only two takes the path away, and Undo brings all of it back.
+  It used to leave a path that shows nothing, without an undo step.
+- Redo of "Reorient path" writes the rotation into the points again. It used to do nothing.
+
 ### Fixed (the fields of the top panel -- 2026-12-25)
 
 - Typing a position, a size or an angle for a shape that is rotated about another point than its
@@ -23,6 +70,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   After an angle, leaving the field could rotate the dragged shape once more.
 - A key in a number field while the mouse button is still down ends the drag where it is. Leaving
   the field could undo the drag, and undo did not always go back to the start.
+- Letter spacing, word spacing and the length of a text show in the text while you type them. The
+  text used to change only when you left the field.
+- Dragging or resizing a shape leaves the angle field alone. It could show 0 for a rotated shape.
+- A click into a number field changes nothing until you type or use its arrows. It used to move a dragged
+  group back, rotate a shape once more, or set the letter spacing or the length of a text to 0.
+- The lists for aligning to the page, the text anchor and the line joins and ends open with the mouse
+  before anything was chosen in them. They had no icon to press on.
 - Aligning to the page also works for a shape or a group from a file that has a move in its
   transform. It used to stop short by as much as the move.
 
@@ -157,6 +211,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Clicking a shape, or one of its grips, leaves its transforms alone. A click used to merge several
   of them into one, which set the angle field to 0 and could not be undone. They are merged when a
   drag or a resize really starts, and undoing that brings the old ones back.
+- A page that embeds the editor gets a `change` event after each move or resize with the mouse.
 
 ### Fixed (Linux and Windows behave alike -- 2026-12-24)
 

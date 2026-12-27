@@ -44,8 +44,9 @@ The same options can be set as query parameters:
 ```
 
 If an option is set both via `setConfig()` and the URL, the `setConfig()`
-value wins. A few path-related options are disallowed via URL (but can still
-be set with `setConfig()`). URL configuration can be locked down with the
+value wins. These options are for `setConfig()` only, the URL does not set them:
+`allowedOrigins`, `extPath`, `forceStorage`, `imgPath`, `lockExtensions`,
+`preventAllURLConfig` and `userExtensions`. URL configuration can be locked down with the
 `preventAllURLConfig` and `preventURLContentLoading` config flags.
 
 ## Preloading a file

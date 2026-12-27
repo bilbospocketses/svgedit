@@ -87,6 +87,8 @@ export default class ConfigObj {
   editor: EditorInstance
   /** Whether preferences dialog is open. */
   preferences = false
+  /** Whether the host's page has set `extPath`, by `setConfig`. */
+  #extPathFromHost = false
 
   constructor (editor: EditorInstance) {
     /**
@@ -127,7 +129,8 @@ export default class ConfigObj {
       * @property {string} [canvasName="default"] Used to namespace storage provided via `ext-storage.js`; you can use this if you wish to have multiple independent instances of svgedit on the same domain
       * @property {boolean} [no_save_warning=false] If `true`, prevents the warning dialog box from appearing when closing/reloading the page. Mostly useful for testing.
       * @property {string} [imgPath="images/"] The path where the SVG icons are located, with trailing slash. Note that as of version 2.7, this is not configurable by URL for security reasons.
-      * @property {boolean} [preventAllURLConfig=false] Set to `true` to override the ability for URLs to set non-content configuration (including extension config).
+      * @property {string} [extPath] The folder that the extensions are loaded from, without trailing slash. By default `extensions` beside the page; disallowed in URL setting.
+      * @property {boolean} [preventAllURLConfig=false] Set to `true` to override the ability for URLs to set non-content configuration (including extension config); disallowed in URL setting.
       *   Must be set early, i.e., in `svgedit-config-iife.js`; extension loading is too late!
       * @property {boolean} [preventURLContentLoading=false] Set to `true` to override the ability for URLs to set URL-based SVG content.
       *   Must be set early, i.e., in `svgedit-config-iife.js`; extension loading is too late!
@@ -137,7 +140,7 @@ export default class ConfigObj {
       *   This can only be meaningfully used in `svgedit-config-iife.js` or in the URL
       * @property {boolean} [noStorageOnLoad=false] Some interaction with `ext-storage.js`; prevent even the loading of previously saved local storage.
       * @property {boolean} [forceStorage=false] Some interaction with `ext-storage.js`; strongly discouraged from modification as it bypasses user privacy by preventing them
-      *   from choosing whether to keep local storage or not (and may be required by law in some regions)
+      *   from choosing whether to keep local storage or not (and may be required by law in some regions); disallowed in URL setting.
       * @property {boolean} [emptyStorageOnDecline=false] Used by `ext-storage.js`; empty any prior storage if the user declines to store
       * @property {boolean} [avoidClientSide=false] DEPRECATED (use `avoidClientSideDownload` instead); Used by `ext-server_opensave.js`; set to `true` if you wish to always save to server and not only as fallback when client support is lacking
       * @property {boolean} [avoidClientSideDownload=false] Used by `ext-server_opensave.js`; set to `true` if you wish to always save to server and not only as fallback when client support is lacking
@@ -352,20 +355,19 @@ export default class ConfigObj {
           : (this.urldata.extensions as string).split(',')
       }
 
-      // Disallowing extension paths via URL for
-      // security reasons, even for same-domain
-      // ones given potential to interact in undesirable
-      // ways with other script resources
-      ;['userExtensions', 'imgPath']
-        .forEach((pathConfig) => {
-          if (this.urldata[pathConfig]) {
-            delete this.urldata[pathConfig]
-          }
-        })
+      // Folders are for the host's page only, even those of
+      // this site, given potential to interact in undesirable
+      // ways with other script resources. So are the switches
+      // that stand above what the URL may set.
+      ;['userExtensions', 'imgPath', 'extPath', 'forceStorage', 'lockExtensions', 'preventAllURLConfig']
+        .forEach((hostOnly) => { delete this.urldata[hostOnly] })
+
+      // The URL gives text, and the text 'false' would count as yes
+      if (this.urldata.noDefaultExtensions === 'false') { this.urldata.noDefaultExtensions = false }
 
       // Note: `source` and `url` (as with `storagePrompt` later) are not
       //  set on config but are used below
-      this.setConfig(this.urldata, { overwrite: false })
+      this.#setConfig(this.urldata, { overwrite: false }, false)
       this.setupCurConfig()
 
       if (!this.curConfig.preventURLContentLoading) {
@@ -478,6 +480,11 @@ export default class ConfigObj {
   *   not be needed in `svgedit-config-iife.js`.
 */
   setConfig (opts: Record<string, unknown>, cfgCfg: { overwrite?: boolean; allowInitialUserOverride?: boolean } = {}) {
+    this.#setConfig(opts, cfgCfg, true)
+  }
+
+  /** As `setConfig`. `fromHost` is false for what the page address gives. */
+  #setConfig (opts: Record<string, unknown>, cfgCfg: { overwrite?: boolean; allowInitialUserOverride?: boolean }, fromHost: boolean) {
     /**
      * @param val See {@link module:SVGEditor.Config} or {@link module:SVGEditor.Prefs}
      */
@@ -520,6 +527,7 @@ export default class ConfigObj {
         if (blockedByOverwrite({}.hasOwnProperty.call(this.curConfig, key))) {
           return
         }
+        if (key === 'extPath') { this.#extPathFromHost = fromHost }
         // Potentially overwriting of previously set config
         if ({}.hasOwnProperty.call(this.curConfig, key)) {
           if (cfgCfg.overwrite === false) {
@@ -536,6 +544,26 @@ export default class ConfigObj {
         }
       }
     })
+  }
+
+  /**
+   * The folder that the extensions are loaded from. The host's page may name any; what came
+   * another way has to be on the site of the page.
+   * @throws {Error} When the folder is not one of this site
+   */
+  extensionFolder (): string {
+    const { extPath } = this.curConfig
+    if (!this.#extPathFromHost) {
+      const site = new URL(document.baseURI)
+      let folder: URL | undefined
+      // Not `URL.canParse`: some of the browsers that the build is made for do not have it
+      try { folder = new URL(extPath, site) } catch { /* not an address */ }
+      // The protocol too: a `blob:` address has the origin of its page, and that of `data:` and `file:` is "null"
+      if (folder?.origin !== site.origin || folder.protocol !== site.protocol) {
+        throw new Error('The folder of the extensions is not one of this site')
+      }
+    }
+    return extPath
   }
 
   /**

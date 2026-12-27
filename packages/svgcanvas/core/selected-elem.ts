@@ -231,12 +231,12 @@ const moveSelectedElements = (dx: number | number[], dy: number | number[], undo
         .resize()
     }
   })
+  if (undoable && !batchCmd.isEmpty()) { svgCanvas.addCommandToHistory(batchCmd) }
+  // The undo manager empties a step that it drops, as that of a connector line, which its shapes hold.
   if (!batchCmd.isEmpty()) {
-    if (undoable) {
-      svgCanvas.addCommandToHistory(batchCmd)
-    }
     svgCanvas.call('changed', selectedElements)
-    svgCanvas.call('after-move')
+    // What goes along with the elements can still become part of a batch that is no step yet.
+    svgCanvas.call('after-move', undoable ? undefined : batchCmd)
     return batchCmd
   }
   svgCanvas.call('after-move')
@@ -289,7 +289,9 @@ const cloneSelectedElements = (x: number, y: number): void => {
 
   if (!batchCmd.isEmpty()) {
     svgCanvas.addToSelection(copiedElements.reverse())
-    moveSelectedElements(x, y, false)
+    // What goes along with the clones belongs to their step.
+    const move = moveSelectedElements(x, y, false)
+    if (move instanceof BatchCommand) batchCmd.addSubCommand(move)
     svgCanvas.addCommandToHistory(batchCmd)
   }
 }
@@ -727,7 +729,8 @@ const flipSelectedElements = (scaleX: number, scaleY: number): void => {
       svgCanvas.getSelector().updateGripCursors(getRotationAngle(selectedElements[0]))
     }
     svgCanvas.addCommandToHistory(batchCmd)
-    svgCanvas.call('changed', selectedElements.filter((e): e is Element => e !== null))
+    // Not when the undo manager has dropped the step.
+    if (!batchCmd.isEmpty()) { svgCanvas.call('changed', selectedElements.filter((e): e is Element => e !== null)) }
   }
 }
 
@@ -750,8 +753,14 @@ const copySelectedElements = (): void => {
  * Wraps all the selected elements in a group (`g`) element.
  */
 const groupSelectedElements = (type?: string, urlArg?: string): void => {
+  const chosen = svgCanvas.getSelectedElements().filter(elem => elem !== null)
   svgCanvas.call('before-group')
   const selectedElements: (Element | null)[] = svgCanvas.getSelectedElements()
+  // Connector lines go into no group, and nothing else was selected.
+  if (!selectedElements.some(Boolean)) {
+    svgCanvas.addToSelection(chosen, true)
+    return
+  }
   if (!type) {
     type = 'g'
   }

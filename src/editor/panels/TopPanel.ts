@@ -29,11 +29,14 @@ class TopPanel {
   editor: Editor
   // Live-preview session for the fields of `attrChanger` (#4): the keystrokes preview
   // without undo, and the whole edit commits as a single undo entry from the pre-edit value.
-  private readonly attrPreview = new LivePreviewSession(() => this.editor.svgCanvas.undoMgr, { finish: () => { this._finishAttrEdit() } })
+  private readonly attrPreview = new LivePreviewSession(() => this.editor.svgCanvas.undoMgr, { finish: () => { this._finishEdit(MOVED_BY_XY) } })
 
   // Live-preview session for font-size (audit #29 #4): one undo entry per edit,
   // applied live on each keystroke. The arrow defers `this.editor` until first use.
   private readonly fontSizePreview = new LivePreviewSession(() => this.editor.svgCanvas.undoMgr)
+  private readonly letterSpacingPreview = new LivePreviewSession(() => this.editor.svgCanvas.undoMgr, { finish: () => { this._finishEdit(['text']) } })
+  private readonly wordSpacingPreview = new LivePreviewSession(() => this.editor.svgCanvas.undoMgr, { finish: () => { this._finishEdit(['text']) } })
+  private readonly textLengthPreview = new LivePreviewSession(() => this.editor.svgCanvas.undoMgr, { finish: () => { this._finishEdit(['text']) } })
 
   // Rotation reuses the session (single `transform` attr), and so does rect-radius (`rx` takes
   // `ry` along). Blur snapshots the filter itself.
@@ -228,8 +231,10 @@ class TopPanel {
       const elname = elem.nodeName
 
       const angle = this.editor.svgCanvas.getRotationAngle(elem)
+      // A drag turns nothing. But it can merge the rotation into a matrix, and the canvas finds none in that.
+      const isDragged = this.editor.svgCanvas.dragStartTransforms?.has(elem) ?? false
       const angleEl = $id('angle') as SeValueElement | null
-      if (angleEl) angleEl.value = angle
+      if (angleEl && !isDragged) angleEl.value = angle
 
       const blurval = Number(this.editor.svgCanvas.getBlur(elem)) * 10
       const blurEl = $id('blur') as SeValueElement | null
@@ -301,7 +306,7 @@ class TopPanel {
           this.hideTool('tool_reorient')
         }
         const reorientEl = $id('tool_reorient') as SeButtonElement | null
-        if (reorientEl) reorientEl.disabled = angle === 0
+        if (reorientEl && !isDragged) reorientEl.disabled = angle === 0
       } else {
         const point = this.path.getNodePoint()
         const addSubpathEl = $id('tool_add_subpath') as SeButtonElement | null
@@ -627,9 +632,10 @@ class TopPanel {
 
   /** What was typed into a field so far is a step now, unless it was typed for the elements given. */
   leaveFields (selected?: (Element | null)[]): void {
-    for (const preview of [this.attrPreview, this.fontSizePreview, this.rotationPreview, this.radiusPreview, this.blurPreview]) {
-      preview.leave(selected)
-    }
+    for (const preview of [
+      this.attrPreview, this.fontSizePreview, this.rotationPreview, this.radiusPreview, this.blurPreview,
+      this.letterSpacingPreview, this.wordSpacingPreview, this.textLengthPreview
+    ]) { preview.leave(selected) }
   }
 
   clickGroup () {
@@ -707,14 +713,17 @@ class TopPanel {
     return true
   }
 
-  /** Close the live-preview undoable change, recording a single command (#4). */
-  private _finishAttrEdit (): void {
+  /**
+   * Close the live-preview undoable change, recording a single command (#4).
+   * @param told - the kinds of elements whose previews told nothing, so that their change is told now, once
+   */
+  private _finishEdit (told: string[]): void {
     const { svgCanvas } = this.editor
     const cmd = svgCanvas.undoMgr.finishUndoableChange()
     if (cmd.isEmpty()) return
     svgCanvas.undoMgr.addCommandToHistory(cmd)
-    const moved = cmd.elements().filter(({ tagName }) => MOVED_BY_XY.includes(tagName))
-    if (moved.length) svgCanvas.call('changed', moved)
+    const changed = cmd.elements().filter(({ tagName }) => told.includes(tagName))
+    if (changed.length) svgCanvas.call('changed', changed)
   }
 
   convertToPath () {
@@ -859,15 +868,24 @@ class TopPanel {
   }
 
   changeLetterSpacing (e: Event): void {
-    this.editor.svgCanvas.setLetterSpacing((e.target as HTMLInputElement).value)
+    const { svgCanvas } = this.editor
+    const { value } = e.target as HTMLInputElement
+    this.letterSpacingPreview.handle(e.type, 'letter-spacing', svgCanvas.getSelectedElements(),
+      preventUndo => svgCanvas.setLetterSpacing(value, preventUndo))
   }
 
   changeWordSpacing (e: Event): void {
-    this.editor.svgCanvas.setWordSpacing((e.target as HTMLInputElement).value)
+    const { svgCanvas } = this.editor
+    const { value } = e.target as HTMLInputElement
+    this.wordSpacingPreview.handle(e.type, 'word-spacing', svgCanvas.getSelectedElements(),
+      preventUndo => svgCanvas.setWordSpacing(value, preventUndo))
   }
 
   changeTextLength (e: Event): void {
-    this.editor.svgCanvas.setTextLength((e.target as HTMLInputElement).value)
+    const { svgCanvas } = this.editor
+    const { value } = e.target as HTMLInputElement
+    this.textLengthPreview.handle(e.type, 'textLength', svgCanvas.getSelectedElements(),
+      preventUndo => svgCanvas.setTextLength(value, preventUndo))
   }
 
   changeLengthAdjust (evt: Event): void {
@@ -1026,18 +1044,15 @@ class TopPanel {
     $id('tool_text_anchor')?.addEventListener('change', (evt: Event) =>
       this.clickTextAnchor(evt)
     )
-    $id('tool_letter_spacing')?.addEventListener(
-      'change',
-      this.changeLetterSpacing.bind(this)
-    )
-    $id('tool_word_spacing')?.addEventListener(
-      'change',
-      this.changeWordSpacing.bind(this)
-    )
-    $id('tool_text_length')?.addEventListener(
-      'change',
-      this.changeTextLength.bind(this)
-    )
+    $id('tool_letter_spacing')?.addEventListener('change', this.changeLetterSpacing.bind(this))
+    $id('tool_letter_spacing')?.addEventListener('input', this.changeLetterSpacing.bind(this))
+    $id('tool_letter_spacing')?.addEventListener('focusout', () => this.letterSpacingPreview.finishIfOpen())
+    $id('tool_word_spacing')?.addEventListener('change', this.changeWordSpacing.bind(this))
+    $id('tool_word_spacing')?.addEventListener('input', this.changeWordSpacing.bind(this))
+    $id('tool_word_spacing')?.addEventListener('focusout', () => this.wordSpacingPreview.finishIfOpen())
+    $id('tool_text_length')?.addEventListener('change', this.changeTextLength.bind(this))
+    $id('tool_text_length')?.addEventListener('input', this.changeTextLength.bind(this))
+    $id('tool_text_length')?.addEventListener('focusout', () => this.textLengthPreview.finishIfOpen())
     $id('tool_length_adjust')?.addEventListener('change', (evt: Event) =>
       this.changeLengthAdjust(evt)
     )

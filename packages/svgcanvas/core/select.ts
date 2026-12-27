@@ -8,6 +8,7 @@
 
 import { getRotationAngle, getBBox } from './utilities.js'
 import { transformListToTransform, transformBox, transformPoint, matrixMultiply, getTransformList } from './math.js'
+import { isConnector } from './namespaces.js'
 import { warn } from '../common/logger.js'
 import type { ISvgCanvas } from './svgcanvas-types.js'
 
@@ -103,6 +104,8 @@ export class Selector {
   * Show the resize grips of this selector.
   */
   showGrips (show: boolean): void {
+    // A connector line is drawn from shape to shape, so it cannot be resized or turned itself.
+    if (this.selectedElement && isConnector(this.selectedElement)) { show = false }
     const bShow = show ? 'inline' : 'none'
     selectModule.getSelectorManager().selectorGripsGroup.setAttribute('display', bShow)
     const elem = this.selectedElement

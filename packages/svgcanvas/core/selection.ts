@@ -391,12 +391,14 @@ const setRotationAngle = (val: string | number, preventUndo?: boolean): void => 
     } else {
       elem.removeAttribute('transform')
     }
-    svgCanvas.changeSelectedAttribute(
-      'transform',
-      newTransform as string | number,
-      selectedElements
-    )
-    svgCanvas.call('changed', selectedElements)
+    const { undoMgr } = svgCanvas
+    undoMgr.beginUndoableChange('transform', selectedElements)
+    svgCanvas.changeSelectedAttributeNoUndo('transform', newTransform as string | number, selectedElements)
+    const batchCmd = undoMgr.finishUndoableChange()
+    const isOffered = !batchCmd.isEmpty()
+    if (isOffered) { undoMgr.addCommandToHistory(batchCmd) }
+    // The undo manager empties a step that it drops, as that of a connector line, which its shapes hold.
+    if (!isOffered || !batchCmd.isEmpty()) { svgCanvas.call('changed', selectedElements) }
   }
   const selector = svgCanvas.selectorManager.requestSelector(
     selectedElements[0] ?? null

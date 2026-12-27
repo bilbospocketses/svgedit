@@ -210,7 +210,10 @@ export class SeExplorerButton extends LitElement {
 
   private _onClick = (ev: Event) => {
     ev.stopPropagation()
-    const target = ev.target as HTMLElement
+    // A click on a shape is heard at the host, where the browser names the host as its target. From there
+    // it also reaches whoever switches the tool on.
+    const shapeButton = ev.composedPath().find(node => node instanceof HTMLElement && node.dataset.shape !== undefined)
+    const target = (shapeButton ?? ev.target) as HTMLElement
     switch (target.nodeName) {
       case 'SE-EXPLORERBUTTON':
         this._opened = !this._opened

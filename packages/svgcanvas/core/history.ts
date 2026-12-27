@@ -70,8 +70,13 @@ export const HistoryEventTypes: {
 /** Interface for history event handlers. */
 export interface HistoryEventHandler {
   handleHistoryEvent(eventType: string, cmd: Command): void
-  /** Called with each new undo step before it is stored, so that it can still grow. */
-  beforeUndoStep?(cmd: Command): void
+  /**
+   * Called with each new undo step before it is stored, so that it can still grow: what is added to `step` is
+   * undone with it. That is `cmd` itself when it is a batch, and else a batch around it.
+   */
+  beforeUndoStep?(cmd: Command, step: BatchCommand): void
+  /** Called when an edit ends as it began, and so without a step. */
+  noUndoStep?(): void
   /** Hands over what was done before a new step, by opening a group, and has to be undone with it. */
   takeOpening?(): Command | null
   /** Called when the step that got it is dropped again. */
@@ -396,10 +401,13 @@ export class ChangeElementCommand extends Command {
   }
 }
 
-/** The one command in a batch of one, or the command itself. */
+/** What extensions have added to a step: the change of what goes along with it, as a line with its shape. */
+const takenAlong = new WeakSet<Command>()
+
+/** The one command in a batch, beside what it takes along, or the command itself. */
 const unwrap = (cmd: Command): Command => {
-  const only = cmd instanceof BatchCommand && cmd.stack.length === 1 ? cmd.stack[0] : null
-  return only ? unwrap(only) : cmd
+  const [only, ...others] = cmd instanceof BatchCommand ? cmd.stack.filter(part => !takenAlong.has(part)) : []
+  return only && !others.length ? unwrap(only) : cmd
 }
 
 const unwrapTextChange = (cmd: Command): ChangeElementCommand | null => {
@@ -497,6 +505,26 @@ const getTakenAlong = (attrName: string): string[] => attrName === 'rx' ? ['ry']
   ...(attrName === 'transform' ? [] : ['transform']),
   ...(['x', 'y'].includes(attrName) ? ['d', 'points'] : [])
 ]
+
+/** A batch with the text of a command and that command in it. */
+const batchOf = (cmd: Command): BatchCommand => {
+  const batchCmd = new BatchCommand(cmd.getText())
+  batchCmd.addSubCommand(cmd)
+  return batchCmd
+}
+
+/** Whether the parts of a step cancel out: it only changes attributes, and each has the value from before it. */
+const cancelsOut = (step: BatchCommand): boolean => {
+  const first = new Map<Element, CommandAttributes>()
+  const isAttributes = (cmd: Command): boolean => {
+    if (cmd instanceof BatchCommand) { return cmd.stack.every(isAttributes) }
+    if (!(cmd instanceof ChangeElementCommand) || '#text' in cmd.oldValues) { return false }
+    first.set(cmd.elem, { ...cmd.oldValues, ...first.get(cmd.elem) })
+    return true
+  }
+  return isAttributes(step) && [...first].every(([elem, values]) =>
+    Object.entries(values).every(([name, value]) => (value || null) === (readValue(elem, name) || null)))
+}
 
 /** One step for a command and for what was done before it, if anything. */
 const withOpening = (opening: Command | null, cmd: Command): Command => {
@@ -618,10 +646,23 @@ export class UndoManager {
 
   /**
   * Adds a command object to the undo history stack.
-  * @param cmd - The command object to add
+  * @param cmd - The command object to add. An empty batch is no step, unless something is taken along. A
+  *   batch that cancels out with what it takes along is emptied, and is no step either.
   */
   addCommandToHistory (cmd: Command): void {
-    this._handler?.beforeUndoStep?.(cmd)
+    const step = cmd instanceof BatchCommand ? cmd : batchOf(cmd)
+    const size = step.stack.length
+    this._handler?.beforeUndoStep?.(cmd, step)
+    const taken = step.stack.slice(size)
+    if (taken.length && cancelsOut(step)) { step.stack.length = 0 }
+    if (step.isEmpty()) {
+      this._handler?.noUndoStep?.()
+      return
+    }
+    taken.forEach(part => { takenAlong.add(part) })
+    // Letters typed next can take something along too, so a text always gets the batch.
+    if (taken.length || unwrapTextChange(cmd)) { cmd = step }
+
     if (this.undoStackPointer < this.undoStack.length && this.undoStack.length > 0) {
       // Discard the redo tail in place — `length =` truncates without allocating
       // the extra array the old `splice(0, pointer)` returned (#75).
@@ -657,6 +698,26 @@ export class UndoManager {
   }
 
   /**
+  * Makes what one more letter takes along part of the step of the typing. Each element keeps its first old values.
+  * @returns All that the typing takes along
+  */
+  #joinTaken (typing: Command, letter: Command): Command[] {
+    // A step that changes a text is always a batch.
+    if (!(typing instanceof BatchCommand) || !(letter instanceof BatchCommand)) { return [] }
+    const takenIn = ({ stack }: BatchCommand) => stack.filter(part => takenAlong.has(part))
+    for (const part of takenIn(letter)) {
+      const first = takenIn(typing).find(({ elem }) => elem === part.elem)
+      if (first instanceof ChangeElementCommand && part instanceof ChangeElementCommand) {
+        first.oldValues = { ...part.oldValues, ...first.oldValues }
+        first.newValues = { ...first.newValues, ...part.newValues }
+      } else {
+        typing.addSubCommand(part)
+      }
+    }
+    return takenIn(typing)
+  }
+
+  /**
   * Makes a command part of the typing that is going on, when it belongs to it.
   * @returns Whether it did
   */
@@ -673,9 +734,11 @@ export class UndoManager {
       if (!typed) { return true }
       const value = next.newValues['#text'] ?? ''
       typed.newValues['#text'] = value
+      const taken = this.#joinTaken(typing, cmd)
       // The old text is back, as after Ctrl+Z in the field the user types in.
       if (value === toOneLine(typed.oldValues['#text'] ?? '')) {
         typed.restoreText()
+        taken.reverse().forEach(part => { part.unapply(null) })
         this.#dropTyping()
       }
       return true
@@ -796,6 +859,7 @@ export class UndoManager {
       }
     }
     this.undoableChangeStack[p] = null
+    if (batchCmd.isEmpty() && !this.isChangeOpen()) { this._handler?.noUndoStep?.() }
     return batchCmd
   }
 }

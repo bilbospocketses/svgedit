@@ -834,9 +834,10 @@ class PathActions {
       d: (elem).getAttribute('d'),
       transform: (elem).getAttribute('transform')
     }
-    batchCmd.addSubCommand(new ChangeElementCommand(elem, changes))
     svgCanvas.clearSelection()
     this.resetOrientation(elem as SVGPathElement)
+    // Not before: the command reads the new values as it is made.
+    batchCmd.addSubCommand(new ChangeElementCommand(elem, changes))
 
     svgCanvas.addCommandToHistory(batchCmd)
 
@@ -1124,8 +1125,10 @@ class PathActions {
     cleanup()
 
     if (getPathDataReadonly(path.elem).length <= 1) {
+      // The path goes as it was, so that one undo brings all of it back.
+      path.elem.setAttribute('d', path.last_d ?? '')
       pathActionsMethod.toSelectMode(path.elem)
-      svgCanvas.canvas.deleteSelectedElements()
+      svgCanvas.deleteSelectedElements()
       return
     }
 
@@ -1156,12 +1159,12 @@ class PathActions {
     const selPts = path.selected_pts
     if (!selPts.length) { return }
 
-    path.storeD()
-
     const seg = path.segs[selPts[0] ?? 0]!
     const diff: Record<string, number> = { x: 0, y: 0 }
     diff[attr] = newValue - ((seg.item[attr] as number) ?? 0)
+    if (!diff[attr]) { return }
 
+    path.storeD()
     seg.move(diff.x ?? 0, diff.y ?? 0)
     path.endChanges('Move path point')
   }

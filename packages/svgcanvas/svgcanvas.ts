@@ -204,9 +204,9 @@ class SvgCanvas implements ISvgCanvas {
   declare addTextDecoration: (value: string) => void
   declare removeTextDecoration: (value: string) => void
   declare setTextAnchor: (value: string) => void
-  declare setLetterSpacing: (value: string) => void
-  declare setWordSpacing: (value: string) => void
-  declare setTextLength: (value: string) => void
+  declare setLetterSpacing: (value: string, preventUndo?: boolean) => void
+  declare setWordSpacing: (value: string, preventUndo?: boolean) => void
+  declare setTextLength: (value: string, preventUndo?: boolean) => void
   declare setLengthAdjust: (value: string) => void
   declare getFontFamily: () => string
   declare setFontFamily: (val: string) => void

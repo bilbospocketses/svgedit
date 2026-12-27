@@ -18,8 +18,7 @@ export default {
   async init () {
     const svgEditor = getSvgEditor()
     const svgCanvas = svgEditor.svgCanvas
-    const { ChangeElementCommand } = svgCanvas.history
-    const addToHistory = (cmd: InstanceType<typeof ChangeElementCommand>): void => { svgCanvas.undoMgr.addCommandToHistory(cmd) }
+    const { BatchCommand, ChangeElementCommand } = svgCanvas.history
     const { $id, $click } = svgCanvas
     let selElems: (Element | null)[]
     let started = false
@@ -40,6 +39,13 @@ export default {
 
     const setAttr = (attr: string, val: string | number) => {
       svgCanvas.changeSelectedAttribute(attr, val)
+      svgCanvas.call('changed', selElems)
+    }
+
+    /** Records new numbers and the outlines that go with them as one step, if anything has changed. */
+    const addStep = (batchCmd: InstanceType<typeof BatchCommand>) => {
+      if (batchCmd.isEmpty()) return
+      svgCanvas.undoMgr.addCommandToHistory(batchCmd)
       svgCanvas.call('changed', selElems)
     }
 
@@ -119,12 +125,12 @@ export default {
         showPanel(false, 'polygon')
         $id('starNumPoints')!.addEventListener('change', (event: Event) => {
           const point = Number((event.target as HTMLInputElement).value)
-          setAttr('point', point)
+          const batchCmd = new BatchCommand('Change point')
           const orient = 'point'
           let i = selElems.length
           while (i--) {
             const elem = selElems[i]
-            if (elem && elem.hasAttribute('r')) {
+            if (elem && elem.hasAttribute('r') && Number(elem.getAttribute('point')) !== point) {
               const oldPoint = elem.getAttribute('point')
               const oldPoints = elem.getAttribute('points')
               const radialshift = Number(elem.getAttribute('radialshift'))
@@ -145,11 +151,14 @@ export default {
                 const inradius = circumradius / Number(elem.getAttribute('starRadiusMultiplier'))
 
                 const polyPoints = buildStarPoints(cx, cy, point, circumradius, inradius, orient, radialshift)
+                svgCanvas.changeSelectedAttributeNoUndo('point', point, [elem])
                 elem.setAttribute('points', polyPoints)
-                addToHistory(new ChangeElementCommand(elem, { point: oldPoint, points: oldPoints }))
+                // With the transform in it, Undo leaves the center of a rotation alone, as the change does.
+                batchCmd.addSubCommand(new ChangeElementCommand(elem, { point: oldPoint, points: oldPoints, transform: elem.getAttribute('transform') }))
               }
             }
           }
+          addStep(batchCmd)
         })
         $id('RadiusMultiplier')!.addEventListener('change', (event: Event) => {
           setAttr('starRadiusMultiplier', (event.target as HTMLInputElement).value)
@@ -159,11 +168,11 @@ export default {
         })
         $id('polySides')!.addEventListener('change', (event: Event) => {
           const sides = Number((event.target as HTMLInputElement).value)
-          setAttr('sides', sides)
+          const batchCmd = new BatchCommand('Change sides')
           let i = selElems.length
           while (i--) {
             const elem = selElems[i]
-            if (elem && elem.hasAttribute('edge')) {
+            if (elem && elem.hasAttribute('edge') && Number(elem.getAttribute('sides')) !== sides) {
               const oldSides = elem.getAttribute('sides')
               const oldPoints = elem.getAttribute('points')
               let xpos = 0
@@ -183,11 +192,13 @@ export default {
                 const inradius = (edg / 2) * cot(Math.PI / sides)
                 const circumradius = inradius * sec(Math.PI / sides)
                 const points = buildRegularPolygonPoints(cx, cy, sides, circumradius)
+                svgCanvas.changeSelectedAttributeNoUndo('sides', sides, [elem])
                 elem.setAttribute('points', points)
-                addToHistory(new ChangeElementCommand(elem, { sides: oldSides, points: oldPoints }))
+                batchCmd.addSubCommand(new ChangeElementCommand(elem, { sides: oldSides, points: oldPoints, transform: elem.getAttribute('transform') }))
               }
             }
           }
+          addStep(batchCmd)
         })
       },
       mouseDown (opts: { start_x: number; start_y: number }) {

@@ -307,6 +307,24 @@ describe('selected-elem', () => {
     expect(fired).toEqual(['before-group', 'after-group'])
   })
 
+  it.each([['g', undefined], ['a', 'https://example.com']])('groupSelectedElements makes no <%s> when before-group leaves nothing selected', (type, url) => {
+    const fired: string[] = []
+    const line = svgCanvas.addSVGElementsFromJson({ element: 'polyline', attr: { id: 'group-bus-line', points: '0,0 5,5 9,9' } })
+    svgCanvas.selectOnly([line], true)
+    svgCanvas.bind('before-group', () => {
+      fired.push('before-group')
+      svgCanvas.removeFromSelection([line])
+    })
+    svgCanvas.bind('after-group', () => { fired.push('after-group') })
+    const before = svgCanvas.getSvgContent().innerHTML
+
+    svgCanvas.groupSelectedElements(type, url)
+    expect(svgCanvas.getSvgContent().innerHTML).toBe(before)
+    expect(svgCanvas.undoMgr.getUndoStackSize()).toBe(0)
+    expect(svgCanvas.getSelectedElements()).toEqual([line])
+    expect(fired).toEqual(['before-group'])
+  })
+
   it('moveSelectedElements fires before-move then after-move on the bus (with selection)', () => {
     const fired: string[] = []
     svgCanvas.bind('before-move', () => { fired.push('before-move') })

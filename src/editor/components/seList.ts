@@ -117,25 +117,20 @@ export class SeList extends LitElement {
 
   private _renderSelectedValue() {
     const imgPath = getSvgEditor().configObj.curConfig.imgPath
-    const items = this.querySelectorAll('se-list-item')
-    for (const el of Array.from(items)) {
-      if (el.getAttribute('value') === this.value) {
-        const src = el.getAttribute('src')
-        if (src) {
-          const imgHeight = el.getAttribute('img-height') ?? ''
-          const titleAttr = el.getAttribute('title') ?? ''
-          return html`<span
-            class="se-icon"
-            aria-hidden="true"
-            title=${t(titleAttr)}
-            style=${`width:${imgHeight || '24px'};height:${imgHeight || '24px'};${maskImageStyle(imgPath + '/' + src)}`}
-          ></span>`
-        } else {
-          return html`${t(el.getAttribute('option') ?? '')}`
-        }
-      }
-    }
-    return nothing
+    const items = this._items
+    // Before anything is chosen the first item stands for the list: without it there is nothing to press on.
+    const el = items.find(item => item.getAttribute('value') === this.value) ?? items[0]
+    if (!el) return nothing
+    const src = el.getAttribute('src')
+    if (!src) return html`${t(el.getAttribute('option') ?? '')}`
+    const imgHeight = el.getAttribute('img-height') ?? ''
+    const titleAttr = el.getAttribute('title') ?? ''
+    return html`<span
+      class="se-icon"
+      aria-hidden="true"
+      title=${t(titleAttr)}
+      style=${`width:${imgHeight || '24px'};height:${imgHeight || '24px'};${maskImageStyle(imgPath + '/' + src)}`}
+    ></span>`
   }
 
   updated(changedProps: Map<string, unknown>) {

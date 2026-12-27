@@ -1,5 +1,7 @@
 import { test, expect } from './fixtures.js'
+import { openDrawing, savedShapes } from './draw-helpers.js'
 import { dragOnCanvas, setSvgSource, visitAndApproveStorage } from './helpers.js'
+import { redo, undo } from './outlines.js'
 import type { Page } from '@playwright/test'
 
 // The undo handler picks its refresh by command type. These run against the built
@@ -25,6 +27,59 @@ test.describe('Undo refreshes editor state', () => {
     expect(sizes.undone).toEqual(sizes.before)
     expect(sizes.redone).toEqual(sizes.resized)
   })
+
+  /** The shapes of the saved file, the size of the page, and what the editor knows of undo steps and changes. */
+  const drawingNow = async (page: Page) => ({
+    shapes: await savedShapes(page),
+    size: await page.evaluate(() => [window.svgEditor.svgCanvas.contentW, window.svgEditor.svgCanvas.contentH])
+  })
+  const stepsAndChanged = (page: Page) => page.evaluate(() =>
+    [window.svgEditor.svgCanvas.undoMgr.getUndoStackSize(), window.svgEditor.showSaveWarning])
+  /** Fits the page to its content, and tells how many steps that made and whether the drawing counts as changed. */
+  async function fit (page: Page) {
+    const [steps] = await stepsAndChanged(page)
+    await page.evaluate(() => { window.svgEditor.markSaved() })
+    expect(await page.evaluate(() => window.svgEditor.svgCanvas.setResolution('fit', 0))).toBe(true)
+    const [now, isChanged] = await stepsAndChanged(page)
+    return [Number(now) - Number(steps), isChanged]
+  }
+
+  for (const [name, x, y, width, height] of [
+    ['as large as its content', 100, 100, 640, 480],
+    ['as large as its content, which is only too far down', 0, 60, 640, 480],
+    ['of another size than its content', 100, 100, 300, 200],
+    ['of another size than its content, which lies at its corner', 0, 0, 300, 200]
+  ] as const) {
+    test(`fitting a page ${name} is one step, and a second time it is none`, async ({ page }) => {
+      await openDrawing(page, `<rect id="a" x="${x}" y="${y}" width="${width}" height="${height}" fill="#ccffcc"/>`)
+      const before = await drawingNow(page)
+      expect(await fit(page), 'steps, changed').toEqual([1, true])
+      const after = await drawingNow(page)
+      expect(after.size).toEqual([width, height])
+      expect(after.shapes[0]!.text).toMatch(/ x="0" y="0"/)
+      for (const round of ['', ' again']) {
+        await undo(page)
+        expect(await drawingNow(page), `undo${round}`).toEqual(before)
+        await redo(page)
+        expect(await drawingNow(page), `redo${round}`).toEqual(after)
+      }
+      expect(await fit(page), 'a second time: steps, changed').toEqual([0, false])
+      expect(await drawingNow(page), 'a second time').toEqual(after)
+    })
+  }
+
+  // A move by nothing would write these transforms into the shapes.
+  for (const [name, body] of [
+    ['a shape with a move', '<rect id="a" x="-10" y="-20" width="640" height="480" transform="translate(10 20)"/>'],
+    ['a group with two moves', '<g id="a" transform="translate(10 20) translate(-10 -20)"><rect width="640" height="480"/></g>']
+  ] as const) {
+    test(`fitting a page to ${name} that lies right already changes nothing`, async ({ page }) => {
+      await openDrawing(page, body)
+      const before = await drawingNow(page)
+      expect(await fit(page), 'steps, changed').toEqual([0, false])
+      expect(await drawingNow(page)).toEqual(before)
+    })
+  }
 
   test('undoing a new layer drops it from the layer list', async ({ page }) => {
     const counts = await page.evaluate(() => {

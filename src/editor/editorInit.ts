@@ -299,7 +299,13 @@ export async function initEditor (editor: Editor): Promise<void> {
 
   // The keyboard stays in the field during that drag. A key typed there ends the drag first, before the
   // field hears of it: what the field still tells after the release would undo the drag.
-  editor.$container.addEventListener('input', () => { editor.svgCanvas.finishDrag() }, true)
+  editor.$container.addEventListener('input', ({ target }) => {
+    const field = target as HTMLInputElement
+    const { value } = field
+    editor.svgCanvas.finishDrag()
+    // The end of a drag shows the new numbers in the fields, but not in the one that is being typed into.
+    if (field.value !== value) { field.value = value }
+  }, true)
 
   // Allows quick change to the select mode while panning mode is active
   editor.workarea.addEventListener('dblclick', (_evt) => {
