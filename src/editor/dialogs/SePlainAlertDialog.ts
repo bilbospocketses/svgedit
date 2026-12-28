@@ -122,8 +122,8 @@ export default class SePlainAlertDialog extends LitElement {
 
   private _onClose = (): void => {
     const dlg = this.renderRoot.querySelector('dialog')
-    // Without a value no button was pressed.
-    const choice = dlg?.returnValue || (this._choices.includes('Cancel') ? 'Cancel' : this._choices[0]) || 'Ok'
+    // Without a value no button was pressed, and that picks none of several choices.
+    const choice = dlg?.returnValue || (this._choices.length > 1 ? 'Cancel' : this._choices[0]) || 'Ok'
     if (this._resolve) {
       this._resolve({ choice })
       this._resolve = null

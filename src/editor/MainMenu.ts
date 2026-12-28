@@ -119,16 +119,27 @@ class MainMenu {
       seAlert('Changing the language needs reload')
     }
 
-    // set grid setting
-    this.editor.configObj.curConfig.gridSnapping = gridsnappingon
-    this.editor.configObj.curConfig.snappingStep = readStep(gridsnappingstep, this.editor.configObj.curConfig.snappingStep)
-    this.editor.configObj.curConfig.gridColor = gridcolor
-    this.editor.configObj.curConfig.showRulers = showrulers
-    if (this.editor.configObj.curConfig.showRulers) {
-      this.editor.rulers.updateRulers()
+    // set the grid, the rulers and the unit
+    const { curConfig } = this.editor.configObj
+    const settings = {
+      gridSnapping: gridsnappingon,
+      snappingStep: readStep(gridsnappingstep, curConfig.snappingStep),
+      gridColor: gridcolor,
+      showRulers: showrulers,
+      baseUnit: baseunit
     }
-    this.editor.configObj.curConfig.baseUnit = baseunit
-    this.editor.svgCanvas.setConfig(this.editor.configObj.curConfig)
+    for (const [key, val] of Object.entries(settings)) {
+      // Only a changed one becomes a preference, and so is stored: the others can come from the host's page or the address.
+      if (String(val) !== String(curConfig[key])) { this.editor.configObj.pref(key, val, true) }
+    }
+    Object.assign(curConfig, settings)
+    this.editor.rulers.display(showrulers)
+    if (showrulers) {
+      this.editor.rulers.updateRulers()
+      // Hidden rulers do not go along when the drawing is moved.
+      this.editor.rulers.manageScroll()
+    }
+    this.editor.svgCanvas.setConfig(curConfig)
     this.editor.updateCanvas()
     this.hidePreferences()
   }
@@ -152,20 +163,25 @@ class MainMenu {
         this.editor.configObj.curConfig.canvasName + this.editor.exportWindowCt
     }
     const chrome = isChrome()
-    if (imgType === 'PDF') {
-      if (!this.editor.customExportPDF && !chrome) {
-        openExportWindow()
+    try {
+      if (imgType === 'PDF') {
+        if (!this.editor.customExportPDF && !chrome) {
+          openExportWindow()
+        }
+        await this.editor.svgCanvas.exportPDF(exportWindowName)
+      } else {
+        if (!this.editor.customExportImage) {
+          openExportWindow()
+        }
+        /* const results = */ await this.editor.svgCanvas.rasterExport(
+          imgType,
+          quality,
+          this.editor.exportWindowName ?? undefined
+        )
       }
-      void this.editor.svgCanvas.exportPDF(exportWindowName)
-    } else {
-      if (!this.editor.customExportImage) {
-        openExportWindow()
-      }
-      /* const results = */ await this.editor.svgCanvas.rasterExport(
-        imgType,
-        quality,
-        this.editor.exportWindowName ?? undefined
-      )
+    } catch (err) {
+      console.error(err)
+      seAlert(this.editor.i18next.t('notification.exportFailed'))
     }
   }
 

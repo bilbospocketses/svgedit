@@ -147,14 +147,26 @@ jobs:
       - name: Build the launcher
         run: bash .github/scripts/stall-watch.sh --kind outside --name "cargo build" -- npm run build:launcher -- --locked --target x86_64-unknown-linux-musl
       - name: Check the launcher is static
-        # A static program names no loader. One that does needs this runner's glibc or newer.
+        # A static program names no loader (INTERP) and needs no library (NEEDED). Nothing else tells:
+        # a static-pie has a dynamic section too, and `file` calls some programs with a loader static.
+        # A file that readelf cannot read ends the step, by its exit code or by the second check.
         run: |
-          headers=$(readelf --program-headers --wide launcher/target/x86_64-unknown-linux-musl/release/svgedit)
-          if grep -q INTERP <<< "$headers"; then
-            echo "::error::the launcher is not static"
-            echo "$headers"
+          BIN=launcher/target/x86_64-unknown-linux-musl/release/svgedit
+          export LC_ALL=C
+          headers=$(readelf --program-headers --wide "$BIN")
+          dynamic=$(readelf --dynamic --wide "$BIN")
+          echo "$headers"
+          echo "$dynamic"
+          if ! grep -qE '^ +LOAD ' <<< "$headers" ||
+             ! grep -qE '^(Dynamic section at offset|There is no dynamic section)' <<< "$dynamic"; then
+            echo "::error::readelf does not say whether $BIN is static"
             exit 1
           fi
+          if grep -qE '^ +INTERP ' <<< "$headers" || grep -qF '(NEEDED)' <<< "$dynamic"; then
+            echo "::error::$BIN is not static: it names a loader or a library"
+            exit 1
+          fi
+          echo "$BIN is static"
       - name: Stage the package
         run: bash .github/scripts/stall-watch.sh --kind outside --name Stage -- node scripts/release/stage.ts
       - name: Pack the AppImage

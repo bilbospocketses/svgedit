@@ -280,7 +280,8 @@ const svgToString = (elem: Element, indent: number): string => {
           const styleName = attr.localName.replace(/-[a-z]/g, (s: string) =>
             (s[1] ?? '').toUpperCase()
           )
-          if (Object.prototype.hasOwnProperty.call((elem as HTMLElement).style, styleName)) {
+          // Not only a property of its own: Firefox has them one level up.
+          if (styleName in (elem as HTMLElement).style) {
             continue
           }
         }
@@ -916,6 +917,15 @@ export const convertImagesToBase64 = async (svgElement: Element): Promise<void> 
   await Promise.all(promises)
 }
 
+/** A listener that hands what it throws to `reject`. A promise around it would never end otherwise. */
+const orReject = (reject: (reason: unknown) => void, listener: () => void) => (): void => {
+  try {
+    listener()
+  } catch (err) {
+    reject(err)
+  }
+}
+
 /**
  * Generates a raster image (PNG, JPEG, etc.) from the SVG content.
  * @param [imgType='PNG'] - The image type to generate.
@@ -957,7 +967,7 @@ const rasterExport = (
         canvas.height = height
 
         const img = new Image()
-        img.onload = () => {
+        img.onload = orReject(reject, () => {
           ctx.drawImage(img, 0, 0, width, height)
           URL.revokeObjectURL(url)
 
@@ -984,13 +994,18 @@ const rasterExport = (
 
           canvas.toBlob(
             (blob: Blob | null) => {
-              blobUrl = URL.createObjectURL(blob!)
+              // The canvas gives none when the page is too large for it.
+              if (!blob) {
+                reject(new Error('The canvas gave no image'))
+                return
+              }
+              blobUrl = URL.createObjectURL(blob)
               onExportComplete(blobUrl)
             },
             mimeType,
             quality
           )
-        }
+        })
 
         img.onerror = (err: Event | string) => {
           // Audit-flagged: console.error vs error() logger consistency (svg-exec.ts:985) — preserve
@@ -1033,7 +1048,7 @@ const exportPDF = (
         canvas.height = res.h
 
         const img = new Image()
-        img.onload = () => {
+        img.onload = orReject(reject, () => {
           ctx?.drawImage(img, 0, 0, res.w, res.h)
           URL.revokeObjectURL(url)
 
@@ -1054,7 +1069,7 @@ const exportPDF = (
 
           svgCanvas.call('exportedPDF', obj)
           resolve(obj)
-        }
+        })
 
         img.onerror = (err: Event | string) => {
           error('Failed to load SVG into image element', err, 'svg-exec')

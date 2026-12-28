@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs'
 import { test, expect } from './fixtures.js'
 import { boxOf, reach, setSnapping, undoSize } from './box-helpers.js'
-import { clickOn, openDrawing, pull, savedShapes, type Place } from './draw-helpers.js'
+import { clickOn, onScreen, openDrawing, pull, savedShapes, type Place } from './draw-helpers.js'
 import { visitAndApproveStorage, waitForExtensions } from './helpers.js'
 import { redo, undo } from './outlines.js'
 import type { Page } from '@playwright/test'
@@ -159,6 +159,48 @@ test.describe('Every tool', () => {
       await expectDrawn(page, tool)
     })
   }
+
+  // The new shape is known by the newest id until the button comes up, and a copy would have one that is newer.
+  for (const [id, { flyout, tag, draw }] of Object.entries(DRAWS).filter(([, tool]) => !tool.draw || tool.draw === pencil)) {
+    test(`takes no paste while the button is down, and one after it: ${id}`, async ({ page }) => {
+      await page.waitForFunction(() => window.svgEditor.extensionsAdded)
+      await clickOn(page, [70, 60])
+      await page.keyboard.press('Control+c')
+      await clickOn(page, [560, 60])
+      if (flyout) await page.locator(`#${flyout}`).locator('.handle').click()
+      await page.locator(`#${id}`).click()
+      await expectDrawn(page, {
+        tag,
+        draw: async (page) => {
+          const way = draw ? [START, [260, 200], [300, 130], END] as const : [START, [260, 170], END] as const
+          const [first, ...others] = await Promise.all(way.map(point => onScreen(page, point)))
+          await page.mouse.move(...first!)
+          await page.mouse.down()
+          for (const point of others) {
+            await page.mouse.move(...point, { steps: 6 })
+            await page.keyboard.press('Control+v')
+          }
+          await page.mouse.up()
+        }
+      })
+      const before = await savedShapes(page)
+      await page.keyboard.press('Control+v')
+      await waitForSteps(page, 2)
+      expect((await savedShapes(page)).length, 'shapes after the paste').toBe(before.length + 1)
+    })
+  }
+
+  test('that draws after a shape without a stroke was selected writes no attribute without a value', async ({ page }) => {
+    await openDrawing(page, '<rect id="a" x="40" y="40" width="60" height="40"/>')
+    await clickOn(page, [70, 60])
+    await page.locator('#tool_line').click()
+    await pull(page, [START, END])
+    await waitForSteps(page, 1)
+    const text = await page.evaluate(() => window.svgEditor.svgCanvas.getSvgString())
+    expect(text).toContain('<line ')
+    expect(text).not.toContain('"null"')
+    expect(errors).toEqual([])
+  })
 
   test('that is the pencil draws where the mouse went, however long the line is', async ({ page }) => {
     for (const length of [40, 60, 80, 100, 120, 140, 160, 180, 200]) {

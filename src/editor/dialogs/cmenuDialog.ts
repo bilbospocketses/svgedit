@@ -85,6 +85,7 @@ export class SeCMenuCanvasDialog extends CMenuDialogBase {
     // Disabled items are inert (the `.disabled` class was visual-only before #3).
     if (disabled) return
     this._dispatchMenuChange(action)
+    this.menuOpen = false
   }
 
   private _enabledItems(): HTMLAnchorElement[] {
@@ -96,7 +97,12 @@ export class SeCMenuCanvasDialog extends CMenuDialogBase {
   // Roving-focus keyboard support for the WAI-ARIA `menu` pattern (#3): Arrow/Home/End
   // move focus, Enter/Space activate the focused item, Escape closes.
   private _onMenuKeydown = (e: KeyboardEvent): void => {
-    if (e.key === 'Escape') { this.menuOpen = false; return }
+    if (e.key === 'Escape') {
+      // The key does its work here: it is not also for what is being drawn. A closed menu can have the focus a moment longer.
+      if (this.menuOpen) { e.preventDefault() }
+      this.menuOpen = false
+      return
+    }
     const items = this._enabledItems()
     if (!items.length) return
     const active = this.shadowRoot?.activeElement as HTMLAnchorElement | null

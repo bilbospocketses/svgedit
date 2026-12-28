@@ -42,6 +42,22 @@ describe('paste-elem', () => {
     expect(svgCanvas.getSvgContent().querySelector('#' + pasted.id)).toBe(pasted)
   })
 
+  it.each([
+    ['rect', true, 0], ['fhpath', true, 0], ['rect', false, 1],
+    // No press makes a shape here: the pen is between two points, or the mouse draws a frame.
+    ['path', true, 1], ['zoom', true, 1]
+  ])('while the tool is %s and the mouse is at work: %s, pastes %i shapes', (mode, isStarted, count) => {
+    const rect = svgCanvas.addSVGElementsFromJson({ element: 'rect', attr: { id: 'original', width: 30, height: 40 } })
+    svgCanvas.selectOnly([rect], true)
+    svgCanvas.copySelectedElements()
+    svgCanvas.setCurrentMode(mode)
+    svgCanvas.setStarted(isStarted)
+    const steps = svgCanvas.undoMgr.getUndoStackSize()
+    svgCanvas.pasteElements('in_place')
+    expect(svgCanvas.getSvgContent().querySelectorAll('rect')).toHaveLength(1 + count)
+    expect(svgCanvas.undoMgr.getUndoStackSize()).toBe(steps + count)
+  })
+
   it('remaps internal url(#id) references when pasting', () => {
     const group = svgCanvas.addSVGElementsFromJson({
       element: 'g',

@@ -1290,6 +1290,7 @@ const updateCanvas = (w: number, h: number): { x: number; y: number; old_x: numb
     'transform',
     `translate(${x},${y})`
   )
+  svgCanvas.pathActions.zoomAids()
 
   svgCanvas.runExtensions({
     action: 'canvasUpdated',

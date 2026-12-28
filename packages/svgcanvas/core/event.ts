@@ -290,6 +290,15 @@ const applyFhPathLogic = (shape: SVGPolylineElement, realX: number, realY: numbe
   svgCanvas.setStart({ x: svgCanvas.getEnd('x'), y: svgCanvas.getEnd('y') })
 }
 
+/** Reads where on the screen the drawing is now, and returns whether there is one. */
+const readPlace = (): boolean => {
+  // Note: svgcontent itself has x/y offset attributes, so this is its first child
+  const place = svgCanvas.$id('svgcontent')?.querySelector('g')?.getScreenCTM?.()
+  if (!place) { return false }
+  svgCanvas.setRootSctm(place.inverse())
+  return true
+}
+
 /**
  * @fires module:svgcanvas.SvgCanvas#event:transition
  * @fires module:svgcanvas.SvgCanvas#event:ext_mouseMove
@@ -325,6 +334,8 @@ const mouseMoveEvent = (evt: MouseEvent): void => {
   let angle: number
   let box: { x: number; y: number; width: number; height: number } | null
 
+  // The line of the pen follows the mouse between two presses, and the view can have changed since the last one.
+  if (svgCanvas.getCurrentMode() === 'path') { readPlace() }
   const pt = transformPoint(evt.clientX, evt.clientY, svgCanvas.getRootSctm()!)
   const mouseX = pt.x * zoom
   const mouseY = pt.y * zoom
@@ -1357,7 +1368,6 @@ const mouseDownEvent = (evt: MouseEvent): void => {
   const zoom = svgCanvas.getZoom()
   const curShape = svgCanvas.getStyle()
   const svgRoot = svgCanvas.getSvgRoot()
-  const { $id } = svgCanvas
 
   pressNamesButtons = evt.buttons > 0
   if (evt.button === 0) { lastMouse = evt }
@@ -1369,13 +1379,7 @@ const mouseDownEvent = (evt: MouseEvent): void => {
     svgCanvas.cloneSelectedElements(0, 0)
   }
 
-  // Get screenCTM from the first child group of svgcontent
-  // Note: svgcontent itself has x/y offset attributes, so we use its first child
-  const svgContent = $id('svgcontent')
-  const rootGroup = svgContent?.querySelector('g')
-  const screenCTM = rootGroup?.getScreenCTM?.()
-  if (!screenCTM) { return }
-  svgCanvas.setRootSctm(screenCTM.inverse())
+  if (!readPlace()) { return }
 
   const pt = transformPoint(evt.clientX, evt.clientY, svgCanvas.getRootSctm()!)
   const mouseX = pt.x * zoom
@@ -1716,18 +1720,11 @@ const mouseDownEvent = (evt: MouseEvent): void => {
  */
 const DOMMouseScrollEvent = (e: WheelEvent): void => {
   const zoom = svgCanvas.getZoom()
-  const { $id } = svgCanvas
   if (!e.shiftKey) { return }
 
   e.preventDefault()
 
-  // Get screenCTM from the first child group of svgcontent
-  // Note: svgcontent itself has x/y offset attributes, so we use its first child
-  const svgContent = $id('svgcontent')
-  const rootGroup = svgContent?.querySelector('g')
-  const screenCTM = rootGroup?.getScreenCTM?.()
-  if (!screenCTM) { return }
-  svgCanvas.setRootSctm(screenCTM.inverse())
+  if (!readPlace()) { return }
 
   const workarea = document.getElementById('workarea')
   const scrbar = 15

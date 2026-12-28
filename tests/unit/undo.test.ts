@@ -408,3 +408,17 @@ describe('beforeUndoStep', () => {
     expect(state()).toEqual(['abc', '9'])
   })
 })
+
+// The page address gives text.
+describe('the number of undo steps that are kept', () => {
+  it.each([
+    [undefined, 100], [null, 100], [50, 50], ['50', 50], [0, 0], ['0', 0], [-1, 100], ['-1', 100], ['abc', 100], ['', 100],
+    [1.5, 100], ['1.5', 100], [Infinity, 100], ['Infinity', 100], ['1e99', 110]
+  ])('with maxUndoHistory %j is %i', (maxUndoHistory, steps) => {
+    const { undoMgr } = createSvgCanvasFixture({ maxUndoHistory })
+    for (let i = 0; i < 110; i++) {
+      undoMgr.addCommandToHistory(new InsertElementCommand(document.createElementNS(NS.SVG, 'rect')))
+    }
+    expect(undoMgr.getUndoStackSize()).toBe(steps)
+  })
+})

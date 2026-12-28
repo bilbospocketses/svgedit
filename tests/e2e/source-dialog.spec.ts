@@ -1,5 +1,6 @@
 import { test, expect } from './fixtures.js'
 import { dragOnCanvas, drawnColor, setSvgSource, visitAndApproveStorage } from './helpers.js'
+import { dialogBox } from './file-helpers.js'
 import type { Page } from '@playwright/test'
 
 const SOURCE = `<svg width="640" height="480" xmlns="http://www.w3.org/2000/svg">
@@ -43,11 +44,198 @@ for (const [name, squeeze] of Object.entries(SQUEEZES)) {
 
       await text.fill(SOURCE)
       await button.click()
+      if (button === cancel) await dialogBox(page).getByRole('button', { name: 'Throw away' }).click()
       await expect(text).toBeHidden()
       await expect(page.locator('#svgcontent #applied')).toHaveCount(button === save ? 1 : 0)
     }
   })
 }
+
+test.describe('A source with an error in it', () => {
+  const WRONG = SOURCE.replace('id="applied"', 'id="applied')
+  const text = (page: Page) => page.locator('#svg_source_textarea')
+  const button = (page: Page, name: string) => dialogBox(page).getByRole('button', { name, exact: true })
+
+  test.beforeEach(async ({ page }) => {
+    await visitAndApproveStorage(page)
+    await setSvgSource(page, SOURCE.replace('applied', 'before'))
+    await expect(page.locator('#svgcontent #before')).toHaveCount(1)
+    await setSvgSource(page, WRONG)
+    await expect(dialogBox(page).locator('dialog')).toBeVisible()
+  })
+
+  test('is told of, and Throw away keeps the drawing as it was', async ({ page }) => {
+    expect(await dialogBox(page).evaluate(question => question.textContent)).toBe(
+      'There is an error in the SVG source, so it cannot be used. Throw away your changes and keep the drawing as it was?')
+    expect(await dialogBox(page).getByRole('button').allTextContents()).toEqual(['Throw away', 'Keep editing'])
+    await button(page, 'Throw away').click()
+    await expect(text(page)).toBeHidden()
+    await expect(page.locator('#svgcontent #before')).toHaveCount(1)
+    await page.locator('#tool_source').click()
+    await expect(text(page)).toHaveValue(/id="before"/)
+  })
+
+  const WAYS: Record<string, (page: Page) => Promise<void>> = {
+    'Keep editing': page => button(page, 'Keep editing').click(),
+    Escape: page => page.keyboard.press('Escape'),
+    'Tab, Tab, Escape': async (page) => { for (const key of ['Tab', 'Tab', 'Escape']) await page.keyboard.press(key) }
+  }
+  for (const [name, answer] of Object.entries(WAYS)) {
+    test(`stays after ${name}, and can be mended`, async ({ page }) => {
+      await answer(page)
+      await expect(dialogBox(page)).toHaveCount(0)
+      await expect(text(page)).toBeVisible()
+      await expect(text(page)).toHaveValue(WRONG)
+      await text(page).fill(SOURCE)
+      await page.locator('#tool_source_save').click()
+      await expect(text(page)).toBeHidden()
+      await expect(page.locator('#svgcontent #applied')).toHaveCount(1)
+    })
+  }
+})
+
+test.describe('A source that was typed in', () => {
+  const TYPED = SOURCE.replace('applied', 'typed')
+  const text = (page: Page) => page.locator('#svg_source_textarea')
+  const box = (page: Page) => page.locator('#tool_source_dynamic')
+  const button = (page: Page, name: string) => dialogBox(page).getByRole('button', { name, exact: true })
+  const isDynamic = (page: Page) => page.evaluate(() => window.svgEditor.configObj.curConfig.dynamicOutput)
+
+  test.beforeEach(async ({ page }) => {
+    await visitAndApproveStorage(page)
+    await setSvgSource(page, SOURCE)
+    await expect(page.locator('#svgcontent #applied')).toHaveCount(1)
+    await page.locator('#tool_source').click()
+    await expect(text(page)).toBeFocused()
+    await expect(text(page)).toHaveValue(/id="applied"/)
+  })
+
+  async function expectQuestion (page: Page) {
+    await expect(dialogBox(page).locator('dialog')).toBeVisible()
+    expect(await dialogBox(page).evaluate(question => question.textContent)).toBe('Throw away your changes to the SVG source?')
+    expect(await dialogBox(page).getByRole('button').allTextContents()).toEqual(['Throw away', 'Keep editing'])
+  }
+
+  /** The editor has closed it, without a question. On Escape the browser does so first, and it can come back. */
+  async function expectClosed (page: Page) {
+    await expect(page.locator('#se-svg-editor-dialog')).toHaveAttribute('dialog', 'close')
+    await expect(text(page)).toBeHidden()
+    await expect(dialogBox(page)).toHaveCount(0)
+  }
+
+  const CLOSES: Record<string, (page: Page) => Promise<void>> = {
+    Cancel: page => page.locator('#tool_source_cancel').click(),
+    Escape: page => page.keyboard.press('Escape')
+  }
+  const KEEPS: Record<string, (page: Page) => Promise<void>> = {
+    'Keep editing': page => button(page, 'Keep editing').click(),
+    Escape: page => page.keyboard.press('Escape')
+  }
+
+  for (const [name, close] of Object.entries(CLOSES)) {
+    test(`is asked about by ${name}, and Throw away closes it`, async ({ page }) => {
+      await text(page).fill(TYPED)
+      await close(page)
+      await expectQuestion(page)
+      await button(page, 'Throw away').click()
+      await expect(text(page)).toBeHidden()
+      await expect(dialogBox(page)).toHaveCount(0)
+      await expect(page.locator('#svgcontent #applied')).toHaveCount(1)
+      await page.locator('#tool_source').click()
+      await expect(text(page)).toHaveValue(/id="applied"/)
+    })
+
+    for (const [answer, keep] of Object.entries(KEEPS)) {
+      test(`stays after ${name} and then ${answer}, each time, and can be applied`, async ({ page }) => {
+        await text(page).fill(TYPED)
+        // After some Escapes in a row, the browser closes the window whatever the page says, or closes both at once.
+        for (let time = 1; time < 6; time++) {
+          await close(page)
+          await expectQuestion(page)
+          await expect(text(page), `behind question ${time}`).toBeVisible()
+          await keep(page)
+          await expect(dialogBox(page), `after question ${time}`).toHaveCount(0)
+          await expect(text(page), `after question ${time}`).toBeVisible()
+          await expect(text(page), `after question ${time}`).toHaveValue(TYPED)
+        }
+        await page.locator('#tool_source_save').click()
+        await expect(text(page)).toBeHidden()
+        await expect(page.locator('#svgcontent #typed')).toHaveCount(1)
+        await expect(dialogBox(page)).toHaveCount(0)
+      })
+    }
+
+    test(`is not asked about by ${name} when nothing was typed`, async ({ page }) => {
+      await close(page)
+      await expectClosed(page)
+    })
+  }
+
+  test('goes on where it was typed after Escape and then Escape', async ({ page }) => {
+    const long = TYPED.replace('</g>', Array.from({ length: 200 }, (_, i) => `<g id="more${i}"/>\n`).join('') + '</g>')
+    await text(page).fill(long)
+    const caret = long.indexOf('<g id="more120"')
+    await text(page).evaluate((element, caret) => { (element as HTMLTextAreaElement).setSelectionRange(caret, caret) }, caret)
+    // The next key scrolls to the caret.
+    await page.keyboard.press('Shift+ArrowRight')
+    await page.keyboard.press('ArrowLeft')
+    const where = await text(page).evaluate((element) => (element as HTMLTextAreaElement).scrollTop)
+    expect(where).toBeGreaterThan(0)
+    await page.keyboard.press('Escape')
+    await expectQuestion(page)
+    await page.keyboard.press('Escape')
+    await expect(dialogBox(page)).toHaveCount(0)
+    await expect(text(page)).toBeFocused()
+    expect(await text(page).evaluate((element) => (element as HTMLTextAreaElement).scrollTop)).toBe(where)
+    await page.keyboard.type('<!--here-->')
+    await expect(text(page)).toHaveValue(long.slice(0, caret) + '<!--here-->' + long.slice(caret))
+  })
+
+  test('is asked about by "Toggle dynamic size", and Throw away writes the source anew', async ({ page }) => {
+    await text(page).fill(TYPED)
+    await box(page).click()
+    await expectQuestion(page)
+    await expect(text(page)).toHaveValue(TYPED)
+    await button(page, 'Throw away').click()
+    await expect(text(page)).toHaveValue(/id="applied"/)
+    await expect(text(page)).toHaveValue(/^<svg viewBox=/)
+    await expect(box(page)).toBeChecked()
+    expect(await isDynamic(page)).toBe(true)
+  })
+
+  for (const [answer, keep] of Object.entries(KEEPS)) {
+    test(`stays after "Toggle dynamic size" and then ${answer}, and so does the box`, async ({ page }) => {
+      await box(page).click()
+      await expect(text(page)).toHaveValue(/^<svg viewBox=/)
+      for (const isOn of [true, false]) {
+        await text(page).fill(TYPED)
+        await box(page).click()
+        await expectQuestion(page)
+        await keep(page)
+        await expect(dialogBox(page)).toHaveCount(0)
+        await expect(box(page)).toBeChecked({ checked: isOn })
+        expect(await isDynamic(page)).toBe(isOn)
+        await expect(text(page)).toHaveValue(TYPED)
+        // Now with the box the other way.
+        await box(page).click()
+        await button(page, 'Throw away').click()
+        await expect(box(page)).toBeChecked({ checked: !isOn })
+        await expect(text(page)).toHaveValue(/id="applied"/)
+      }
+    })
+  }
+
+  test('is not asked about by "Toggle dynamic size" when nothing was typed', async ({ page }) => {
+    await box(page).click()
+    await expect(text(page)).toHaveValue(/^<svg viewBox=/)
+    await box(page).click()
+    await expect(text(page)).toHaveValue(/width="640"/)
+    await expect(box(page)).not.toBeChecked()
+    await expect(dialogBox(page)).toHaveCount(0)
+    await page.keyboard.press('Escape')
+    await expectClosed(page)
+  })
+})
 
 test.describe('Undo of a source edit', () => {
   const GRADIENT = '<linearGradient id="g"><stop offset="0" stop-color="#00aa00"/></linearGradient>'

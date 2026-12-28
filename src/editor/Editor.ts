@@ -29,6 +29,7 @@ import { EmbedServer } from '../embed/server.js'
 import { setSvgEditor } from './svgEditorInstance.js'
 import { typedDetail } from './typed-events.js'
 import { setDialogVisibility } from './dialogs/setDialogVisibility.js'
+import type { SeSvgSourceEditorDialog } from './dialogs/svgSourceDialog.js'
 import { setPaletteWithErrors } from './components/palette-store.js'
 import { loadExtension } from './extensions/loadExtension.js'
 
@@ -1002,10 +1003,11 @@ class Editor {
     }
 
     if (!this.svgCanvas.setSvgString(typedDetail<{ value: string }>(e).value)) {
-      const ok = await seConfirm(
-        this.i18next.t('notification.QerrorsRevertToSource')
+      const throwAway = this.i18next.t('notification.throwAway')
+      const answer = await seConfirm(
+        this.i18next.t('notification.QerrorsRevertToSource'), [throwAway, this.i18next.t('notification.keepEditing')]
       )
-      if (ok === 'Cancel') {
+      if (answer !== throwAway) {
         return
       }
       saveChanges()
@@ -1027,25 +1029,30 @@ class Editor {
     }
 
     if (editingsource) {
-      const origSource = this.svgCanvas.getSvgString()
-      if (origSource !== typedDetail<{ value: string }>(e).value) {
-        const ok = await seConfirm(
-          this.i18next.t('notification.QignoreSourceChanges')
-        )
-        if (ok !== 'Cancel') {
-          this.hideSourceEditor()
-        }
-      } else {
-        this.hideSourceEditor()
-      }
+      if (await this.maySourceGo(typedDetail<{ value: string }>(e).value)) { this.hideSourceEditor() }
     }
   }
 
-  toggleDynamicOutput (e: Event): void {
-    const detail = typedDetail<{ dynamic: boolean }>(e)
+  /** Whether the text in the source window may go. A text that is not the drawing's own is asked about. */
+  private async maySourceGo (text: string): Promise<boolean> {
+    if (this.svgCanvas.getSvgString() === text) { return true }
+    const throwAway = this.i18next.t('notification.throwAway')
+    const answer = await seConfirm(
+      this.i18next.t('notification.QignoreSourceChanges'), [throwAway, this.i18next.t('notification.keepEditing')]
+    )
+    return answer === throwAway
+  }
+
+  async toggleDynamicOutput (e: Event): Promise<void> {
+    const detail = typedDetail<{ dynamic: boolean, value: string }>(e)
+    const $editorDialog = $id('se-svg-editor-dialog')
+    if (!await this.maySourceGo(detail.value)) {
+      // The box shows the setting again.
+      ;($editorDialog as SeSvgSourceEditorDialog).requestUpdate()
+      return
+    }
     this.configObj.curConfig.dynamicOutput = detail.dynamic
     this.svgCanvas.setConfig(this.configObj.curConfig)
-    const $editorDialog = $id('se-svg-editor-dialog')
     const origSource = this.svgCanvas.getSvgString()
     setDialogVisibility($editorDialog, true)
     $editorDialog?.setAttribute('value', origSource)

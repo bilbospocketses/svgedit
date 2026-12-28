@@ -119,7 +119,7 @@ test.describe('The step of the grid', () => {
     }
   }
 
-  test('is not one of the things that the browser remembers', async ({ page }) => {
+  test('is the usual one when the browser remembers no number', async ({ page }) => {
     await start(page)
     await page.evaluate(() => { localStorage.setItem('svg-edit-snappingStep', 'abc') })
     await page.reload()
@@ -152,6 +152,101 @@ test.describe('The zoom field', () => {
       expect(errors).toEqual([])
     })
   }
+})
+
+test.describe('The number fields of a shape', () => {
+  /** Copies this text from another field on the page, and pastes it over the number in one of the shape's. */
+  const paste = async (page: Page, field: string, text: string) => {
+    await page.evaluate((text) => {
+      const other = document.createElement('textarea')
+      other.id = 'other'
+      other.value = text
+      other.style.cssText = 'position: fixed; top: 0; left: 0; z-index: 9'
+      document.body.append(other)
+      other.select()
+    }, text)
+    await page.keyboard.press('Control+c')
+    await page.evaluate(() => { document.getElementById('other')!.remove() })
+    const input = page.locator(`#${field}`).locator('input')
+    await input.click({ clickCount: 3 })
+    await page.keyboard.press('Control+v')
+    return input
+  }
+
+  for (const [name, field, attribute, text, value] of [
+    ['x', 'selected_x', 'x', '12,5', '12.5'],
+    ['the width', 'rect_width', 'width', '12,5', '12.5'],
+    ['x, below zero', 'selected_x', 'x', '-12,5', '-12.5'],
+    ['x, with a dot', 'selected_x', 'x', '12.5', '12.5'],
+    ['x, a whole number', 'selected_x', 'x', '12', '12']
+  ] as const) {
+    test(`take a pasted comma: ${name} is ${value} after "${text}"`, async ({ page }) => {
+      await start(page)
+      await openDrawing(page, RECT)
+      await clickOn(page, MIDDLE)
+      const before = await file(page)
+      const input = await paste(page, field, text)
+      await page.keyboard.press('Enter')
+      expect(Number(await input.inputValue()), 'the field').toBe(Number(value))
+      expect(await page.locator('#t').getAttribute(attribute)).toBe(value)
+      expect(await undoSize(page), 'undo steps').toBe(1)
+      await page.locator('#tool_undo').click()
+      expect(await file(page), 'Undo').toBe(before)
+      expect(errors).toEqual([])
+    })
+  }
+
+  test('leave a pasted number with a comma and a dot to the browser: "1,234.5"', async ({ page, browserName }) => {
+    await start(page)
+    await openDrawing(page, RECT)
+    await clickOn(page, MIDDLE)
+    const input = await paste(page, 'selected_x', '1,234.5')
+    await page.keyboard.press('Enter')
+    // Chromium leaves the comma out. To Firefox this is no number, and the shape stays where it is.
+    expect([await input.inputValue(), await page.locator('#t').getAttribute('x'), await undoSize(page)], 'the field, x, and the undo steps')
+      .toEqual(browserName === 'firefox' ? ['', '70', 0] : ['1234.5', '1234.5', 1])
+    expect(errors).toEqual([])
+  })
+
+  for (const [name, field, shape, attribute, typed, value] of [
+    ['x', 'selected_x', RECT, 'x', '12,5', '12.5'],
+    ['the width', 'rect_width', RECT, 'width', '12,5', '12.5'],
+    ['the radius', 'circle_r', '<circle id="t" cx="90" cy="85" r="30" fill="#ff0000"/>', 'r', ',5', '0.5'],
+    ['the line width', 'stroke_width', RECT, 'stroke-width', '2,25', '2.25'],
+    ['x, with a dot', 'selected_x', RECT, 'x', '12.5', '12.5']
+  ] as const) {
+    test(`take a comma: ${name} is ${value} after "${typed}"`, async ({ page }) => {
+      await start(page)
+      await openDrawing(page, shape)
+      await clickOn(page, MIDDLE)
+      const before = await file(page)
+      const input = page.locator(`#${field}`).locator('input')
+      await input.click({ clickCount: 3 })
+      await page.keyboard.type(typed)
+      await page.keyboard.press('Enter')
+      expect(Number(await input.inputValue()), 'the field').toBe(Number(value))
+      expect(await page.locator('#t').getAttribute(attribute)).toBe(value)
+      expect(await undoSize(page), 'undo steps').toBe(1)
+      // The arrows of the field are still there: they go to the next whole number.
+      await page.keyboard.press('ArrowUp')
+      expect(Number(await input.inputValue()), 'an arrow').toBe(Math.floor(Number(value)) + 1)
+      while (await undoSize(page)) await page.locator('#tool_undo').click()
+      expect(await file(page), 'undone').toBe(before)
+      expect(errors).toEqual([])
+    })
+  }
+
+  test('keep their limits: an arrow stops at the largest line width, also after a comma', async ({ page }) => {
+    await start(page)
+    await openDrawing(page, RECT)
+    await clickOn(page, MIDDLE)
+    const input = page.locator('#stroke_width').locator('input')
+    await input.click({ clickCount: 3 })
+    await page.keyboard.type('98,5')
+    for (let i = 0; i < 3; i++) await page.keyboard.press('ArrowUp')
+    expect(await input.inputValue()).toBe('99')
+    expect(errors).toEqual([])
+  })
 })
 
 test.describe('The places of a gradient', () => {

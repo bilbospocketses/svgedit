@@ -98,4 +98,75 @@ describe('ConfigObj', () => {
     expect(cfg.defaultPrefs.myNum).toBe(42)
     expect(cfg.defaultPrefs.myStr).toBe('hello')
   })
+  describe('what a person chose for the grid, the rulers and the unit', () => {
+    const CHOSEN = { gridSnapping: 'true', snappingStep: '2.5', gridColor: '#00aa00', showRulers: 'false', baseUnit: 'mm' }
+    const READ = { gridSnapping: true, snappingStep: 2.5, gridColor: '#00aa00', showRulers: false, baseUnit: 'mm' }
+
+    /** The settings of an editor that starts with these ones stored, on a page that has set `host`. */
+    const started = (host: Record<string, unknown> = {}) => {
+      const editor = stubEditor()
+      for (const [key, value] of Object.entries(CHOSEN)) editor.storage.setItem(`svg-edit-${key}`, value)
+      const cfg = new ConfigObj(editor as unknown as EditorInstance)
+      cfg.setConfig({ forceStorage: true, ...host })
+      cfg.load()
+      return cfg.curConfig
+    }
+
+    it('is read from the storage, each of its own kind', () => {
+      expect(started()).toMatchObject(READ)
+    })
+
+    it('is read from the cookies where there is no storage', () => {
+      const editor = { ...stubEditor(), storage: null }
+      const cookies = Object.entries(CHOSEN).map(([key, value]) => `svg-edit-${key}=${encodeURIComponent(value)}`)
+      try {
+        cookies.forEach((cookie) => { document.cookie = cookie })
+        const cfg = new ConfigObj(editor as unknown as EditorInstance)
+        cfg.setConfig({ forceStorage: true })
+        cfg.load()
+        expect(cfg.curConfig).toMatchObject(READ)
+      } finally {
+        cookies.forEach((cookie) => { document.cookie = `${cookie}; expires=Thu, 01 Jan 1970 00:00:00 GMT` })
+      }
+    })
+
+    it('gives way to what the host\'s page sets, also when that is the usual value', () => {
+      const host = { gridSnapping: false, snappingStep: 10, gridColor: '#000', showRulers: true, baseUnit: 'px' }
+      expect(started(host)).toMatchObject(host)
+      expect(started({ baseUnit: 'cm' })).toMatchObject({ ...READ, baseUnit: 'cm' })
+    })
+  })
+
+  // What is not read here is gone afterwards: leaving the page stores the preferences that it has.
+  describe('the stored language', () => {
+    /** The language of an editor with French stored, opened with this query on a page that has set `host`. */
+    const languageOf = (query: string, host: Record<string, unknown> = {}) => {
+      const editor = stubEditor()
+      editor.storage.setItem('svg-edit-lang', 'fr')
+      history.replaceState(null, '', `/${query}`)
+      document.cookie = 'svgeditstore=prefsOnly'
+      try {
+        const cfg = new ConfigObj(editor as unknown as EditorInstance)
+        cfg.setConfig(host)
+        cfg.load()
+        return cfg.pref('lang')
+      } finally {
+        document.cookie = 'svgeditstore=; expires=Thu, 01 Jan 1970 00:00:00 GMT'
+        history.replaceState(null, '', '/')
+      }
+    }
+
+    it.each(['source=<svg/>', 'source=data:image/svg%2Bxml,<svg/>', 'url=a.svg'])('is read beside ?%s', (query) => {
+      expect(languageOf(`?${query}`)).toBe('fr')
+      expect(languageOf(`?${query}&lang=de`), 'the address has another').toBe('de')
+      expect(languageOf(`?${query}`, { lang: 'de' }), 'the host has another').toBe('de')
+      expect(languageOf(`?${query}&noStorageOnLoad=true`), 'nothing may be read').toBe('en')
+    })
+
+    it('is read when the host wants that and the address does not', () => {
+      expect(languageOf('?noStorageOnLoad=true')).toBe('en')
+      expect(languageOf('?noStorageOnLoad=true', { noStorageOnLoad: false })).toBe('fr')
+      expect(languageOf('?noStorageOnLoad=false', { noStorageOnLoad: true })).toBe('en')
+    })
+  })
 })

@@ -356,7 +356,7 @@ export class SeImgPropDialog extends LitElement {
 
   render () {
     return html`
-      <dialog id="svg_docprops" aria-label="Image properties" @close=${this._onCancel}>
+      <dialog id="svg_docprops" aria-label=${this._labelImageProps} @close=${this._onCancel}>
         <div id="svg_docprops_container">
           <div id="tool_docprops_back" class="toolbar_button">
             <button id="tool_docprops_save" @click=${this._onSave}>${this._labelOk}</button>

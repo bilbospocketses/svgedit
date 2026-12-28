@@ -54,6 +54,13 @@ export class SePaintPicker extends LitElement {
       position: absolute;
       bottom: 0;
     }
+    /* It grows upward, and with a gradient it is higher than a small window. */
+    @media (max-height: 600px) {
+      #color_picker {
+        max-height: calc(100vh - 16px);
+        overflow: auto;
+      }
+    }
   `
 
   @property() accessor label = ''
@@ -69,6 +76,12 @@ export class SePaintPicker extends LitElement {
   override connectedCallback (): void {
     super.connectedCallback()
     this._imgPath = getSvgEditor().configObj.curConfig.imgPath
+    document.addEventListener('mousedown', this._onDocumentMouseDown, true)
+  }
+
+  override disconnectedCallback (): void {
+    super.disconnectedCallback()
+    document.removeEventListener('mousedown', this._onDocumentMouseDown, true)
   }
 
   override firstUpdated (): void {
@@ -120,12 +133,22 @@ export class SePaintPicker extends LitElement {
   // Event handlers
   // ---------------------------------------------------------------------------
 
+  /** The keys are for the open window, until a press beside it. `hasWindowKeys` of the canvas looks for this. */
+  private _setKeys (hasKeys: boolean): void {
+    this.toggleAttribute('has-keys', hasKeys)
+  }
+
+  private _onDocumentMouseDown = (e: MouseEvent): void => {
+    if (this._open) { this._setKeys(e.composedPath().includes(this)) }
+  }
+
   private _onTriggerClick = (): void => {
     // Read current paint from paintBox before opening editor
     if (this._paintBox?.paint) {
       this._paint = this._paintBox.paint
     }
     this._open = true
+    this._setKeys(true)
   }
 
   private _onOk = (e: CustomEvent<{ paint: Paint }>): void => {
@@ -133,6 +156,7 @@ export class SePaintPicker extends LitElement {
     this._paint = paint
     this._paintBox?.setPaint(paint)
     this._open = false
+    this._setKeys(false)
     this.dispatchEvent(new CustomEvent('change', {
       detail: { paint },
       bubbles: true,
@@ -142,6 +166,7 @@ export class SePaintPicker extends LitElement {
 
   private _onCancel = (): void => {
     this._open = false
+    this._setKeys(false)
   }
 
   // ---------------------------------------------------------------------------

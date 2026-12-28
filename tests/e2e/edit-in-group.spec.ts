@@ -195,6 +195,44 @@ test.describe('Editing inside a group', () => {
     expect(await page.locator('#path_stretch_line').count()).toBe(0)
   })
 
+  /** What leaves the group while a path is drawn in it, after two of its points. */
+  const WAYS_OUT: Record<string, (page: Page) => Promise<void>> = {
+    'the name of the layer above the drawing': async (page) => {
+      await page.mouse.click(...await toScreen(page, [120, 380]))
+      await page.locator('#cur_context_panel [data-root]').click()
+    },
+    'the double click that ends it': async page => page.mouse.dblclick(...await toScreen(page, [120, 380]))
+  }
+
+  for (const [name, leaveBy] of Object.entries(WAYS_OUT)) {
+    test(`a path that is drawn in a moved group stays where it is when ${name} leaves the group, as one step`, async ({ page }) => {
+      await load(page, PLACES['a moved group']!)
+      const [before, start, steps] = [await written(page), await outlines(page), await undoSize(page)]
+      await enter(page)
+      await page.locator('#tool_path').click()
+      for (const point of [[60, 300], [160, 320]] as Point[]) await page.mouse.click(...await toScreen(page, point))
+      await leaveBy(page)
+      expect(await openGroup(page), 'the group is left').toBeUndefined()
+      const place = { left: 60, top: 300, right: 160, bottom: 380 }
+      const expectPlace = async (label: string) => {
+        const now = reach(await boxOf(page, (await page.locator('#g > path').getAttribute('id'))!))
+        for (const side of Object.keys(place) as Array<keyof typeof place>) {
+          expect(Math.abs(now[side] - place[side]), `${label}: ${side} is ${now[side]}`).toBeLessThan(1.01)
+        }
+      }
+      await expectPlace('left')
+      await expect.poll(() => undoSize(page), { timeout: 120_000, message: 'HUNG: no undo step for the path' }).toBe(steps + 1)
+      await expectPlace('its step is there')
+      await expectDrawn(page, start, 'the shape beside it')
+      await undo(page)
+      expect(await written(page), 'undo').toBe(before)
+      expect(await undoSize(page), 'undo takes back the path alone').toBe(steps)
+      await redo(page)
+      await expectPlace('redo')
+      await expectDrawn(page, start, 'redo: the shape beside it')
+    })
+  }
+
   /** Opens the text for typing, as a click on a selected one does. */
   const openText = (page: Page) => page.evaluate(() => {
     const text = document.getElementById('t') as unknown as SVGTextElement

@@ -44,9 +44,15 @@ const refreshLayers = (): void => {
   layer.activate()
 }
 
+/** The number of undo steps to keep. The address gives it as text. What is no whole number from 0 up means 100. */
+const readMaxHistory = (given: unknown): number => {
+  const steps = given === null || given === '' ? NaN : Number(given)
+  return Number.isInteger(steps) && steps >= 0 ? steps : 100
+}
+
 /** Create and return an UndoManager wired to the current canvas, using configured maxUndoHistory. */
 export const getUndoManager = (): InstanceType<typeof UndoManager> => {
-  const maxHistory: number = svgCanvas?.configObj?.curConfig?.maxUndoHistory ?? 100
+  const maxHistory = readMaxHistory(svgCanvas?.configObj?.curConfig?.maxUndoHistory)
   return new UndoManager({
     beforeUndoStep (cmd: hstry.Command, step: hstry.BatchCommand): void {
       try {

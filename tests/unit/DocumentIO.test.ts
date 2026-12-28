@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { DocumentIO, type DocumentIOHost } from '../../src/editor/DocumentIO.js'
 
 /**
@@ -103,5 +103,26 @@ describe('DocumentIO', () => {
     await expect(new DocumentIO(host as unknown as DocumentIOHost).loadFromURL('https://evil.example/x.svg', { noAlert: true }))
       .rejects.toThrow('URLLoadFail')
     expect(host.svgCanvas.setSvgString).not.toHaveBeenCalled()
+  })
+
+  describe('loadFromURL with the answer 404', () => {
+    beforeEach(() => {
+      vi.stubGlobal('fetch', vi.fn(async () => new Response('<svg id="error-page"/>', { status: 404 })))
+    })
+    afterEach(() => { vi.unstubAllGlobals() })
+
+    it('says so once, with the status, and loads nothing', async () => {
+      const host = makeHost()
+      await new DocumentIO(host as unknown as DocumentIOHost).loadFromURL('/missing.svg')
+      expect(vi.mocked(globalThis.seAlert).mock.calls).toEqual([['notification.URLLoadFail: \nError: 404']])
+      expect(host.svgCanvas.setSvgString).not.toHaveBeenCalled()
+    })
+
+    it('only rejects when noAlert is set, and loads nothing', async () => {
+      const host = makeHost()
+      await expect(new DocumentIO(host as unknown as DocumentIOHost).loadFromURL('/missing.svg', { noAlert: true })).rejects.toThrow('URLLoadFail')
+      expect(globalThis.seAlert).not.toHaveBeenCalled()
+      expect(host.svgCanvas.setSvgString).not.toHaveBeenCalled()
+    })
   })
 })

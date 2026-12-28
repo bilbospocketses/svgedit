@@ -21,6 +21,15 @@ it('asks the script whether a release is the latest', () => {
   expect(publish).toMatch(/gh release create .* --latest="\$latest" /)
 })
 
+it('checks that the released launcher is static as the launcher\'s own workflow does', () => {
+  /** What stands below a step's name and its condition, with its comments. */
+  const check = (file: string, name: string): string =>
+    new RegExp(`^ {6}- name: ${name}\\n(?: {8}if: .*\\n)?((?: {8}.*\\n)+)`, 'm').exec(workflow(file))?.[1] ?? ''
+  const own = check('launcher.yml', 'Verify Linux binary is static')
+  expect(own).toContain('BIN=target/x86_64-unknown-linux-musl/release/svgedit\n')
+  expect(check('release.yml', 'Check the launcher is static')).toBe(own.replace('BIN=', 'BIN=launcher/'))
+})
+
 // The docker-keeps check does not read `container:`, only the marker beside it.
 it('runs the browser tests in the image docker-images.json declares', () => {
   const { images } = JSON.parse(readFileSync(new URL('../../../../docker-images.json', import.meta.url), 'utf8')) as { images: Array<{ ref: string }> }

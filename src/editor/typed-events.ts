@@ -155,10 +155,9 @@ export interface SeExportDetail {
  * This union covers all observed variants.
  */
 export type SeSvgSourceDetail =
-  | { dialog: string }
   | { copy: string; value: string }
   | { value: string; dialog: string }
-  | { dynamic: boolean; dialog: string }
+  | { dynamic: boolean; value: string; dialog: string }
 
 // ---------------------------------------------------------------------------
 // storage-dialog

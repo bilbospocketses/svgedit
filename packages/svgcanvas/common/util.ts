@@ -21,6 +21,9 @@ export const findPos = (obj: HTMLElement | null): { left: number; top: number } 
 export const isDialogOpen = (): boolean =>
   [...document.querySelectorAll('*')].some((el) => el.shadowRoot?.querySelector('dialog[open]'))
 
+/** Whether the keys are for a window of the editor that is no dialog, also with no field in it focused. Its element says so. */
+export const hasWindowKeys = (): boolean => document.querySelector('[has-keys]') !== null
+
 /** Type guard — returns true if item is a plain (non-array) object */
 export const isObject = (item: unknown): item is Record<string, unknown> =>
   item !== null && typeof item === 'object' && !Array.isArray(item)

@@ -88,18 +88,11 @@ export class DocumentIO {
         }
         fetch(url, { cache: cache ? 'force-cache' : 'no-cache' })
           .then((response) => {
-            if (!response.ok) {
-              if (noAlert) {
-                reject(new Error('URLLoadFail'))
-                return
-              }
-              seAlert(host.i18next.t('notification.URLLoadFail'))
-              resolve()
-            }
+            if (!response.ok) { throw new Error(String(response.status)) }
             return response.text()
           })
           .then((str) => {
-            this.loadSvgString(str as string, { noAlert })
+            this.loadSvgString(str, { noAlert })
             resolve()
           })
           .catch((error) => {
