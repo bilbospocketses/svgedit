@@ -62,13 +62,14 @@ export default {
     })
     const prevAfterMove: BusHandler | undefined = svgCanvas.bind('after-move', (...args: unknown[]) => {
       if (prevAfterMove) prevAfterMove(...args)
-      // Update connector geometry now that selected elements have settled at new positions
-      followShapes(svgCanvas.getSelectedElements())
-      // The caller makes these changes part of a step of its own, or of none.
       const [, moved] = args
+      const isGoingOn = Boolean(svgCanvas.dragStartTransforms) || svgCanvas.undoMgr.isChangeOpen()
+      // Otherwise the lines have come along with the step already, or nothing has moved.
+      if (isGoingOn || moved instanceof BatchCommand) followShapes(svgCanvas.getSelectedElements())
+      // The caller makes these changes part of a step of its own, or of none.
       if (moved instanceof BatchCommand) addLines(moved)
       // Without a drag or an open change, the step has come already or never comes.
-      if (!svgCanvas.dragStartTransforms && !svgCanvas.undoMgr.isChangeOpen()) oldValues.clear()
+      if (!isGoingOn) oldValues.clear()
     })
 
     const getBBintersect = (x: number, y: number, bb: ConnBB, offset?: number) => {
@@ -172,9 +173,21 @@ export default {
       }
     }
 
+    const isInDrawing = (id: string) => getElement(id) !== null
+
+    /**
+     * The ids of the two shapes that the mark of a line names. They stand side by side, with a space between them. An
+     * id can have a space in it as well, so they are parted where both are known, or else one.
+     */
+    const partEnds = (mark: string, isKnown = isInDrawing): string[] => {
+      const words = mark.split(' ')
+      const pairs = words.slice(1).map((_, i) => [words.slice(0, i + 1).join(' '), words.slice(i + 1).join(' ')])
+      return pairs.find(ends => ends.every(isKnown)) ?? pairs.find(ends => ends.some(isKnown)) ?? pairs[0] ?? words
+    }
+
     /** The two shapes that a line connects. One that is gone is null. */
     const shapesOf = (line: Element) =>
-      (line.getAttributeNS(seNs, 'connector') ?? '').split(' ').map(id => id ? getElement(id) : null)
+      partEnds(line.getAttributeNS(seNs, 'connector') ?? '').map(id => id ? getElement(id) : null)
 
     const placeOf = (line: Element): Place =>
       ({ points: line.getAttribute('points'), transform: line.getAttribute('transform') || null })
@@ -273,18 +286,36 @@ export default {
 
     /** The lines of a shape that gets another id name that one, in the same step. */
     const renameEnds = (step: InstanceType<typeof BatchCommand>, changes: Change[]) => {
-      for (const { oldValues: { id: from }, newValues: { id: to } } of changes) {
-        // The ids of the two shapes stand side by side, so one with a space in it cannot be found again.
-        if (!from || !to || /\s/.test(to)) continue
-        for (const line of svgCanvas.getSvgContent().querySelectorAll('[id^="conn_"]')) {
-          const ends = line.getAttributeNodeNS(seNs, 'connector')
-          const ids = ends?.value.split(' ') ?? []
-          if (!ends || !ids.includes(from)) continue
-          const old = { [ends.name]: ends.value }
-          ends.value = ids.map(id => id === from ? to : id).join(' ')
-          step.addSubCommand(new ChangeElementCommand(line, old))
-        }
+      // All at once, as one shape can get the id that another one had.
+      const names = new Map<string, string>()
+      for (const { elem, oldValues: { id } } of changes) if (id && elem.id) names.set(String(id), elem.id)
+      if (!names.size) return
+      for (const line of svgCanvas.getSvgContent().querySelectorAll('[id^="conn_"]')) {
+        const ends = line.getAttributeNodeNS(seNs, 'connector')
+        if (!ends) continue
+        const old = ends.value
+        ends.value = partEnds(old, id => names.has(id) || isInDrawing(id)).map(id => names.get(id) ?? id).join(' ')
+        if (ends.value !== old) step.addSubCommand(new ChangeElementCommand(line, { [ends.name]: old }))
       }
+    }
+
+    /**
+     * The id for a line that gets another one. It is known by how its id begins, as a copy has the same mark. If it
+     * is emptied, the line keeps the one it had.
+     */
+    const idForLine = (line: Element, oldId: string, typed: string): string => {
+      if (!oldId.startsWith('conn_') || !line.hasAttributeNS(seNs, 'connector') || typed.startsWith('conn_')) return typed
+      if (!typed) return oldId
+      let id = `conn_${typed}`
+      while (getElement(id)) id += '_'
+      return id
+    }
+
+    /** The id for a shape whose id is emptied. It keeps one that a line names, or the line would lose it. */
+    const idForEmptied = (oldId: string): string => {
+      const isNamed = [...svgCanvas.getSvgContent().querySelectorAll('[id^="conn_"]')].some(line =>
+        partEnds(line.getAttributeNS(seNs, 'connector') ?? '', id => id === oldId || isInDrawing(id)).includes(oldId))
+      return isNamed ? oldId : ''
     }
 
     /** Draws each line anew that is one of these elements or connects one of them, or a shape in one. */
@@ -416,6 +447,7 @@ export default {
         selectorManager.requestSelector(line)?.showGrips(false)
         return { keep: true, element: line, started: false }
       },
+      getUnfinished: () => curLine,
       elementTransition (opts: { elems: (Element | null)[] }) {
         const starts = svgCanvas.dragStartTransforms
         if (!starts || opts.elems.some(elem => elem && starts.get(elem) !== (elem.getAttribute('transform') ?? ''))) {
@@ -457,53 +489,19 @@ export default {
         }
 
       },
-      elementChanged (opts: { elems: (Element | null)[] }) {
-        // Get the first element from the options; exit early if it's null
-        const [elem] = opts.elems
-        if (!elem) return
-
-        // A drag moves shapes and does nothing else to them.
-        if (svgCanvas.dragStartTransforms?.has(elem)) return
-
-        const markerMid = elem.getAttribute('marker-mid')
-        if (markerMid) {
-          // Convert lines to polyline if there's a mid-marker
-          if (elem.tagName === 'line') {
-            const x1 = elem.getAttribute('x1') ?? '0'
-            const x2 = elem.getAttribute('x2') ?? '0'
-            const y1 = elem.getAttribute('y1') ?? '0'
-            const y2 = elem.getAttribute('y2') ?? '0'
-            const id = elem.id
-
-            const midPt = `${(Number(x1) + Number(x2)) / 2},${
-              (Number(y1) + Number(y2)) / 2
-            }`
-            const pline = addSVGElementsFromJson({
-              element: 'polyline',
-              attr: {
-                points: `${x1},${y1} ${midPt} ${x2},${y2}`,
-                stroke: elem.getAttribute('stroke') ?? 'none',
-                'stroke-width': elem.getAttribute('stroke-width') ?? 1,
-                'marker-mid': markerMid,
-                fill: 'none',
-                opacity: elem.getAttribute('opacity') || 1
-              }
-            })
-
-            elem.insertAdjacentElement('afterend', pline)
-            elem.remove()
-            svgCanvas.clearSelection()
-            pline.id = id
-            svgCanvas.addToSelection([pline])
-          }
-        }
+      elementRenamed ({ renameObj: { elem, oldId, newId } }: { renameObj: { elem: Element; oldId: string; newId: string } }) {
+        const id = idForLine(elem, oldId, newId) || idForEmptied(oldId)
+        if (id === newId) return
+        // The selection knows its elements by their ids.
+        svgCanvas.clearSelection()
+        elem.id = id
+        svgCanvas.addToSelection([elem])
       },
       IDsUpdated (input: { elems: Array<{ attr: Record<string, string> }>; changes: Record<string, string> }) {
         const remove: string[] = []
         input.elems.forEach(function (elem) {
           if ('se:connector' in elem.attr) {
-            elem.attr['se:connector'] = elem.attr['se:connector']
-              .split(' ')
+            elem.attr['se:connector'] = partEnds(elem.attr['se:connector'], id => id in input.changes || isInDrawing(id))
               .map(function (oldID) {
                 return input.changes[oldID] ?? oldID
               })

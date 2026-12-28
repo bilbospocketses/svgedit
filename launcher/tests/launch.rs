@@ -1,5 +1,6 @@
 //! Runs the built launcher with stand-ins for Node and the browser, and looks at which Node ran
 //! and which address the browser was given.
+//! These tests run on Unix only. The launcher on Windows is looked at in the Windows guests.
 #![cfg(unix)]
 
 use rustix::fs::{flock, FlockOperation};

@@ -13,11 +13,27 @@ function makeTmpRoot (): string {
   tmpDirs.push(dir)
   return dir
 }
-function listenOnEphemeral (host?: string): Promise<net.Server> {
-  return new Promise((resolve) => {
+function listenOn (port: number, host?: string): Promise<net.Server> {
+  return new Promise((resolve, reject) => {
     const s = net.createServer()
-    s.listen(0, host, () => { resolve(s) })
+    s.once('error', reject)
+    s.listen(port, host, () => {
+      s.off('error', reject)
+      resolve(s)
+    })
   })
+}
+function listenOnEphemeral (host?: string): Promise<net.Server> {
+  return listenOn(0, host)
+}
+async function isFree (port: number, host: string): Promise<boolean> {
+  try {
+    await closeServer(await listenOn(port, host))
+    return true
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code === 'EADDRINUSE') return false
+    throw err
+  }
 }
 function portOf (s: net.Server): number {
   const addr = s.address()
@@ -65,14 +81,23 @@ describe('resolveWebPort', () => {
 
   // Windows gives 127.0.0.1 and "every address" the same port at once, so only a test of the
   // address the server binds tells whether it can listen. Another loopback address shows it here.
+  // The system gives out ports for each address by itself, so another program can have the same
+  // number on 127.0.0.1: the port has to be free there too, or the server rightly takes another.
   it('looks only at the address the server binds', async () => {
     const root = makeTmpRoot()
-    const other = await listenOnEphemeral('127.0.0.2')
+    const held: net.Server[] = [] // the refused ones stay open, so that no number comes twice
     try {
+      let other = await listenOnEphemeral('127.0.0.2')
+      held.push(other)
+      while (!await isFree(portOf(other), '127.0.0.1')) {
+        if (held.length === 20) throw new Error('20 ports of 127.0.0.2 were all taken on 127.0.0.1')
+        other = await listenOnEphemeral('127.0.0.2')
+        held.push(other)
+      }
       fs.writeFileSync(path.join(root, 'config.json'), JSON.stringify({ webPort: portOf(other) }), 'utf8')
       expect(await resolveWebPort({}, root)).toBe(portOf(other))
     } finally {
-      await closeServer(other)
+      await Promise.all(held.map(closeServer))
     }
   })
 

@@ -161,6 +161,33 @@ export const convertToNum = (attr: string, val: string): number => {
 }
 
 /**
+ * The number that a person typed. A comma counts as a dot, as many people type one before the decimals. What is no
+ * finite number is NaN, and so is one with a comma and a dot. Not for what a file says: there a comma parts two numbers.
+ */
+export const readTyped = (typed: string | number | null | undefined): number => {
+  const text = String(typed ?? '').trim()
+  const number = Number(text.replace(',', '.'))
+  return text && Number.isFinite(number) ? number : NaN
+}
+
+/** The step of the grid that is typed or set, or the old one if that is no number above 0. */
+export const readStep = (typed: string | number | null | undefined, old: number): number => {
+  const step = readTyped(typed)
+  return step > 0 ? step : old
+}
+
+/**
+ * The width or height that a person typed, with or without a unit, in user units. What is none above 0 is NaN, and so
+ * is one with three digits behind a comma: `1,000` is a thousand to many people, and 1 to others.
+ */
+export const readLength = (attr: 'width' | 'height', typed: string | number | null | undefined): number => {
+  const [, number, unit] = /^(\S+?)([a-z%]*)$/i.exec(String(typed ?? '').trim()) ?? []
+  const length = `${/,\d{3}$/.test(number ?? '') ? NaN : readTyped(number)}${unit}`
+  const value = isValidUnit(attr, length) ? convertToNum(attr, length) : NaN
+  return value > 0 && Number.isFinite(value) ? value : NaN
+}
+
+/**
  * Check if an attribute's value is in a valid format.
  */
 export const isValidUnit = (attr: string, val: string, selectedElement?: Element | null): boolean => {

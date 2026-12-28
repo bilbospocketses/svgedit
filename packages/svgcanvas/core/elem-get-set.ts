@@ -80,17 +80,12 @@ export const init = (canvas: ISvgCanvas): void => {
 * @function module:elem-get-set.SvgCanvas#getResolution
 * @returns The current dimensions and zoom level in an object
 */
-const getResolutionMethod = (): { w: number; h: number; zoom: number } => {
-  const zoom: number = svgCanvas.getZoom()
-  const w: number = Number(svgCanvas.getSvgContent().getAttribute('width')) / zoom
-  const h: number = Number(svgCanvas.getSvgContent().getAttribute('height')) / zoom
-
-  return {
-    w,
-    h,
-    zoom
-  }
-}
+const getResolutionMethod = (): { w: number; h: number; zoom: number } => ({
+  // Not the size of the root by the zoom: at many zooms that is no whole number, and it goes into the file.
+  w: svgCanvas.contentW,
+  h: svgCanvas.contentH,
+  zoom: svgCanvas.getZoom()
+})
 
 /**
 * @function module:elem-get-set.SvgCanvas#getTitle
@@ -220,8 +215,7 @@ const setDocumentTitleMethod = (newTitle: string): void => {
 */
 const setResolutionMethod = (x: number | 'fit', y: number): boolean => {
   const { ChangeElementCommand, BatchCommand } = svgCanvas.history
-  const res: { w: number; h: number } = svgCanvas.getResolution()
-  const { w, h } = res
+  const { w, h } = svgCanvas.getResolution()
   let batchCmd: InstanceType<typeof svgCanvas.history.BatchCommand> | undefined
 
   if (x === 'fit') {

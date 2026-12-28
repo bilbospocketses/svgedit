@@ -144,6 +144,7 @@ export interface ISvgCanvas {
   parameter?: any
   nextParameter?: any
   spaceKey: boolean
+  viewButton: number | undefined
 
   // ── Instance fields: wired on by core/*.ts init() calls ────────────────
 
@@ -198,6 +199,8 @@ export interface ISvgCanvas {
   windowMouseDownEvent: (evt: MouseEvent) => void
   windowMouseUpEvent: (evt: MouseEvent) => void
   finishDrag: () => void
+  letGo: () => void
+  finishNewElements: () => void
   DOMMouseScrollEvent: (e: WheelEvent) => void
   dragStartTransforms?: Map<Element, string>
   dragStartBBoxes?: Map<Element, { x: number; y: number; width: number; height: number }>
@@ -454,6 +457,7 @@ export interface ISvgCanvas {
   getFilterHidden (): boolean
   setFilterHidden (value: boolean): void
   setMode (name: string): void
+  endOpenActions (): boolean
   clear (): void
   addExtension (name: string, extInitFunc: (...args: any[]) => any, opts: { importLocale: any }): Promise<any>
   addCommandToHistory (cmd: any): void

@@ -17,6 +17,10 @@ export const findPos = (obj: HTMLElement | null): { left: number; top: number } 
   return { left, top }
 }
 
+/** Whether a dialog lies over the editor. Each one is in the shadow tree of its own element. */
+export const isDialogOpen = (): boolean =>
+  [...document.querySelectorAll('*')].some((el) => el.shadowRoot?.querySelector('dialog[open]'))
+
 /** Type guard — returns true if item is a plain (non-array) object */
 export const isObject = (item: unknown): item is Record<string, unknown> =>
   item !== null && typeof item === 'object' && !Array.isArray(item)

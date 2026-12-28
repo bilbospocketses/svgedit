@@ -441,13 +441,8 @@ describe('path', function () {
     utilities.init(mockUtilitiesContext)
     pathModule.init(mockPathContext)
 
-    try {
-      const pathObj = new Path(rect)
-      pathObj.update()
-    } catch {
-      // Expected for non-path elements
-      assert.ok(true)
-    }
+    // An element that is no path gets no further than this.
+    assert.throws(() => new Path(rect), /constructed without a <path> element/)
   })
 
   it('#30 path-edit grips honor a pure-translate transform, not just rotation', () => {

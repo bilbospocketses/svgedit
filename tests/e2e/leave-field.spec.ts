@@ -297,7 +297,7 @@ test.describe('Leaving a field of a panel', () => {
       await page.mouse.move(x, y)
       await page.mouse.down({ button: button === 'middle' ? 'middle' : 'left' })
       await page.mouse.move(x - 40, y - 30, { steps: 3 })
-      expect(await getMode(page)).toBe('ext-panning')
+      expect(await getMode(page)).toBe('select')
       await page.mouse.up({ button: button === 'middle' ? 'middle' : 'left' })
       expect(await view(), 'the view moves').not.toEqual(from)
       await page.keyboard.press('Tab')

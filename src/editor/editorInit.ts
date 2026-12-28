@@ -238,35 +238,29 @@ export async function initEditor (editor: Editor): Promise<void> {
   })
 
   let lastX = 0; let lastY = 0
-  let panning = false; let keypan = false
-  let previousMode = 'select'
+  /** The button that moves the view while it is held. The tool stays the same, with all that it has begun. */
+  let panButton: number | null = null
+  let keypan = false
 
-  // Pan the workarea by the pointer delta while a pan is active. Shared by the
-  // mouseup and mousemove listeners; only mouseup also ends the pan. (The old
-  // `if (evt.type === 'mouseup')` inside each copy was dead code in mousemove and
-  // always-true in mouseup — replaced by the explicit `panning = false` below.)
+  // Pan the workarea by the pointer delta while a pan is active. The mouseup on the window ends it.
   const doPan = (evt: MouseEvent): boolean => {
-    if (panning === false) { return true }
+    if (panButton === null) { return true }
     editor.workarea.scrollLeft -= (evt.clientX - lastX)
     editor.workarea.scrollTop -= (evt.clientY - lastY)
     lastX = evt.clientX
     lastY = evt.clientY
     return false
   }
-  $id('svgcanvas')?.addEventListener('mouseup', (evt) => {
-    const handled = doPan(evt)
-    panning = false
-    return handled
-  })
+  $id('svgcanvas')?.addEventListener('mouseup', doPan)
   $id('svgcanvas')?.addEventListener('mousemove', doPan)
   $id('svgcanvas')?.addEventListener('mousedown', (evt) => {
     editor.enableToolCancel = false
     if (evt.button === 1 || keypan === true) {
       // prDefault to avoid firing of browser's panning on mousewheel
       evt.preventDefault()
-      panning = true
-      previousMode = editor.svgCanvas.getMode()
-      editor.svgCanvas.setMode('ext-panning')
+      panButton = evt.button
+      // The panning tool hears of its own press, and has to hear of the release.
+      if (evt.button === 1 || editor.svgCanvas.getMode() !== 'ext-panning') { editor.svgCanvas.viewButton = evt.button }
       editor.workarea.style.cursor = 'grab'
       lastX = evt.clientX
       lastY = evt.clientY
@@ -284,10 +278,14 @@ export async function initEditor (editor: Editor): Promise<void> {
 
   window.addEventListener('mouseup', (evt) => {
     editor.enableToolCancel = true
-    if (evt.button === 1) {
-      editor.svgCanvas.setMode(previousMode ?? 'select')
-    }
-    panning = false
+    if (evt.button !== panButton) { return }
+    panButton = null
+    editor.svgCanvas.viewButton = undefined
+    // The drawing is at another place of the screen now, also for a path that goes on.
+    const place = editor.svgCanvas.getSvgContent().querySelector('g')?.getScreenCTM()
+    if (place) { editor.svgCanvas.setRootSctm(place.inverse()) }
+    // The cursor of the tool comes back.
+    editor.modeListener(evt)
   })
 
   // A press can begin to drag the very shape that a number is being typed for. So the number is a step of
@@ -339,7 +337,6 @@ export async function initEditor (editor: Editor): Promise<void> {
     if ((e.target as Element)?.nodeName !== 'BODY') return
     if (e.code.toLowerCase() === 'space') {
       editor.svgCanvas.spaceKey = keypan = false
-      editor.svgCanvas.setMode(previousMode === 'ext-panning' ? 'select' : previousMode ?? 'select')
       e.preventDefault()
     } else if ((e.key.toLowerCase() === 'shift') && (editor.svgCanvas.getMode() === 'zoom')) {
       editor.workarea.style.cursor = zoomInIcon

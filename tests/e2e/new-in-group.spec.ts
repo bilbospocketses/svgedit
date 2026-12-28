@@ -1,6 +1,6 @@
 import { test, expect } from './fixtures.js'
 import { setSnapping } from './box-helpers.js'
-import { answerDialog, clickMenu, drawing, startEditor } from './file-helpers.js'
+import { answerDialog, clickMenu, drawing, importCircle, startEditor } from './file-helpers.js'
 import { drawRect, enterGroup, middleOf, place } from './group-helpers.js'
 import { redo, undo } from './outlines.js'
 import type { Page } from '@playwright/test'
@@ -22,26 +22,6 @@ async function clickNew (page: Page) {
   await answerDialog(page, 'Ok')
   await page.waitForFunction(() => document.querySelector('#title_panel > p')!.textContent === 'untitled.svg' &&
     !document.querySelector('#svgcontent rect'))
-}
-
-/** Imports a drawing with one circle, and waits until the editor is done with it. */
-async function importCircle (page: Page) {
-  const chooser = page.waitForEvent('filechooser')
-  await clickMenu(page, 'tool_import')
-  const files = await chooser
-  await page.evaluate(() => {
-    const status = document.getElementById('se-status-dialog')!
-    const w = window as unknown as { imported: Promise<void> }
-    w.imported = new Promise((resolve) => {
-      new MutationObserver(() => { if (status.getAttribute('close') === 'true') resolve() }).observe(status, { attributes: true })
-    })
-  })
-  await files.setFiles({
-    name: 'circle.svg',
-    mimeType: 'image/svg+xml',
-    buffer: Buffer.from('<svg xmlns="http://www.w3.org/2000/svg" width="50" height="50"><circle cx="25" cy="25" r="20"/></svg>')
-  })
-  await page.evaluate(() => (window as unknown as { imported: Promise<void> }).imported)
 }
 
 const saved = (page: Page) => page.evaluate(() => window.svgEditor.svgCanvas.getSvgString())

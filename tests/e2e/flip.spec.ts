@@ -3,7 +3,8 @@ import { visitAndApproveStorage } from './helpers.js'
 import {
   distance, drag, expectDrawn, flip, keepPixels, load, mirror, outlines, pixelsOff, redo, select, shift, undo, visualCenter
 } from './outlines.js'
-import type { Outline, Point } from './outlines.js'
+import { undoSize } from './box-helpers.js'
+import type { Axis, Outline, Point } from './outlines.js'
 
 const PIXEL = 'data:image/svg+xml;utf8,' + encodeURIComponent(
   '<svg xmlns="http://www.w3.org/2000/svg" width="10" height="6"><path d="M0,0H10L0,6z" fill="red"/></svg>'
@@ -81,30 +82,39 @@ test.describe('Flip buttons', () => {
           const center = await visualCenter(page)
           const once = { h: mirror(start, 'h', center), v: mirror(start, 'v', center) }
 
-          for (const axis of ['h', 'v'] as const) {
+          /** Flips, and gives the undo steps that this makes: one when the picture changes, none when it does not. */
+          const flipAndCount = async (axis: Axis, from: Outline[], to: Outline[], label: string) => {
+            const steps = await undoSize(page)
             await flip(page, axis)
+            const made = await undoSize(page) - steps
+            expect(made, say(`${label}: undo steps`)).toBe(distance(from, to) > 1 ? 1 : 0)
+            return made
+          }
+
+          for (const axis of ['h', 'v'] as const) {
+            const first = await flipAndCount(axis, start, once[axis], `flip ${axis}`)
             await expectDrawn(page, once[axis], say(`flip ${axis}`))
-            await undo(page)
+            await undo(page, first)
             await expectDrawn(page, start, say(`undo flip ${axis}`))
-            await redo(page)
+            await redo(page, first)
             await expectDrawn(page, once[axis], say(`redo flip ${axis}`))
             await select(page)
-            await flip(page, axis)
+            const second = await flipAndCount(axis, once[axis], start, `flip ${axis} twice`)
             await expectDrawn(page, start, say(`flip ${axis} twice`))
-            await undo(page, 2)
+            await undo(page, first + second)
             await expectDrawn(page, start, say(`undo flip ${axis} twice`))
             await select(page)
           }
 
           const both = mirror(once.h, 'v', center)
-          await flip(page, 'h')
-          await flip(page, 'v')
+          const across = await flipAndCount('h', start, once.h, 'h, then v')
+          const down = await flipAndCount('v', once.h, both, 'v after h')
           await expectDrawn(page, both, say('flip h, then v'))
-          await undo(page)
+          await undo(page, down)
           await expectDrawn(page, once.h, say('undo the v of h, then v'))
-          await redo(page)
+          await redo(page, down)
           await expectDrawn(page, both, say('redo the v of h, then v'))
-          await undo(page, 2)
+          await undo(page, across + down)
           await expectDrawn(page, start, say('undo h, then v'))
 
           await select(page)

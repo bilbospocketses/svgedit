@@ -2,7 +2,7 @@
 #
 # Two matrix arms:
 #   windows-latest / x86_64-pc-windows-msvc  -- CRT-static build (via launcher/.cargo/config.toml)
-#   ubuntu-latest  / x86_64-unknown-linux-musl -- fully static binary; verified with `file` + `ldd`
+#   ubuntu-latest  / x86_64-unknown-linux-musl -- fully static binary; verified with `readelf`
 #
 # `working-directory: launcher` means all cargo commands run from inside launcher/,
 # so launcher/.cargo/config.toml (+crt-static target cfg) is auto-discovered on Windows
@@ -131,7 +131,23 @@ jobs:
         run: pwsh -NoProfile -File ../.github/scripts/stall-watch.ps1 --kind own "stall-watch.ps1 tests" pwsh -NoProfile -File ../tests/unit/ci/stall-watch.test.ps1
       - name: Verify Linux binary is static
         if: matrix.target == 'x86_64-unknown-linux-musl'
+        # A static program names no loader (INTERP) and needs no library (NEEDED). Nothing else tells:
+        # a static-pie has a dynamic section too, and `file` calls some programs with a loader static.
+        # A file that readelf cannot read ends the step, by its exit code or by the second check.
         run: |
           BIN=target/x86_64-unknown-linux-musl/release/svgedit
-          file "$BIN"
-          ldd "$BIN" || true   # ldd exits nonzero on a fully-static binary -- that is the goal
+          export LC_ALL=C
+          headers=$(readelf --program-headers --wide "$BIN")
+          dynamic=$(readelf --dynamic --wide "$BIN")
+          echo "$headers"
+          echo "$dynamic"
+          if ! grep -qE '^ +LOAD ' <<< "$headers" ||
+             ! grep -qE '^(Dynamic section at offset|There is no dynamic section)' <<< "$dynamic"; then
+            echo "::error::readelf does not say whether $BIN is static"
+            exit 1
+          fi
+          if grep -qE '^ +INTERP ' <<< "$headers" || grep -qF '(NEEDED)' <<< "$dynamic"; then
+            echo "::error::$BIN is not static: it names a loader or a library"
+            exit 1
+          fi
+          echo "$BIN is static"

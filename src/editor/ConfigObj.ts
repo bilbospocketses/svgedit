@@ -1,4 +1,5 @@
 import { mergeDeep } from '@svgedit/svgcanvas/common/util.js'
+import { readStep } from '@svgedit/svgcanvas/core/units.js'
 
 /**
 * Escapes special characters in a regular expression.
@@ -500,7 +501,10 @@ export default class ConfigObj {
     // globally (preventAllURLConfig) or by the per-branch `extra` condition.
     const blockedByOverwrite = (extra: boolean): boolean =>
       cfgCfg.overwrite === false && Boolean(this.curConfig.preventAllURLConfig || extra)
-    Object.entries(opts).forEach(([key, val]) => {
+    Object.entries(opts).forEach(([key, given]) => {
+      const val = key === 'snappingStep'
+        ? readStep(given as string | number, this.curConfig.snappingStep ?? this.defaultConfig.snappingStep)
+        : given
       // Only allow prefs defined in configObj.defaultPrefs or...
       // Own-property check, not truthiness: `this.defaultPrefs[key]` would treat
       // inherited members (toString, valueOf, __proto__, …) as known prefs and

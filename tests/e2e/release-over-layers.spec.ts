@@ -66,4 +66,21 @@ test.describe('Letting go over the names of the layers', () => {
       expect(await currentLayer(page), 'after a click on the name').toBe('Lower')
     })
   }
+
+  test('a rectangle that is being drawn, and that Ctrl+Z ends, keeps the layer', async ({ page }) => {
+    await page.mouse.move(...await DRAGS['a rectangle that is being drawn']!(page))
+    const [x, y] = await middleOf(page, '#t')
+    await page.mouse.down()
+    await page.mouse.move(x + 20, y + 95, { steps: 3 })
+    const rects = () => page.locator('#svgcontent rect').count()
+    expect(await rects(), 'the rectangle is being drawn').toBe(2)
+    await page.keyboard.press('Control+z')
+    expect(await rects(), 'Ctrl+Z ends it and takes it back').toBe(1)
+    await page.mouse.move(...await middleOf(page, LOWER), { steps: 12 })
+    await page.mouse.move(...await middleOf(page, LOWER))
+    await page.mouse.up()
+    expect(await currentLayer(page), 'after the release').toBe('Upper')
+    await page.mouse.click(...await middleOf(page, LOWER))
+    expect(await currentLayer(page), 'after a click on the name').toBe('Lower')
+  })
 })

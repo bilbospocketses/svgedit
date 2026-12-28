@@ -52,6 +52,15 @@ let resizeIndex = 0
 /** Whether the last move took the running drag back to where it began, so that it changes nothing. */
 let isBackAtStart = false
 
+/** The last press or move of what the mouse is doing. */
+let lastMouse: MouseEvent | null = null
+
+/** Whether the editor itself lets go of the button now, and not the person. */
+let isLettingGo = false
+
+/** The new shapes that still fade in. Each entry finishes one, with its undo step. */
+const fading: Array<(isEarly: boolean) => void> = []
+
 /**
 * Initializes this module by binding all mouse and scroll event handlers onto the canvas instance.
 * @function module:undo.init
@@ -66,6 +75,8 @@ export const init = (canvas: ISvgCanvas): void => {
   svgCanvas.windowMouseDownEvent = windowMouseDownEvent
   svgCanvas.windowMouseUpEvent = windowMouseUpEvent
   svgCanvas.finishDrag = finishDrag
+  svgCanvas.letGo = letGo
+  svgCanvas.finishNewElements = finishNewElements
   svgCanvas.DOMMouseScrollEvent = DOMMouseScrollEvent
 }
 
@@ -292,7 +303,8 @@ const mouseMoveEvent = (evt: MouseEvent): void => {
     isReleaseDue = false
     return
   }
-  if (evt.button === 1 || svgCanvas.spaceKey) { return }
+  if (evt.button === 1 || svgCanvas.spaceKey || svgCanvas.viewButton !== undefined) { return }
+  lastMouse = evt
 
   svgCanvas.textActions.init()
 
@@ -689,6 +701,8 @@ const releaseOnCanvas = (evt: MouseEvent): void => {
 }
 
 const mouseOutEvent = (evt: MouseEvent): void => {
+  // Who moves the view can leave the canvas, and come back.
+  if (svgCanvas.viewButton !== undefined) { return }
   if (svgCanvas.getCurrentMode() !== 'select' && svgCanvas.getStarted()) {
     releaseOnCanvas(evt)
     // The button is still down. Where it comes up, that is no click.
@@ -936,6 +950,28 @@ const endDrag = (release?: MouseEvent): void => {
 const finishDrag = (): void => { endDrag() }
 
 /**
+ * Ends whatever the mouse is doing, where it was last, as if the button came up there. What needs a real
+ * release does not happen: no zoom, and no dialog for a new HTML box or a new picture. The pen goes on.
+ */
+const letGo = (): void => {
+  finishDrag()
+  if (!svgCanvas.getStarted() || !lastMouse) { return }
+  isLettingGo = true
+  try {
+    releaseOnCanvas(lastMouse)
+  } finally {
+    isLettingGo = false
+  }
+  // The button can still be down. Where it comes up, that is no click.
+  isReleaseDue = (lastMouse.buttons & 1) === 1
+}
+
+/** Finishes the new shapes that still fade in, each with its undo step. */
+const finishNewElements = (): void => {
+  for (const finish of [...fading]) { finish(true) }
+}
+
+/**
  * The drawn element wasn't kept (too small / cancelled): release its id and
  * remove it, then — if the click landed on a real shape — switch to select mode
  * and select it (walking up through group / `<a>` wrappers first).
@@ -1005,13 +1041,27 @@ const finalizeNewElement = (element: Element, evt: MouseEvent, useUnit: boolean)
   // but that doesn't seem to be supported in Webkit
   // element is non-null here (we are in the `else if (element)` branch)
   const elementNonNull = element
-  setTimeout(() => {
+  const finish = (isEarly: boolean): void => {
+    const index = fading.indexOf(finish)
+    // It was finished before the fade was over.
+    if (index < 0) { return }
+    fading.splice(index, 1)
+    if (isEarly && elementNonNull.tagName === 'text' && !elementNonNull.textContent) {
+      // Without a letter it is nothing yet. A step for it would take away what can be redone.
+      svgCanvas.clearSelection()
+      svgCanvas.getCurrentDrawing().releaseId(elementNonNull.id)
+      elementNonNull.remove()
+      return
+    }
     if (cAni) { cAni.remove() }
     elementNonNull.setAttribute('opacity', curShape.opacity)
     elementNonNull.setAttribute('style', 'pointer-events:inherit')
     cleanupElement(elementNonNull)
     if (svgCanvas.getCurrentMode() === 'path') {
       svgCanvas.pathActions.toEditMode(elementNonNull)
+    } else if (isEarly && svgCanvas.getCurrentMode() === 'image') {
+      // To select a new picture is to ask for its address.
+      svgCanvas.addedNew = false
     } else if (svgCanvas.getCurConfig().selectNew) {
       const modes = ['circle', 'ellipse', 'square', 'rect', 'fhpath', 'line', 'fhellipse', 'fhrect', 'star', 'polygon', 'shapelib']
       if (modes.indexOf(svgCanvas.getCurrentMode()) !== -1 && !evt.altKey) {
@@ -1023,7 +1073,9 @@ const finalizeNewElement = (element: Element, evt: MouseEvent, useUnit: boolean)
     // undo means to call cmd.unapply(), redo means to call cmd.apply()
     svgCanvas.addCommandToHistory(new InsertElementCommand(elementNonNull))
     svgCanvas.call('changed', [elementNonNull])
-  }, aniDur * 1000)
+  }
+  fading.push(finish)
+  setTimeout(() => { finish(false) }, aniDur * 1000)
 }
 
 // - in create mode, the element's opacity is set properly, we create an InsertElementCommand
@@ -1038,7 +1090,8 @@ const finalizeNewElement = (element: Element, evt: MouseEvent, useUnit: boolean)
 */
 const mouseUpEvent = (evt: MouseEvent): void => {
   evt.preventDefault()
-  if (evt.button === 2) { return }
+  // Like its press, the release of the button that moves the view is not for the tool.
+  if (evt.button === 2 || (svgCanvas.viewButton !== undefined && evt.button === svgCanvas.viewButton)) { return }
   if (!svgCanvas.getStarted()) { return }
 
   svgCanvas.textActions.init()
@@ -1071,6 +1124,7 @@ const mouseUpEvent = (evt: MouseEvent): void => {
   switch (mode) {
     case 'zoom': {
       svgCanvas.getRubberBox()!.setAttribute('display', 'none')
+      if (isLettingGo) { return }
       const factor = evt.shiftKey ? 0.5 : 2
       svgCanvas.call('zoomed', {
         x: Math.min(svgCanvas.getRStartX()!, realX),
@@ -1113,7 +1167,8 @@ const mouseUpEvent = (evt: MouseEvent): void => {
     case 'foreign': {
       // A freshly drawn foreignObject (the HTML-authoring tool). If the user clicked
       // without dragging, give it a sensible default box so there's something to edit.
-      if (element) {
+      // One that the editor lets go of has no content yet, so it goes.
+      if (element && !isLettingGo) {
         if (Number(element.getAttribute('width')) < 2) { element.setAttribute('width', '240') }
         if (Number(element.getAttribute('height')) < 2) { element.setAttribute('height', '120') }
         // Notify the editor to open the HTML-authoring dialog for this new foreignObject.
@@ -1305,6 +1360,7 @@ const mouseDownEvent = (evt: MouseEvent): void => {
   const { $id } = svgCanvas
 
   pressNamesButtons = evt.buttons > 0
+  if (evt.button === 0) { lastMouse = evt }
   if (svgCanvas.spaceKey || evt.button === 1) { return }
 
   const rightClick = (evt.button === 2)
