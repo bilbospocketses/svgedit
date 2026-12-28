@@ -181,8 +181,12 @@ export const readStep = (typed: string | number | null | undefined, old: number)
  * is one with three digits behind a comma: `1,000` is a thousand to many people, and 1 to others.
  */
 export const readLength = (attr: 'width' | 'height', typed: string | number | null | undefined): number => {
-  const [, number, unit] = /^(\S+?)([a-z%]*)$/i.exec(String(typed ?? '').trim()) ?? []
-  const length = `${/,\d{3}$/.test(number ?? '') ? NaN : readTyped(number)}${unit}`
+  const text = String(typed ?? '').trim()
+  // The unit is the letters or the % at the end. A loop, as a pattern for it gets slow on a long text.
+  let end = text.length
+  while (end > 1 && /[a-z%]/i.test(text.charAt(end - 1))) end--
+  const number = text.slice(0, end)
+  const length = `${/\s|,\d{3}$/.test(number) ? NaN : readTyped(number)}${text.slice(end)}`
   const value = isValidUnit(attr, length) ? convertToNum(attr, length) : NaN
   return value > 0 && Number.isFinite(value) ? value : NaN
 }
