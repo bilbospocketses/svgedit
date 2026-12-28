@@ -1,12 +1,13 @@
 import SvgCanvas from '@svgedit/svgcanvas'
 import type { ISvgCanvas } from '@svgedit/svgcanvas'
 import { isChrome } from '@svgedit/svgcanvas/common/browser.js'
+import { readStep } from '@svgedit/svgcanvas/core/units.js'
 import type ConfigObj from './ConfigObj.js'
 import type Rulers from './Rulers.js'
 import { typedDetail, type SeImgPropDetail, type SeEditPrefsDetail, type SeExportDetail } from './typed-events.js'
 import { setDialogVisibility } from './dialogs/setDialogVisibility.js'
 
-const { $id, $click, convertUnit, isValidUnit } = SvgCanvas
+const { $id, $click, convertUnit, readLength } = SvgCanvas
 const homePage = 'https://github.com/bilbospocketses/svgedit'
 
 /** Narrow i18next facade — matches the surface from locale.ts. */
@@ -68,19 +69,20 @@ class MainMenu {
     // set document title
     this.editor.svgCanvas.setDocumentTitle(title)
 
-    if (w !== 'fit' && !isValidUnit('width', w)) {
-      seAlert(this.editor.i18next.t('notification.invalidAttrValGiven'))
-      return false
-    }
-    if (h !== 'fit' && !isValidUnit('height', h)) {
+    // The dialog shows a rounded size. A field that still has the text from there keeps the exact one.
+    const exact = this.editor.svgCanvas.getResolution()
+    const shown = $id('se-img-prop')
+    const width = w === shown?.getAttribute('width') ? exact.w : readLength('width', w)
+    const height = h === shown?.getAttribute('height') ? exact.h : readLength('height', h)
+    if ((w !== 'fit' && isNaN(width)) || (h !== 'fit' && isNaN(height))) {
       seAlert(this.editor.i18next.t('notification.invalidAttrValGiven'))
       return false
     }
     // setResolution only accepts 'fit' for the width: it fits the whole canvas
     // to content and ignores the height arg. So 'fit' in either field triggers a
-    // full fit; otherwise both are numeric. (Previously h==='fit' made resH NaN.)
-    const resW = (w === 'fit' || h === 'fit') ? 'fit' as const : Number(w)
-    const resH = h === 'fit' ? 0 : Number(h)
+    // full fit.
+    const resW = (w === 'fit' || h === 'fit') ? 'fit' as const : width
+    const resH = h === 'fit' ? 0 : height
     if (!this.editor.svgCanvas.setResolution(resW, resH)) {
       seAlert(this.editor.i18next.t('notification.noContentToFitTo'))
       return false
@@ -119,7 +121,7 @@ class MainMenu {
 
     // set grid setting
     this.editor.configObj.curConfig.gridSnapping = gridsnappingon
-    this.editor.configObj.curConfig.snappingStep = gridsnappingstep
+    this.editor.configObj.curConfig.snappingStep = readStep(gridsnappingstep, this.editor.configObj.curConfig.snappingStep)
     this.editor.configObj.curConfig.gridColor = gridcolor
     this.editor.configObj.curConfig.showRulers = showrulers
     if (this.editor.configObj.curConfig.showRulers) {
@@ -201,10 +203,10 @@ class MainMenu {
     if (!$editDialog) return
     // Update background color with current one
     const canvasBg = this.editor.configObj.curPrefs.bkgd_color
-    const url = this.editor.configObj.pref('bkgd_url') as string | undefined
-    if (url) {
-      $editDialog.setAttribute('bgurl', url)
-    }
+    $editDialog.setAttribute('bgurl', (this.editor.configObj.pref('bkgd_url') as string | undefined) ?? '')
+    $editDialog.setAttribute('lang', (this.editor.configObj.pref('lang') as string | undefined) ?? 'en')
+    $editDialog.setAttribute('showrulers', String(this.editor.configObj.curConfig.showRulers))
+    $editDialog.setAttribute('baseunit', this.editor.configObj.curConfig.baseUnit)
     $editDialog.setAttribute(
       'gridsnappingon',
       String(this.editor.configObj.curConfig.gridSnapping)

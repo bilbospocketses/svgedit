@@ -10,6 +10,7 @@
    * @listens module:svgcanvas.SvgCanvas#event:saved
    */
 import { fileOpen, fileSave } from 'browser-fs-access'
+import { isDialogOpen } from '../../common/open-dialog.js'
 import { isSaveKey } from '../../common/shortcut.js'
 import { getSvgEditor } from '../../svgEditorInstance.js'
 import { loadExtensionTranslation } from '../loadExtensionTranslation.js'
@@ -32,10 +33,6 @@ const forgetFile = (): void => {
 }
 
 const isAbort = (err: unknown): boolean => err instanceof Error && err.name === 'AbortError'
-
-/** Whether a dialog lies over the editor. Each one is in the shadow tree of its own element. */
-const isDialogOpen = (): boolean =>
-  [...document.querySelectorAll('*')].some((el) => el.shadowRoot?.querySelector('dialog[open]'))
 
 /** The field the user is typing in, if any. */
 const getFocusedField = (): HTMLElement | null => {
@@ -239,6 +236,8 @@ export default {
       }
       // remove the selected outline before serializing
       svgCanvas.clearSelection()
+      // Saving ends a path that is being drawn.
+      svgCanvas.pathActions.clear(true)
       // Update save options if provided
       const saveOptions = svgCanvas.mergeDeep(svgCanvas.getSvgOption(), saveOpts)
       for (const [key, value] of Object.entries(saveOptions)) {

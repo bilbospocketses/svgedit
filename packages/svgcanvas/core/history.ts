@@ -81,8 +81,12 @@ export interface HistoryEventHandler {
   takeOpening?(): Command | null
   /** Called when the step that got it is dropped again. */
   returnOpening?(opening: Command): void
-  /** Called once before each undo and redo, whatever the step holds. */
-  beforeHistoryMove?(): void
+  /**
+   * Called once before each undo and redo, whatever the step holds, to end what is still open. An undo calls
+   * it when there is no step yet, too.
+   * @returns Whether something without a step was thrown away. That is all that this undo does then.
+   */
+  beforeHistoryMove?(): boolean | void
   /** Called once each time a step was added or grew, and after each undo and redo. */
   handleHistoryChange?(): void
 }
@@ -620,13 +624,14 @@ export class UndoManager {
   * Performs an undo step.
   */
   undo (): void {
-    if (this.undoStackPointer > 0) {
-      this.endTyping()
-      this._handler?.beforeHistoryMove?.()
-      const cmd = this.undoStack[--this.undoStackPointer]
-      cmd?.unapply(this._handler)
-      this._handler?.handleHistoryChange?.()
-    }
+    // First what is still open: it can become the step to undo. The typing ends after it, so that a new text
+    // without letters goes together with its step.
+    const isUsedUp = this._handler?.beforeHistoryMove?.()
+    this.endTyping()
+    if (isUsedUp || this.undoStackPointer === 0) { return }
+    const cmd = this.undoStack[--this.undoStackPointer]
+    cmd?.unapply(this._handler)
+    this._handler?.handleHistoryChange?.()
   }
 
   /**
@@ -634,8 +639,8 @@ export class UndoManager {
   */
   redo (): void {
     if (this.undoStackPointer < this.undoStack.length && this.undoStack.length > 0) {
-      this.endTyping()
       this._handler?.beforeHistoryMove?.()
+      this.endTyping()
       // What was still open can have become a step, and then nothing is left to redo.
       if (!this.getRedoStackSize()) { return }
       const cmd = this.undoStack[this.undoStackPointer++]
@@ -660,8 +665,9 @@ export class UndoManager {
       return
     }
     taken.forEach(part => { takenAlong.add(part) })
+    const isNewText = cmd instanceof InsertElementCommand && cmd.elem.tagName === 'text'
     // Letters typed next can take something along too, so a text always gets the batch.
-    if (taken.length || unwrapTextChange(cmd)) { cmd = step }
+    if (taken.length || isNewText || unwrapTextChange(cmd)) { cmd = step }
 
     if (this.undoStackPointer < this.undoStack.length && this.undoStack.length > 0) {
       // Discard the redo tail in place — `length =` truncates without allocating
@@ -669,13 +675,12 @@ export class UndoManager {
       this.undoStack.length = this.undoStackPointer
     }
 
-    if (!this.#joinTyping(cmd)) { this.#addStep(cmd) }
+    if (!this.#joinTyping(cmd)) { this.#addStep(cmd, isNewText) }
     this._handler?.handleHistoryChange?.()
   }
 
-  #addStep (cmd: Command): void {
+  #addStep (cmd: Command, isNewText: boolean): void {
     const opening = this._handler?.takeOpening?.() ?? null
-    const isNewText = cmd instanceof InsertElementCommand && cmd.elem.tagName === 'text'
     this.#typing = isNewText || unwrapTextChange(cmd) ? cmd : null
     this.#typingOpening = this.#typing && opening
     this.undoStack.push(withOpening(opening, cmd))
@@ -702,7 +707,7 @@ export class UndoManager {
   * @returns All that the typing takes along
   */
   #joinTaken (typing: Command, letter: Command): Command[] {
-    // A step that changes a text is always a batch.
+    // A step that changes a text or adds one is always a batch.
     if (!(typing instanceof BatchCommand) || !(letter instanceof BatchCommand)) { return [] }
     const takenIn = ({ stack }: BatchCommand) => stack.filter(part => takenAlong.has(part))
     for (const part of takenIn(letter)) {
@@ -727,14 +732,15 @@ export class UndoManager {
     const top = this.undoStackPointer - 1
     const typed = unwrapTextChange(typing)
     const next = unwrapTextChange(cmd)
+    const { elem } = typed ?? unwrap(typing)
 
     if (next) {
-      if (next.elem !== (typed ?? typing).elem) { return false }
+      if (next.elem !== elem) { return false }
+      const taken = this.#joinTaken(typing, cmd)
       // The step of a new text holds the text itself, whatever is typed into it.
       if (!typed) { return true }
       const value = next.newValues['#text'] ?? ''
       typed.newValues['#text'] = value
-      const taken = this.#joinTaken(typing, cmd)
       // The old text is back, as after Ctrl+Z in the field the user types in.
       if (value === toOneLine(typed.oldValues['#text'] ?? '')) {
         typed.restoreText()
@@ -745,17 +751,18 @@ export class UndoManager {
     }
 
     const only = unwrap(cmd)
-    if (typed && only instanceof InsertElementCommand && only.elem === typed.elem) {
-      // The first letters came before the new text was recorded.
+    if (typed && cmd instanceof BatchCommand && only instanceof InsertElementCommand && only.elem === elem) {
+      // The first letters came before the new text was recorded. What they took along was so before them.
+      cmd.stack = [only, ...this.#joinTaken(typing, cmd)]
       this.#typing = cmd
       this.undoStack[top] = withOpening(this.#typingOpening, cmd)
       return true
     }
-    const { elem } = typed ?? typing
     if (only instanceof RemoveElementCommand && only.elem.contains(elem) && !elem.textContent) {
       // A text that is left empty goes.
       if (!typed && only.elem === elem) {
-        // It was new, so nothing has changed.
+        // It was new, so nothing has changed but what it took along.
+        this.#joinTaken(typing, cmd).reverse().forEach(part => { part.unapply(null) })
         this.#dropTyping()
       } else {
         // Undo brings it back with its letters, or the link that went with a new one.

@@ -148,6 +148,55 @@ describe('typing into a text', () => {
       expect([steps(), line.outerHTML]).toEqual([0, before])
     })
 
+    describe('for a new text', () => {
+      /** The follower of a new text that is in the drawing and has no step yet. */
+      const addWaiting = () => {
+        const text = add('<text/>')
+        const line = addFollower(text)
+        svgCanvas.selectOnly([text])
+        return { text, line, before: line.outerHTML, record: () => { svgCanvas.addCommandToHistory(new InsertElementCommand(text)) } }
+      }
+
+      it.each([
+        ['after its step', []],
+        ['before its step', ['a']]
+      ])('is one step with its letters, when the first comes %s', (_name, early) => {
+        const { text, line, before, record } = addWaiting()
+        type(...early)
+        record()
+        type('ab', 'abc')
+        expect([steps(), line.getAttribute('x1')]).toEqual([1, '3'])
+        const after = line.outerHTML
+        for (let round = 0; round < 2; round++) {
+          svgCanvas.undoMgr.undo()
+          expect([text.isConnected, line.outerHTML]).toEqual([false, before])
+          svgCanvas.undoMgr.redo()
+          expect([text.isConnected, text.textContent, line.outerHTML]).toEqual([true, 'abc', after])
+        }
+      })
+
+      it('takes along what only a letter moves', () => {
+        const { line, before, record } = addWaiting()
+        const { extensions } = svgCanvas
+        svgCanvas.extensions = {}
+        record()
+        svgCanvas.extensions = extensions
+        type('a')
+        expect([steps(), line.getAttribute('x1')]).toEqual([1, '1'])
+        svgCanvas.undoMgr.undo()
+        expect(line.outerHTML).toBe(before)
+      })
+
+      it.each([['nothing typed', []], ['all of it deleted again', ['a', '']]])('is put back when it is left empty: %s', (_name, letters) => {
+        const { text, line, before, record } = addWaiting()
+        record()
+        expect(line.outerHTML).not.toBe(before)
+        type(...letters)
+        svgCanvas.deleteSelectedElements()
+        expect([text.isConnected, steps(), svgCanvas.undoMgr.getRedoStackSize(), line.outerHTML]).toEqual([false, 0, 0, before])
+      })
+    })
+
     it('goes on when only a later letter takes something along', () => {
       const text = add('<text>a</text>')
       svgCanvas.selectOnly([text])

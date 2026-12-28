@@ -1,6 +1,8 @@
 import { test, expect } from './fixtures.js'
+import { ASKS, look } from './ask-helpers.js'
 import { reach, setSnapping, undoSize } from './box-helpers.js'
 import { clickOn, onScreen, openDrawing, pull, savedShapes, type Place } from './draw-helpers.js'
+import { enterGroup } from './group-helpers.js'
 import { visitAndApproveStorage, waitForExtensions } from './helpers.js'
 import { outlines, redo, undo } from './outlines.js'
 import type { Page } from '@playwright/test'
@@ -22,15 +24,16 @@ const NOWHERE: Place = [200, 320]
 
 const errors: string[] = []
 
-/** The connectors as they are drawn, with the box of each shape at that time. */
-const lines = (page: Page) => page.evaluate(() => {
+/** The connectors as they are drawn, with the box of each shape at that time. An id with a space must be in one of the pairs. */
+const lines = (page: Page, pairs: string[] = []) => page.evaluate((pairs) => {
   const toDrawing = document.querySelector<SVGGElement>('#svgcontent g.layer')!.getScreenCTM()!.inverse()
   const place = (element: SVGGraphicsElement, x: number, y: number) => {
     const point = new DOMPoint(x, y).matrixTransform(toDrawing.multiply(element.getScreenCTM()!))
     return [point.x, point.y] as [number, number]
   }
   return [...document.querySelectorAll<SVGPolylineElement>('#svgcontent [id^="conn_"]')].map((line) => {
-    const ends = line.getAttributeNS('http://svg-edit.googlecode.com', 'connector')?.split(' ') ?? []
+    const mark = line.getAttributeNS('http://svg-edit.googlecode.com', 'connector')
+    const ends = (pairs.find(pair => pair.replace('-', ' ') === mark)?.split('-') ?? mark?.split(' ')) ?? []
     const { points } = line
     return {
       ends,
@@ -45,7 +48,7 @@ const lines = (page: Page) => page.evaluate(() => {
       })
     }
   })
-})
+}, pairs)
 
 /** How far a point is from the edge of a box. */
 const fromEdge = ([x, y]: Place, [[left, top], [right, bottom]]: readonly [Place, Place]) => {
@@ -55,7 +58,7 @@ const fromEdge = ([x, y]: Place, [[left, top], [right, bottom]]: readonly [Place
 
 /** There are lines between these pairs of shapes and no others, and each touches both of its shapes. */
 async function expectConnected (page: Page, pairs: string[], label: string) {
-  const all = await lines(page)
+  const all = await lines(page, pairs)
   expect(all.map(({ ends }) => ends.join('-')).sort(), label).toEqual([...pairs].sort())
   for (const { ends, from, to, boxes } of all) {
     expect(fromEdge(from, boxes[0]!), `${label}: ${ends.join('-')} touches ${ends[0]}`).toBeLessThan(1)
@@ -894,6 +897,140 @@ test.describe('The connector tool', () => {
     }
   }
 
+  /** Presses with Alt on a shape, which puts a copy in its place, and pulls that copy as far as this. */
+  const altPull = async (page: Page, [dx, dy]: Place) => {
+    await clickOn(page, A)
+    // The panel for the selection has moved the drawing.
+    const [x, y] = await onScreen(page, A)
+    await page.mouse.move(x, y)
+    await page.keyboard.down('Alt')
+    await page.mouse.down()
+    if (dx || dy) await page.mouse.move(x + dx, y + dy, { steps: 4 })
+    await page.mouse.up()
+    await page.keyboard.up('Alt')
+  }
+  for (const [name, way] of [['A click with Alt', [0, 0]], ['A pull with Alt', [80, 100]]] as const) {
+    test(`: ${name} makes a copy that Undo and Redo repeat exactly, with a line in the file that names the copy`, async ({ page }) => {
+      await altPull(page, way)
+      const id = await page.evaluate(() => window.svgEditor.svgCanvas.getSelectedElements()[0]!.id)
+      await openDrawing(page, `${RECTS}${STALE.replace('a b', `${id} b`)}`)
+      const files = [await savedShapes(page)]
+      await altPull(page, way)
+      await expect(page.locator(`#svgcontent #${id}`), 'the copy has that id').toHaveCount(1)
+      await expectConnected(page, [`${id}-b`], name)
+      const steps = await undoSize(page)
+      const after = await savedShapes(page)
+      for (let i = steps; i > 0; i--) {
+        await undo(page)
+        files.push(await savedShapes(page))
+      }
+      expect(files.pop(), 'all steps undone').toEqual(files[0])
+      await redo(page, steps)
+      expect(await savedShapes(page), 'all steps redone').toEqual(after)
+      expect(errors).toEqual([])
+    })
+  }
+
+  test(': a line in a file is as it was, without a step, when its shape is aligned to the page and stands there already', async ({ page }) => {
+    await openDrawing(page, `<rect id="a" x="0" y="40" width="60" height="40" fill="#ccffcc"/>${RECTS.slice(RECTS.indexOf('<rect id="b"'))}${STALE}`)
+    const before = await savedShapes(page)
+    await clickOn(page, [30, 60])
+    await page.evaluate(() => { window.svgEditor.markSaved() })
+    await page.locator('#tool_position').click()
+    await page.locator('#tool_posleft').click()
+    expect(await savedShapes(page)).toEqual(before)
+    expect(await undoSize(page), 'undo steps').toBe(0)
+    expect(await page.evaluate(() => window.svgEditor.showSaveWarning), 'counts as changed').toBe(false)
+    await expectOwnStep(page, 'that')
+    expect(errors).toEqual([])
+  })
+
+  test(': a line in a file is as it was after Undo when another shape is aligned to its shape', async ({ page }) => {
+    await openDrawing(page, `${RECTS}<rect id="d" x="120" y="300" width="60" height="40" fill="#ccccff"/>${STALE}`)
+    const before = await savedShapes(page)
+    await clickOn(page, A)
+    await page.keyboard.down('Shift')
+    await clickOn(page, [150, 320])
+    await page.keyboard.up('Shift')
+    expect(await page.evaluate(() => window.svgEditor.svgCanvas.getSelectedElements().map(element => element?.id).sort())).toEqual(['a', 'd'])
+    const line = await written(page)
+    await page.locator('#tool_align_left').click()
+    expect(await page.locator('#d').getAttribute('x')).toBe('40')
+    expect(await written(page), 'the shape of the line has not moved').toEqual(line)
+    await expectOneStep(page, before, 0, 'Align')
+    await expectOwnStep(page, 'Align')
+  })
+
+  /** Real moves of a shape, by everything that moves one. */
+  const MOVES: Record<string, (page: Page) => Promise<unknown>> = {
+    'an arrow key': page => page.keyboard.press('ArrowDown'),
+    'a number typed for its place': page => typeInto(page, 'selected_x', '75'),
+    'three digits typed for its place': page => typeInto(page, 'selected_y', '125'),
+    'Align to the page': async (page) => {
+      await page.locator('#tool_position').click()
+      await page.locator('#tool_posleft').click()
+    },
+    'a pull': page => pull(page, [A, [120, 130]])
+  }
+  for (const [name, move] of Object.entries(MOVES)) {
+    for (const kind of ['a rectangle', 'a path']) {
+      test(`: a line in a file goes along with ${name}, for ${kind}, in one step`, async ({ page }) => {
+        await openDrawing(page, `${kind === 'a path' ? PATH : SHAPE_A}${SHAPE_B}${kind === 'a path' ? PATH_LINE : STALE}`)
+        const before = await savedShapes(page)
+        await clickOn(page, A)
+        expect(await savedShapes(page), 'a click').toEqual(before)
+        await move(page)
+        await expectConnected(page, [kind === 'a path' ? 'p-b' : 'a-b'], name)
+        await expectOneStep(page, before, 0, name)
+        await expectOwnStep(page, name)
+      })
+    }
+  }
+
+  const WAITS = 'points="130,20 200,10 290,150"'
+  /** A text that the text tool begins at the first shape's place, whose id a line in the file waits for. */
+  async function openWaiting (page: Page) {
+    const id = await beginText(page)
+    await waitForStep(page, 1)
+    await openDrawing(page, `${SHAPE_B}${PLAIN_LINE.replace('a b', `${id} b`).replace(/points="[^"]*"/, WAITS)}`)
+    return { id, before: await savedShapes(page) }
+  }
+  async function beginText (page: Page) {
+    await page.locator('#tool_text').click()
+    await clickOn(page, [60, 80])
+    await expect(page.locator('#text')).toBeFocused()
+    return page.evaluate(() => window.svgEditor.svgCanvas.getSelectedElements()[0]!.id)
+  }
+  const endText = (page: Page) => page.evaluate(() => { window.svgEditor.leftPanel.clickSelect() })
+
+  for (const isWaiting of [true, false]) {
+    test(`: a new text with the id that a line in the file waits for is one step${isWaiting ? '' : ', also when its letters come at once'}`, async ({ page }) => {
+      const { id, before } = await openWaiting(page)
+      expect(await beginText(page), 'the id of the text').toBe(id)
+      if (isWaiting) await waitForStep(page, 1)
+      await page.keyboard.type('Hello')
+      await waitForStep(page, 1)
+      await expect(page.locator(`#${id}`)).toHaveText('Hello')
+      // The first letters can come before the text has its step, or after it.
+      await expect.poll(() => page.evaluate(() => window.svgEditor.svgCanvas.undoMgr.getNextUndoCommandText()),
+        { message: 'HUNG: the new text never got its own step', timeout: 120_000 }).toBe('Create text')
+      await endText(page)
+      await expectConnected(page, [`${id}-b`], 'typed')
+      await expectOneStep(page, before, 0, 'the text')
+      await expectConnected(page, [`${id}-b`], 'after redo')
+    })
+  }
+
+  test(': a new text with the id that a line in the file waits for leaves nothing when it is left empty', async ({ page }) => {
+    const { id, before } = await openWaiting(page)
+    expect(await beginText(page), 'the id of the text').toBe(id)
+    await waitForStep(page, 1)
+    await endText(page)
+    expect(await savedShapes(page)).toEqual(before)
+    expect(await undoSize(page), 'undo steps').toBe(0)
+    await expectOwnStep(page, 'that')
+  })
+
   test(': a shape in a file whose id begins like that of a line can be grouped, and a line cannot', async ({ page }) => {
     await openDrawing(page, `${RECTS}<rect id="conn_x" x="440" y="300" width="60" height="40"/>${PLAIN_LINE}`)
     const before = await savedShapes(page)
@@ -1278,6 +1415,278 @@ test.describe('The connector tool', () => {
     await drag([90, 200])
   })
 
+  const fillId = async (page: Page, id: string) => {
+    const field = page.locator('#elem_id').locator('input')
+    await field.fill(id)
+    await field.press('Enter')
+  }
+  /** Selects what a click at this place finds, and gives it an id with the field. */
+  const nameAt = async (page: Page, place: Place, id: string) => {
+    await clickOn(page, NOWHERE)
+    await clickOn(page, place)
+    await fillId(page, id)
+  }
+  /** Drags both shapes of a line, one after the other: it goes along with each, one exact step each time. */
+  const expectToGoAlong = async (page: Page, pair: string, label: string) => {
+    for (const [name, place] of [['first', A], ['second', B]] as const) {
+      await clickOn(page, NOWHERE)
+      await clickOn(page, place)
+      const [before, steps] = [await savedShapes(page), await undoSize(page)]
+      await pull(page, [place, [place[0] + 30, place[1] + 70]])
+      await expectConnected(page, [pair], `${label}: the ${name} shape is dragged`)
+      await expectOneStep(page, before, steps, `${label}: the ${name} shape is dragged`)
+      await undo(page)
+    }
+  }
+  const marks = (page: Page) => page.evaluate(() => [...document.querySelectorAll('#svgcontent polyline')]
+    .map(line => line.getAttribute('se:connector')))
+  // Their ids are the words of an id that the rows give, so a cut at the wrong space would find one of them.
+  const PARTS = '<rect id="my" x="500" y="300" width="20" height="20"/><rect id="shape" x="540" y="300" width="20" height="20"/>'
+
+  for (const [name, names, pair] of [
+    ['the first shape', [[A, 'my shape']], 'my shape-b'],
+    ['the second shape', [[B, 'the last one']], 'a-the last one'],
+    ['both shapes', [[A, 'my shape'], [B, 'b 2']], 'my shape-b 2']
+  ] as const satisfies [string, [Place, string][], string][]) {
+    test(`: its line belongs to ${name} when an id with a space is typed`, async ({ page }) => {
+      await openDrawing(page, `${RECTS}${PLAIN_LINE}${PARTS}`)
+      for (const [place, id] of names) {
+        const [before, steps] = [await savedShapes(page), await undoSize(page)]
+        await nameAt(page, place, id)
+        await expect(page.locator('#elem_id').locator('input'), 'the field shows what was typed').toHaveValue(id)
+        await expect(page.locator(`#svgcontent [id="${id}"]`)).toHaveCount(1)
+        await expectOneStep(page, before, steps, id)
+      }
+      expect(await marks(page)).toEqual([pair.replace('-', ' ')])
+      await expectToGoAlong(page, pair, 'named')
+      await saveAndOpen(page)
+      await expectToGoAlong(page, pair, 'opened again')
+    })
+  }
+
+  test(': a line in a file goes along with a shape whose id has a space, and the file stays as it is written', async ({ page }) => {
+    await openDrawing(page, `${RECTS.replace('"a"', '"my shape"')}${PLAIN_LINE.replace('a b', 'my shape b')}${PARTS}`)
+    const before = await savedShapes(page)
+    for (const place of [A, B, NOWHERE]) await clickOn(page, place)
+    expect(await savedShapes(page), 'clicks').toEqual(before)
+    expect(await undoSize(page), 'undo steps').toBe(0)
+    await expectToGoAlong(page, 'my shape-b', 'opened')
+    // Neither of the shapes that have a part of the names is one of its own.
+    await clickOn(page, NOWHERE)
+    await clickOn(page, [510, 310])
+    const mark = await marks(page)
+    const place = await page.locator('#conn_1').getAttribute('points')
+    await page.keyboard.press('ArrowDown')
+    await fillId(page, 'your')
+    expect(await marks(page), 'another shape gets another id').toEqual(mark)
+    expect(await page.locator('#conn_1').getAttribute('points'), 'another shape is moved').toBe(place)
+    await nameAt(page, A, 'start')
+    expect(await marks(page), 'an id without a space again').toEqual(['start b'])
+    await expectToGoAlong(page, 'start-b', 'named')
+  })
+
+  for (const [name, ids] of [['first', ['my shape', 'b']], ['second', ['a', 'the last one']], ['first and the second', ['my shape', 'the last one']]] as const) {
+    test(`draws a line to a shape in a file whose id has a space, as the ${name} one, and only one`, async ({ page }) => {
+      await openDrawing(page, `${RECTS.replace('"a"', `"${ids[0]}"`).replace('"b"', `"${ids[1]}"`)}${PARTS}`)
+      const before = await savedShapes(page)
+      await chooseTool(page)
+      await WAYS['two clicks']!(page, A, B)
+      await waitForStep(page, 1)
+      await expectConnected(page, [ids.join('-')], 'drawn')
+      await expectOneStep(page, before, 0, 'drawn')
+      const drawn = await savedShapes(page)
+      for (const [from, to] of [[A, B], [B, A]] as const) {
+        await chooseTool(page)
+        await WAYS['two clicks']!(page, from, to)
+        expect(await savedShapes(page), 'a second line').toEqual(drawn)
+      }
+      await page.locator('#tool_select').click()
+      await expectToGoAlong(page, ids.join('-'), 'drawn')
+    })
+  }
+
+  test(': a line in a file whose other shape is missing goes on naming a shape that gets another id', async ({ page }) => {
+    await openDrawing(page, `${RECTS.replace('"a"', '"my shape"').replace('"b"', '"far"')}${PLAIN_LINE.replace('a b', 'my shape b')}`)
+    const before = await savedShapes(page)
+    await nameAt(page, A, 'first shape')
+    expect(await marks(page)).toEqual(['first shape b'])
+    await expectOneStep(page, before, 0, 'another id')
+    // The shape that was missing comes back.
+    await nameAt(page, B, 'b')
+    expect(await marks(page)).toEqual(['first shape b'])
+    await expectToGoAlong(page, 'first shape-b', 'complete')
+  })
+
+  test(': its line belongs to its shapes when they change their ids in one step', async ({ page }) => {
+    await openDrawing(page, `${RECTS}${PLAIN_LINE}`)
+    const before = await savedShapes(page)
+    await page.evaluate(() => {
+      const { svgCanvas } = window.svgEditor
+      const { BatchCommand, ChangeElementCommand } = svgCanvas.history
+      const step = new BatchCommand('Swap ids')
+      const [a, b] = [document.getElementById('a')!, document.getElementById('b')!]
+      a.id = 'b'
+      b.id = 'a'
+      step.addSubCommand(new ChangeElementCommand(a, { id: 'a' }))
+      step.addSubCommand(new ChangeElementCommand(b, { id: 'b' }))
+      svgCanvas.undoMgr.addCommandToHistory(step)
+    })
+    expect(await marks(page)).toEqual(['b a'])
+    await expectOneStep(page, before, 0, 'swapped')
+    await expectToGoAlong(page, 'b-a', 'swapped')
+  })
+
+  test(': a copy of its line names the copies of its shapes, also of one whose id has a space', async ({ page }) => {
+    await openDrawing(page, `${RECTS.replace('"a"', '"my shape"')}${PLAIN_LINE.replace('a b', 'my shape b')}${PARTS}`)
+    const before = await savedShapes(page)
+    const ids = await page.evaluate(() => {
+      const { svgCanvas } = window.svgEditor
+      const old = ['my shape', 'b', 'conn_1', 'my'].map(id => document.getElementById(id)!)
+      svgCanvas.selectOnly(old)
+      svgCanvas.copySelectedElements()
+      svgCanvas.pasteElements('in_place')
+      const pasted = [...document.querySelectorAll('#svgcontent rect')].slice(-3)
+      return ['40', '300'].map(x => pasted.find(rect => rect.getAttribute('x') === x)!.id)
+    })
+    expect(await marks(page)).toEqual(['my shape b', ids.join(' ')])
+    await expectOneStep(page, before, 0, 'the copies')
+  })
+
+  for (const [typed, id] of [['flow', 'conn_flow'], ['my flow', 'conn_my flow'], ['conn_7', 'conn_7']] as const) {
+    test(`: its line still goes along when it gets the id "${typed}" itself, and the field shows the one it has`, async ({ page }) => {
+      await openDrawing(page, `${RECTS}${PLAIN_LINE.replace('fill="none"', 'fill="none" stroke-dasharray="9,3"')}`)
+      const before = await savedShapes(page)
+      const lineId = () => page.evaluate(() => [...document.querySelectorAll('#svgcontent polyline')].map(({ id }) => id))
+      await nameAt(page, MIDDLE, typed)
+      expect(await lineId()).toEqual([id])
+      await expect(page.locator('#elem_id').locator('input')).toHaveValue(id)
+      expect(await page.evaluate(() => window.svgEditor.svgCanvas.getSelectedElements().map(element => element?.id)), 'selected').toEqual([id])
+      expect(await hiddenButtons(page), 'it is still a line of the tool').toEqual(['tool_clone', 'tool_topath'])
+      const steps = await undoSize(page)
+      // The same again is no change.
+      await fillId(page, typed)
+      await expect(page.locator('#elem_id').locator('input'), 'typed again').toHaveValue(id)
+      expect(await undoSize(page), 'typed again: undo steps').toBe(steps)
+      await expectOneStep(page, before, 0, 'named')
+      await undo(page)
+      expect(await lineId(), 'undo').toEqual(['conn_1'])
+      await redo(page)
+      expect(await lineId(), 'redo').toEqual([id])
+      await expectToGoAlong(page, 'a-b', 'named')
+      await saveAndOpen(page)
+      await expectToGoAlong(page, 'a-b', 'opened again')
+    })
+  }
+
+  test(': its line gets an id of its own when another line has the one that is typed', async ({ page }) => {
+    const second = PLAIN_LINE.replace('conn_1', 'conn_flow').replace('a b', 'a c').replace(/points="[^"]*"/, 'points="100,61.6216 270,70 440,78.3784"')
+    await openDrawing(page, `${RECTS}${PLAIN_LINE}${second}`)
+    const before = await savedShapes(page)
+    await nameAt(page, MIDDLE, 'flow')
+    expect((await savedShapes(page)).filter(({ tag }) => tag === 'polyline').map(({ id }) => id)).toEqual(['conn_flow_', 'conn_flow'])
+    await expect(page.locator('#elem_id').locator('input')).toHaveValue('conn_flow_')
+    await expectOneStep(page, before, 0, 'named')
+    await clickOn(page, NOWHERE)
+    await clickOn(page, A)
+    await pull(page, [A, [100, 130]])
+    await expectConnected(page, ['a-b', 'a-c'], 'both go along')
+    await undo(page, 2)
+    expect(await savedShapes(page), 'all undone').toEqual(before)
+    await redo(page, 2)
+    await expectConnected(page, ['a-b', 'a-c'], 'all redone')
+    expect(errors).toEqual([])
+  })
+
+  test(': its line keeps its arrow when it gets another id', async ({ page }) => {
+    await openDrawing(page, `${RECTS}${PLAIN_LINE}`)
+    await clickOn(page, MIDDLE)
+    await page.locator('#end_marker_list_opts').click()
+    await page.locator('#mkr_end_box').click()
+    const arrow = () => page.evaluate(() => {
+      const { svgCanvas } = window.svgEditor
+      return svgCanvas.getRefElem(document.querySelector('#svgcontent polyline')!.getAttribute('marker-end'))?.getAttribute('se_type')
+    })
+    await expect.poll(arrow, { message: 'HUNG: the line has no arrow', timeout: 120_000 }).toBe('box')
+    const [before, steps] = [await savedShapes(page), await undoSize(page)]
+    await nameAt(page, MIDDLE, 'flow')
+    expect(await arrow(), 'named').toBe('box')
+    await expectOneStep(page, before, steps, 'named')
+    expect(await arrow(), 'redone').toBe('box')
+    const points = await page.locator('#svgcontent polyline').getAttribute('points')
+    await clickOn(page, NOWHERE)
+    await clickOn(page, A)
+    await pull(page, [A, [100, 130]])
+    expect(await page.locator('#svgcontent polyline').getAttribute('points'), 'it goes along').not.toBe(points)
+    expect(await arrow(), 'dragged').toBe('box')
+  })
+
+  test(': a copy of its line is no such line, and gets the id that is typed', async ({ page }) => {
+    await openDrawing(page, `${RECTS}${PLAIN_LINE}`)
+    await page.keyboard.press('ControlOrMeta+a')
+    await page.locator('#tool_clone_multi').click()
+    await nameAt(page, [220, 160], 'flow')
+    await expect(page.locator('#elem_id').locator('input')).toHaveValue('flow')
+    expect(await page.evaluate(() => [...document.querySelectorAll('#svgcontent polyline')].map(({ id }) => id))).toEqual(['conn_1', 'flow'])
+  })
+
+  for (const [name, id, place] of [
+    ['its line keeps the first shape', 'a', A], ['its line keeps the second shape', 'b', B],
+    ['its line keeps a shape whose id has a space', 'my shape', A], ['its line keeps both shapes', 'conn_1', MIDDLE]
+  ] as const) {
+    test(`: ${name} when the id of ${id} is emptied, without a step, and the field shows it again`, async ({ page }) => {
+      const pair = [id === 'my shape' ? id : 'a', 'b']
+      await openDrawing(page, `${RECTS.replace('"a"', `"${pair[0]!}"`)}${PLAIN_LINE.replace('a b', pair.join(' '))}`)
+      // A step that can be redone must stay so.
+      await clickOn(page, C)
+      await page.keyboard.press('ArrowDown')
+      await undo(page)
+      const before = await savedShapes(page)
+      const redoSize = () => page.evaluate(() => window.svgEditor.svgCanvas.undoMgr.getRedoStackSize())
+      for (const round of ['once', 'again']) {
+        await nameAt(page, place, '')
+        expect(await savedShapes(page), `${round}: the file`).toEqual(before)
+        await expect(page.locator('#elem_id').locator('input'), `${round}: the field`).toHaveValue(id)
+        expect([await undoSize(page), await redoSize()], `${round}: steps to undo and to redo`).toEqual([0, 1])
+        expect(await page.evaluate(() => window.svgEditor.svgCanvas.getSelectedElements().map(element => element?.id)), `${round}: selected`).toEqual([id])
+      }
+      await expectToGoAlong(page, pair.join('-'), 'emptied')
+      expect(errors).toEqual([])
+    })
+  }
+
+  test('leaves the id of a shape without a line empty when it is emptied', async ({ page }) => {
+    await openDrawing(page, `${RECTS}${PLAIN_LINE}`)
+    const before = await savedShapes(page)
+    await nameAt(page, C, '')
+    await expect(page.locator('#elem_id').locator('input')).toHaveValue('')
+    expect((await savedShapes(page)).map(({ id }) => id)).toEqual(['a', 'b', '', 'conn_1'])
+    await expectOneStep(page, before, 0, 'emptied')
+  })
+
+  test(': a line in a file whose mark fits two pairs of shapes goes with the same pair every time', async ({ page }) => {
+    await openDrawing(page, `${RECTS.replace('"a"', '"my shape"')}${PLAIN_LINE.replace('a b', 'my shape b')}${PARTS.replace('"shape"', '"shape b"')}`)
+    const PLACES: Record<string, Place> = { 'my shape': A, b: B, my: [510, 310], 'shape b': [550, 310] }
+    /** The shapes that take the line along when they are dragged. */
+    const followed = async () => {
+      const ids: string[] = []
+      for (const [id, place] of Object.entries(PLACES)) {
+        await clickOn(page, NOWHERE)
+        await clickOn(page, place)
+        const [before, points] = [await savedShapes(page), await page.locator('#conn_1').getAttribute('points')]
+        await pull(page, [place, [place[0] + 20, place[1] + 40]])
+        if (await page.locator('#conn_1').getAttribute('points') !== points) ids.push(id)
+        await undo(page)
+        expect(await savedShapes(page), `undo of a drag of ${id}`).toEqual(before)
+      }
+      return ids
+    }
+    expect(await followed(), 'opened').toEqual(['my', 'shape b'])
+    expect(await followed(), 'again').toEqual(['my', 'shape b'])
+    await saveAndOpen(page)
+    expect(await marks(page)).toEqual(['my shape b'])
+    expect(await followed(), 'saved and opened again').toEqual(['my', 'shape b'])
+  })
+
   test('starts no line at a line, and ends none there', async ({ page }) => {
     await connect(page, A, B)
     const [before, steps] = [await savedShapes(page), await undoSize(page)]
@@ -1350,6 +1759,7 @@ test.describe('The connector tool', () => {
       expect(await lines(page), 'the line is begun').toHaveLength(1)
       await end(page)
       expect(await savedShapes(page)).toEqual(before)
+      expect(await lines(page), 'on the screen').toEqual([])
       expect(await undoSize(page), 'undo steps').toBe(0)
       // Nothing hangs on the mouse any more, and the tool works.
       await page.mouse.move(...await onScreen(page, [240, 240]), { steps: 3 })
@@ -1361,17 +1771,106 @@ test.describe('The connector tool', () => {
     })
   }
 
+  for (const [name, ask] of Object.entries(ASKS)) {
+    for (const way of [...Object.keys(WAYS), 'two clicks while a shape is selected']) {
+      test(`: a line begun by ${way} is not in ${name}, and it goes on`, async ({ page }) => {
+        // A line that is there already is in the file as ever.
+        await connect(page, B, C)
+        // The first click on a shape writes something else on it, which an export shows.
+        await clickOn(page, C)
+        const [text, saved] = [await ask(page), await savedShapes(page)]
+        await page.evaluate(() => { window.svgEditor.svgCanvas.clearSelection() })
+        if (way.includes('selected')) await clickOn(page, C)
+        await chooseTool(page)
+        await page.mouse.move(...await onScreen(page, A))
+        await page.mouse.down()
+        if (way !== 'one pull') await page.mouse.up()
+        await page.mouse.move(...await onScreen(page, [200, 160]), { steps: 3 })
+        const begun = await look(page)
+        expect(begun.selected).toEqual(way.includes('selected') ? ['c'] : [])
+        expect(await lines(page), 'the line is begun').toHaveLength(2)
+
+        expect(await ask(page), 'the text').toBe(text)
+        expect(await ask(page), 'the text once more').toBe(text)
+        expect(await look(page), 'what is on the screen').toEqual(begun)
+
+        await page.mouse.move(...await onScreen(page, B), { steps: 3 })
+        if (way !== 'one pull') await page.mouse.down()
+        await page.mouse.up()
+        await waitForStep(page, 2)
+        await expectConnected(page, ['a-b', 'b-c'], 'finished')
+        expect(await ask(page), 'the text with the finished line').toMatch(/:connector="a b"/)
+        await undo(page)
+        expect(await savedShapes(page), 'Undo').toEqual(saved)
+        await expectConnected(page, ['b-c'], 'Undo')
+        await redo(page)
+        await expectConnected(page, ['a-b', 'b-c'], 'Redo')
+        expect(errors).toEqual([])
+      })
+    }
+  }
+
+  for (const name of ['getSvgString()', 'a save by a script']) {
+    test(`: a line begun in an open group is not in ${name}, and it goes on there`, async ({ page }) => {
+      await openDrawing(page, `<g id="g" transform="translate(30 20)">${RECTS}</g><rect id="d" x="40" y="300" width="60" height="40" opacity="0.8" fill="#ccccff"/>`)
+      const before = await savedShapes(page)
+      await enterGroup(page, 'a')
+      const [a, b] = [await middleOf(page, 'a'), await middleOf(page, 'b')]
+      await chooseTool(page)
+      await clickOn(page, a)
+      await page.mouse.move(...await onScreen(page, [200, 160]), { steps: 3 })
+      const begun = await look(page)
+      expect(begun.group).toBe('g')
+      expect(await lines(page), 'the line is begun').toHaveLength(1)
+
+      const text = await ASKS[name]!(page)
+      expect(await look(page), 'what is on the screen').toEqual(begun)
+      expect(text).not.toContain('<polyline')
+      // Each shape is drawn where it is on the screen, and as strong as when no group is open.
+      const boxes = await page.evaluate((text) => {
+        const host = document.createElement('div')
+        host.innerHTML = text
+        document.body.append(host)
+        const read = (root: Element) => ['a', 'b', 'c', 'd'].map((id) => {
+          const shape = root.querySelector<SVGGraphicsElement>(`#${id}`)!
+          const { x, y, width, height } = shape.getBBox()
+          const matrix = root.querySelector<SVGGElement>('g.layer')!.getScreenCTM()!.inverse().multiply(shape.getScreenCTM()!)
+          return [[x, y], [x + width, y + height]].flatMap(([x, y]) => {
+            const point = new DOMPoint(x, y).matrixTransform(matrix)
+            return [Math.round(point.x * 100) / 100, Math.round(point.y * 100) / 100]
+          })
+        })
+        const result = { file: read(host.querySelector('svg')!), screen: read(document.getElementById('svgcontent')!), strong: ['a', 'd'].map(id => host.querySelector(`#${id}`)!.getAttribute('opacity')) }
+        host.remove()
+        return result
+      }, text)
+      expect(boxes.file, 'the places in the text').toEqual(boxes.screen)
+      expect(boxes.strong, 'the opacity in the text').toEqual([null, '0.8'])
+
+      await clickOn(page, b)
+      await waitForStep(page, 1)
+      await expectConnected(page, ['a-b'], 'finished')
+      await undo(page)
+      expect(await savedShapes(page), 'Undo').toEqual(before)
+      await redo(page)
+      await expectConnected(page, ['a-b'], 'Redo')
+      expect(errors).toEqual([])
+    })
+  }
+
   test('leaves nothing of a pull that ends on an empty place or outside the canvas', async ({ page }) => {
     const before = await savedShapes(page)
     await chooseTool(page)
     await pull(page, [A, NOWHERE])
     expect(await savedShapes(page), 'an empty place').toEqual(before)
+    expect(await lines(page), 'an empty place').toEqual([])
     const [x, y] = await onScreen(page, A)
     await page.mouse.move(x, y)
     await page.mouse.down()
     await page.mouse.move(x, (await page.locator('#workarea').boundingBox())!.y - 20, { steps: 5 })
     await page.mouse.up()
     expect(await savedShapes(page), 'outside').toEqual(before)
+    expect(await lines(page), 'outside').toEqual([])
     expect(await undoSize(page)).toBe(0)
     expect(errors).toEqual([])
   })

@@ -399,7 +399,7 @@ class Editor {
       version: SVGEDIT_VERSION,
       defaultDialogHandlers: {
         alert: (msg) => { seAlert(msg); return Promise.resolve() },
-        confirm: async (msg) => Boolean(await seConfirm(msg)),
+        confirm: async (msg) => (await seConfirm(msg)) === 'Ok',
         // M3 (#13): the in-app SePromptDialog is the default; hosts may still register their own handler.
         prompt: (msg, def) => sePrompt(msg, def ?? '')
       }

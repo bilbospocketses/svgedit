@@ -26,6 +26,7 @@
 */
 
 import { getSvgEditor } from '../../svgEditorInstance.js'
+import { NS } from '@svgedit/svgcanvas/core/namespaces.js'
 import { getUsedIds } from '@svgedit/svgcanvas/core/used-ids.js'
 import { isSafeDomId } from '@svgedit/svgcanvas/core/validators.js'
 import type { BatchCommand as UndoStep, Command } from '@svgedit/svgcanvas/core/history.js'
@@ -196,62 +197,45 @@ export default {
       return marker
     }
 
-    const convertline = (elem: Element) => {
-      // this routine came from the connectors extension
-      // it is needed because midpoint markers don't work with line elements
-      if (elem.tagName !== 'line') { return elem }
+    /** Where an end of a line lies, in the units of the drawing. The browser knows what a percentage or a unit comes to. */
+    const placeOf = (line: SVGLineElement, name: 'x1' | 'y1' | 'x2' | 'y2'): number => {
+      const number = Number(line.getAttribute(name) || NaN)
+      return isNaN(number) ? line[name].baseVal.value : number
+    }
 
-      // Convert to polyline to accept mid-arrow
-      const x1 = Number(elem.getAttribute('x1'))
-      const x2 = Number(elem.getAttribute('x2'))
-      const y1 = Number(elem.getAttribute('y1'))
-      const y2 = Number(elem.getAttribute('y2'))
-      const { id } = elem
+    /**
+     * Puts a polyline in the place of the line, within the undo step, as browsers draw no marker in the middle of a
+     * line. It has a point there, and all else that the line has.
+     */
+    const convertline = (line: SVGLineElement, step: UndoStep) => {
+      const [x1, y1, x2, y2] = [placeOf(line, 'x1'), placeOf(line, 'y1'), placeOf(line, 'x2'), placeOf(line, 'y2')]
+      const pline = document.createElementNS(NS.SVG, 'polyline')
+      for (const attr of line.attributes) {
+        if (!['x1', 'y1', 'x2', 'y2'].includes(attr.name)) pline.setAttributeNodeNS(attr.cloneNode() as Attr)
+      }
+      // A line paints none, whatever it has. This one would, as soon as its middle is moved.
+      pline.setAttribute('fill', 'none')
+      pline.setAttribute('points', `${x1},${y1} ${(x1 + x2) / 2},${(y1 + y2) / 2} ${x2},${y2}`)
+      // Copies, as Undo brings the line back with its own.
+      pline.append(...[...line.childNodes].map((node) => node.cloneNode(true)))
 
-      const midPt = (' ' + ((x1 + x2) / 2) + ',' + ((y1 + y2) / 2) + ' ')
-      const pline = addElem({
-        element: 'polyline',
-        attr: {
-          points: (x1 + ',' + y1 + midPt + x2 + ',' + y2),
-          stroke: elem.getAttribute('stroke') ?? 'none',
-          'stroke-width': elem.getAttribute('stroke-width') ?? 1,
-          fill: 'none',
-          opacity: elem.getAttribute('opacity') || 1
-        }
-      })
-      mtypes.forEach((pos) => { // get any existing marker definitions
-        const nam = 'marker-' + pos
-        const m = elem.getAttribute(nam)
-        if (m) { pline.setAttribute(nam, elem.getAttribute(nam) ?? '') }
-      })
-
-      const batchCmd = new BatchCommand()
-      batchCmd.addSubCommand(new RemoveElementCommand(elem, elem.nextSibling, elem.parentNode!))
-      batchCmd.addSubCommand(new InsertElementCommand(pline))
-
-      elem.insertAdjacentElement('afterend', pline)
-      elem.remove()
       svgCanvas.clearSelection()
-      pline.id = id
+      step.addSubCommand(new RemoveElementCommand(line, line.nextSibling, line.parentNode!))
+      line.replaceWith(pline)
+      step.addSubCommand(new InsertElementCommand(pline))
       svgCanvas.addToSelection([pline])
-      svgCanvas.addCommandToHistory(batchCmd)
-      return pline
     }
 
     const setMarker = (pos: string, markerType: string) => {
-      const selElems = svgCanvas.getSelectedElements()
-      if (selElems.length === 0) return
-      const el = selElems[0]
+      const el = svgCanvas.getSelectedElements()[0]
       if (!el) return
       const val = markerType === '' ? 'nomarker' : markerType
       if (val !== 'nomarker' && el.id && !isSafeDomId(el.id)) { return }
       const batchCmd = new BatchCommand('Change marker')
       giveOwnMarker(el, pos, batchCmd, val === 'nomarker' ? null : (id) => addMarker(id, val))
+      if (val !== 'nomarker' && el.tagName === 'line' && pos === 'mid') { convertline(el as SVGLineElement, batchCmd) }
       if (!batchCmd.isEmpty()) { svgCanvas.addCommandToHistory(batchCmd) }
-      if (el.tagName === 'line' && pos === 'mid') {
-        convertline(el)
-      }
-      svgCanvas.call('changed', selElems)
+      svgCanvas.call('changed', svgCanvas.getSelectedElements())
     }
 
     /** Whether only the outline of this kind of marker is drawn. */

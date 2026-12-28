@@ -170,10 +170,28 @@ test.describe('Editing inside a group', () => {
     await enter(page)
     await page.locator('#tool_path').click()
     for (const point of [[60, 300], [160, 320], [120, 380]] as Point[]) await page.mouse.click(...await toScreen(page, point))
+    // The path is finished as a step of its own, and the source edit is the step before it.
+    await undo(page)
+    expect(await written(page), 'undo of the path').toBe(second)
+    expect(await page.locator('#path_stretch_line').count()).toBe(0)
     await undo(page)
     expect(await written(page), 'undo').toBe(before)
     await redo(page)
     expect(await written(page), 'redo').toBe(second)
+    expect(await page.locator('#path_stretch_line').count()).toBe(0)
+    await redo(page)
+    expect(await page.locator('#g > path').count(), 'redo of the path').toBe(1)
+    const corners = await page.locator('#g > path').evaluate((path) => {
+      const shape = path as unknown as SVGPathElement
+      const matrix = document.querySelector<SVGGElement>('#svgcontent g.layer')!.getScreenCTM()!.inverse().multiply(shape.getScreenCTM()!)
+      return [0, shape.getTotalLength()].map((length) => {
+        const { x, y } = shape.getPointAtLength(length).matrixTransform(matrix)
+        return [x, y] as const
+      })
+    })
+    for (const [i, [x, y]] of ([[60, 300], [120, 380]] as Point[]).entries()) {
+      expect(Math.hypot(corners[i]![0] - x, corners[i]![1] - y), 'the ends of the path').toBeLessThan(1.5)
+    }
     expect(await page.locator('#path_stretch_line').count()).toBe(0)
   })
 

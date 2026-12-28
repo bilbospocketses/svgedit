@@ -24,9 +24,10 @@ import {
   getBBox as utilsGetBBox,
   walkTreePost,
   assignAttributes,
-  getFeGaussianBlur
+  getFeGaussianBlur,
+  getShownValue
 } from './utilities.js'
-import { readHrefIds, writeUrl } from './used-ids.js'
+import { readHrefIds, readUrlIds, writeUrl } from './used-ids.js'
 import {
   anchorMatrix,
   transformPoint,
@@ -650,13 +651,32 @@ const turnAngle = (angle: number, matrix: SVGMatrix): number => {
 }
 
 /**
+ * Whether a shape looks the same after a flip: a rectangle or an ellipse that is not turned, or by a right angle, a
+ * square on its corner and any circle. `matrix` leads from its own coordinates to the screen.
+ */
+const isOwnMirrorImage = (elem: Element, { width, height }: { width: number; height: number }, matrix: SVGMatrix, mirror: SVGMatrix): boolean => {
+  if (!['rect', 'circle', 'ellipse'].includes(elem.tagName) || !canMirrorGeometry(elem)) { return false }
+  // A gradient has a direction.
+  if (['fill', 'stroke'].some(paint => readUrlIds(getShownValue(elem, paint)).length)) { return false }
+  if (!(matrix.a * matrix.d - matrix.b * matrix.c)) { return false }
+  // What the flip does in the shape's own coordinates.
+  const { a, b, c, d } = matrixMultiply(matrix.inverse(), mirror, matrix)
+  const isNear = (x: number, y: number): boolean => Math.abs(x - y) < 1e-6
+  const isRegular = isNear(width / height, 1) && elem.getAttribute('rx') === elem.getAttribute('ry')
+  if (isRegular && elem.tagName !== 'rect') { return isNear(a * a + b * b, 1) && isNear(c * c + d * d, 1) && isNear(a * c + b * d, 0) }
+  return (isNear(Math.abs(a), 1) && isNear(Math.abs(d), 1) && isNear(b, 0) && isNear(c, 0)) ||
+    (isRegular && isNear(Math.abs(b), 1) && isNear(Math.abs(c), 1) && isNear(a, 0) && isNear(d, 0))
+}
+
+/**
  * Mirrors one element on screen about the center of its own box.
  *
  * The mirror image of a shape rotated by A is the mirrored shape rotated by -A. So a shape that can
  * hold its mirror image gets new geometry and the opposite rotation, which the angle field still
  * shows. Text, images, groups and shapes with a part that would stay behind keep the mirroring in a
  * matrix after the rotation.
- * @returns The undo command, or null if the element has no box or no transform list
+ * @returns The undo command, or null if nothing has changed: the element has no box or no transform list, or it is its
+ *   own mirror image
  */
 const flipElement = (elem: Element, scaleX: number, scaleY: number): hstry.Command | null => {
   const bbox = utilsGetBBox(elem)
@@ -686,6 +706,7 @@ const flipElement = (elem: Element, scaleX: number, scaleY: number): hstry.Comma
   // scaleNonUniform, not scale: browsers return an SVGMatrix here, and its
   // scale() takes one factor and applies it to both axes.
   const mirror = svgRoot.createSVGMatrix().scaleNonUniform(scaleX, scaleY)
+  if (isOwnMirrorImage(elem, bbox, matrixMultiply(parent, current), mirror)) { return null }
   const mirrored = matrixMultiply(rotation.matrix.inverse(), parent.inverse(), mirror, parent, current)
   let rest = anchorMatrix(
     inGeometry ? matrixMultiply(mirrored, mirror) : mirrored,
@@ -700,6 +721,13 @@ const flipElement = (elem: Element, scaleX: number, scaleY: number): hstry.Comma
 
   writeTransform(elem, tlist, rotation, rest)
 
+  // A level line, for one, stays as it is as well. All that differs then is the rounding of its box.
+  const rounding = 1e-6 * (Math.abs(bbox.x) + bbox.width + Math.abs(bbox.y) + bbox.height)
+  const values = Object.entries(before)
+  if (values.every(([name, value]) => (value ?? '') === (elem.getAttribute(name) ?? '') || Math.abs(Number(value) - Number(elem.getAttribute(name))) < rounding)) {
+    for (const [name, value] of values) { if (value === null) { elem.removeAttribute(name) } else { elem.setAttribute(name, value) } }
+    return null
+  }
   return new ChangeElementCommand(elem, before)
 }
 

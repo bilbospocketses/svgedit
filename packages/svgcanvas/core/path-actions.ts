@@ -9,19 +9,20 @@
 
 import { NS } from './namespaces.js'
 import { shortFloat } from './units.js'
-import { ChangeElementCommand, BatchCommand } from './history.js'
+import { ChangeElementCommand, InsertElementCommand, BatchCommand } from './history.js'
 import {
   transformPoint, snapToAngle, rectsIntersect,
   transformListToTransform, getTransformList
 } from './math.js'
 import {
-  assignAttributes, getElement, getRotationAngle, snapToGrid,
+  assignAttributes, cleanupElement, getElement, getRotationAngle, snapToGrid,
   getBBox
 } from './utilities.js'
 import type { PathSeg, Segment } from './path-method.js'
 import { Path, toPathSeg, SEG_TYPE } from './path-method.js'
 import { getPathData, getPathDataReadonly, setPathData } from './path-data.js'
 import type { SVGPathDataCommand } from './path-data.js'
+import { isDialogOpen } from '../common/util.js'
 
 import type { ISvgCanvas } from './svgcanvas-types.js'
 
@@ -37,16 +38,25 @@ export const init = (canvas: ISvgCanvas): void => {
   document.addEventListener('keydown', (e: KeyboardEvent) => {
     if (svgCanvas.getCurrentMode() !== 'path') return
     if (!svgCanvas.getDrawnPath()) return
+    if (e.key !== 'Enter' && e.key !== 'Escape') return
     const t = e.target as HTMLElement | null
     if (t && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || t.isContentEditable)) return
-    if (e.key === 'Enter') {
-      e.preventDefault()
-      pathActionsMethod.finishPath()
-    } else if (e.key === 'Escape') {
-      e.preventDefault()
-      pathActionsMethod.cancelPath()
-    }
+    if (isDialogOpen()) return
+    e.preventDefault()
+    if (e.key === 'Enter') pathActionsMethod.finishPath()
+    else pathActionsMethod.cancelPath()
   })
+}
+
+/** This command, and a smooth curve with the control point that it takes from the curve before it: so it can follow another. */
+const writeOut = (data: SVGPathDataCommand[], i: number): SVGPathDataCommand => {
+  const { type, values } = data[i]!
+  if (type !== 'S' && type !== 'T') { return data[i]! }
+  const before = type === 'T' ? writeOut(data, i - 1) : data[i - 1]!
+  const [x, y] = before.values.slice(-2) as [number, number]
+  const isCurve = type === 'T' ? before.type === 'Q' : 'CS'.includes(before.type)
+  const [x1, y1] = (isCurve ? before.values.slice(-4) : [x, y]) as [number, number]
+  return { type: type === 'T' ? 'Q' : 'C', values: [2 * x - x1, 2 * y - y1, ...values] }
 }
 
 /**
@@ -334,6 +344,8 @@ class PathActions {
   #firstCtrl: [number, number] | null = null
   #currentPath: Element | false | null = false
   #hasMoved = false
+  /** The new path that a press has just closed. Its release finishes it. */
+  #closedPath: Element | null = null
 
   /**
   * This function converts a polyline (created by the fh_path tool) into
@@ -396,7 +408,8 @@ class PathActions {
   }
 
   mouseDown (evt: MouseEvent, _mouseTarget: Element, startX: number, startY: number): boolean | undefined {
-    let id: string
+    // What the mouse did before this press, as while the path was drawn, moves no point.
+    this.#hasMoved = false
     if (svgCanvas.getCurrentMode() === 'path') {
       let mouseX = startX
       let mouseY = startY
@@ -461,11 +474,8 @@ class PathActions {
           }
         }
 
-        id = svgCanvas.getId()
+        svgCanvas.removePath_(drawnPath.id)
 
-        svgCanvas.removePath_(id)
-
-        const newpath = getElement(id)
         let sSeg: PathSeg | null
         const len = drawnData.length
         if (clickOnPoint) {
@@ -493,21 +503,12 @@ class PathActions {
           svgCanvas.setStarted(false)
 
           if (this.#subpath) {
-            if (newpath && path.matrix) {
-              svgCanvas.remapElement(newpath, {}, path.matrix.inverse())
-            }
-
-            const newD = newpath?.getAttribute('d') ?? ''
-            const origD = path.elem.getAttribute('d') ?? ''
-            path.elem.setAttribute('d', origD + newD)
-            newpath?.parentNode?.removeChild(newpath)
-            if (path.matrix) {
-              svgCanvas.recalcRotatedPath()
-            }
+            this.#recordDrawn(drawnPath)
             pathActionsMethod.toEditMode(path.elem)
             path.selectPt()
             return false
           }
+          this.#closedPath = drawnPath
         } else {
           if (!(svgCanvas.getContainer() !== svgCanvas.getMouseTarget(evt) && svgCanvas.getContainer().contains(
             svgCanvas.getMouseTarget(evt)
@@ -551,9 +552,9 @@ class PathActions {
 
     if (!path) { return undefined }
 
-    path.storeD();
+    path.storeD()
 
-    ({ id } = evt.target as Element & { id: string })
+    const { id } = evt.target as Element
     let curPt: number
     const PATHPOINTGRIP_PREFIX = 'pathpointgrip_'
     if (id.startsWith(PATHPOINTGRIP_PREFIX)) {
@@ -727,7 +728,8 @@ class PathActions {
     if (svgCanvas.getCurrentMode() === 'path') {
       this.#newPoint = null
       if (!drawnPath) {
-        element = getElement(svgCanvas.getId()) as Element
+        element = this.#closedPath as Element
+        this.#closedPath = null
         svgCanvas.setStarted(false)
         this.#firstCtrl = null
       }
@@ -831,8 +833,11 @@ class PathActions {
 
     const batchCmd = new BatchCommand('Reorient path')
     const changes = {
-      d: (elem).getAttribute('d'),
-      transform: (elem).getAttribute('transform')
+      d: elem.getAttribute('d'),
+      transform: elem.getAttribute('transform'),
+      // A gradient there is turned along, as a copy with an id of its own.
+      fill: elem.getAttribute('fill'),
+      stroke: elem.getAttribute('stroke')
     }
     svgCanvas.clearSelection()
     this.resetOrientation(elem as SVGPathElement)
@@ -849,6 +854,77 @@ class PathActions {
     svgCanvas.call('changed', svgCanvas.getSelectedElements())
   }
 
+  /** Takes away what the pen shows beside the path itself. The next press begins another path. */
+  #liftPen (): void {
+    getElement('path_stretch_line')?.remove()
+    for (const grip of getElement('pathpointgrip_container')?.querySelectorAll('*') ?? []) {
+      grip.setAttribute('display', 'none')
+    }
+    this.#firstCtrl = null
+    svgCanvas.setDrawnPath(null)
+    svgCanvas.setStarted(false)
+  }
+
+  /** Makes a path that was drawn part of the one whose points were open. */
+  #joinSubPath (drawn: Element): void {
+    if (path.matrix) {
+      svgCanvas.remapElement(drawn, {}, path.matrix.inverse())
+    }
+    const d = drawn.getAttribute('d') ?? ''
+    path.elem.setAttribute('d', (path.elem.getAttribute('d') ?? '') + d)
+    drawn.remove()
+    if (path.matrix) {
+      svgCanvas.recalcRotatedPath()
+    }
+  }
+
+  #record (cmd: ChangeElementCommand | InsertElementCommand): void {
+    svgCanvas.addCommandToHistory(cmd)
+    svgCanvas.call('changed', [cmd.elem])
+  }
+
+  /** Makes an undo step of what the pen has drawn: a new path, or a part of the one whose points were open. */
+  #recordDrawn (drawn: Element): void {
+    if (this.#subpath) {
+      const { elem } = path
+      const before = { d: elem.getAttribute('d'), transform: elem.getAttribute('transform') }
+      this.#joinSubPath(drawn)
+      this.#record(new ChangeElementCommand(elem, before, 'Add sub-path'))
+    } else {
+      // While it is drawn, it is half transparent.
+      drawn.setAttribute('opacity', String(svgCanvas.getOpacity()))
+      cleanupElement(drawn)
+      this.#record(new InsertElementCommand(drawn))
+    }
+  }
+
+  /**
+   * Ends what is open of a path. Two points or more stay, open-ended, as an undo step, and a lonely one goes.
+   * The pen stays in the hand, but no sub-path is added any more, and no points are open.
+   */
+  end (): void {
+    const drawn = svgCanvas.getDrawnPath()
+    if (drawn) {
+      this.#liftPen()
+      if (getPathDataReadonly(drawn).length < 2) {
+        svgCanvas.getCurrentDrawing().releaseId(drawn.id)
+        drawn.remove()
+      } else {
+        this.#recordDrawn(drawn)
+      }
+    }
+    if (this.#subpath) { this.toEditMode(path.elem) }
+    if (svgCanvas.getCurrentMode() === 'pathedit') { this.toSelectMode() }
+  }
+
+  /** Another tool is picked, or another drawing opened: what is drawn next is no part of the path any more. */
+  leaveSubPath (): void {
+    if (!this.#subpath) { return }
+    this.#subpath = false
+    // The panel for the points of the path goes.
+    svgCanvas.clearSelection()
+  }
+
   /**
     * @param [_remove] Not in use
     */
@@ -856,20 +932,8 @@ class PathActions {
     const drawnPath = svgCanvas.getDrawnPath()
     this.#currentPath = null
     if (drawnPath) {
-      const elem = getElement(svgCanvas.getId())
-      const psl = getElement('path_stretch_line')
-      psl?.parentNode?.removeChild(psl)
-      elem?.parentNode?.removeChild(elem)
-      const pathpointgripContainer = getElement('pathpointgrip_container')
-      if (pathpointgripContainer) {
-        const elements = pathpointgripContainer.querySelectorAll('*')
-        for (const el of elements) {
-          el.setAttribute('display', 'none')
-        }
-      }
-      this.#firstCtrl = null
-      svgCanvas.setDrawnPath(null)
-      svgCanvas.setStarted(false)
+      drawnPath.remove()
+      this.#liftPen()
     } else if (svgCanvas.getCurrentMode() === 'pathedit') {
       this.toSelectMode()
     }
@@ -958,9 +1022,14 @@ class PathActions {
     const selPts = path.selected_pts
     if (selPts.length !== 1) { return }
 
-    const { elem } = path
+    path.storeD()
+    this.#openOrClose(selPts[0] ?? 0)
+    if (path.elem.getAttribute('d') !== path.last_d) { path.endChanges('Open or close sub-path') }
+  }
 
-    const index = selPts[0] ?? 0
+  /** Closes the sub-path with this point, or opens it there. */
+  #openOrClose (index: number): void {
+    const { elem } = path
 
     let openPt: number | false | null = null
     let startItem: PathSeg | null = null
@@ -1013,51 +1082,18 @@ class PathActions {
       return
     }
 
-    let lastM: number | undefined; let zSeg: number | undefined
+    // It opens in front of this point, which becomes its start: the side that leads there goes, and what came
+    // before that side comes at the end. All in one go, as data without their start are no path.
+    const data = getPathData(elem)
+    const start = data.slice(0, index).map(({ type }) => type).lastIndexOf('M')
+    const end = data.findIndex(({ type }, i) => i > index && type === 'Z')
+    const { x, y } = seg.item
+    for (const i of [start + 1, index + 1]) { data[i] = writeOut(data, i) }
+    data.splice(start, end - start + 1,
+      { type: 'M', values: [x ?? 0, y ?? 0] }, ...data.slice(index + 1, end), ...data.slice(start + 1, index))
+    setPathData(elem, data)
 
-    let ocData = getPathData(elem)
-    for (let i = 0; i < ocData.length; i++) {
-      const cmd = ocData[i]
-      if (!cmd) continue
-      const item = toPathSeg(cmd)
-
-      if (item.pathSegType === SEG_TYPE.MOVETO) {
-        lastM = i
-      } else if (i === index) {
-        if (lastM !== undefined) {
-          ocData.splice(lastM, 1)
-          setPathData(elem, ocData)
-          ocData = getPathData(elem)
-          // Adjust indices after removal
-          i--
-        }
-      } else if (item.pathSegType === SEG_TYPE.CLOSEPATH && index < i) {
-        zSeg = i - 1
-        ocData.splice(i, 1)
-        setPathData(elem, ocData)
-        break
-      }
-    }
-
-    if (lastM === undefined) return
-
-    let num = (index - lastM) - 1
-
-    ocData = getPathData(elem)
-    while (num--) {
-      const moveCmd = ocData[lastM]
-      if (moveCmd) {
-        ocData.splice(zSeg!, 0, { ...moveCmd })
-      }
-    }
-    setPathData(elem, ocData)
-
-    ocData = getPathData(elem)
-    const ptCmd = ocData[lastM] ? toPathSeg(ocData[lastM]!) : null
-
-    svgCanvas.replacePathSeg(2, lastM, [ptCmd?.x ?? 0, ptCmd?.y ?? 0])
-
-    path.init().selectPt(0)
+    path.init().selectPt(start)
   }
 
   deletePathNode (): void {
@@ -1204,18 +1240,17 @@ class PathActions {
   }
 
   /**
-   * Complete the in-progress path open (NOT closed). Requires the drawn
-   * path to have at least 2 segments; no-op otherwise.
+   * Complete the in-progress path open (NOT closed), as an undo step, and open its points. Requires
+   * the drawn path to have at least 2 segments; no-op otherwise.
    */
   finishPath (): void {
     const drawnPath = svgCanvas.getDrawnPath()
     if (!drawnPath) return
     if (getPathDataReadonly(drawnPath).length < 2) return
-    const stretchy = getElement('path_stretch_line')
-    if (stretchy) stretchy.remove()
-    svgCanvas.setDrawnPath(null)
-    svgCanvas.setStarted(false)
-    this.toEditMode(drawnPath)
+    const elem = this.#subpath ? path.elem : drawnPath
+    this.#liftPen()
+    this.#recordDrawn(drawnPath)
+    this.toEditMode(elem)
   }
 
   /**

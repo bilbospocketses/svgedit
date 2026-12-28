@@ -15,7 +15,6 @@ import {
 } from '../common/browser.js'
 import { error } from '../common/logger.js'
 import { readUrlIds } from './used-ids.js'
-import { isValueTyped } from './blur-event.js'
 import { moveElement } from './selected-elem.js'
 
 import type { ISvgCanvas } from './svgcanvas-types.js'
@@ -61,16 +60,7 @@ export const getUndoManager = (): InstanceType<typeof UndoManager> => {
     noUndoStep (): void { svgCanvas.runExtensions?.({ action: 'noUndoStep' }) },
     takeOpening: draw.takeOpening,
     returnOpening: draw.returnOpening,
-    beforeHistoryMove (): void {
-      // The step clears the selection, and that makes a step of what is being typed into a field. Do it now:
-      // in the middle of an undo the new step would push out the one that is undone.
-      if (isValueTyped(svgCanvas)) { svgCanvas.clearSelection() }
-      if (!svgCanvas.getCurrentGroup?.()) { return }
-      // The step can take the group away that is being edited, and what is drawn later would go with it.
-      // First the pen: the path being drawn is in that group.
-      svgCanvas.pathActions.clear(true)
-      draw.leaveContext()
-    },
+    beforeHistoryMove: () => svgCanvas.endOpenActions?.(),
     handleHistoryChange (): void {
       // The step can have taken the open group out of the drawing, and what is drawn next would go with it.
       const group = svgCanvas.getCurrentGroup?.()

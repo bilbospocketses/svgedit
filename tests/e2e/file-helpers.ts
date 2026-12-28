@@ -113,6 +113,26 @@ export async function pickFile (page: Page, way: Way, name: string, text: string
   await (await chooser).setFiles({ name, mimeType: 'image/svg+xml', buffer: Buffer.from(text) })
 }
 
+/** Imports a drawing with one circle, and waits until the editor is done with it. */
+export async function importCircle (page: Page) {
+  const chooser = page.waitForEvent('filechooser')
+  await clickMenu(page, 'tool_import')
+  const files = await chooser
+  await page.evaluate(() => {
+    const status = document.getElementById('se-status-dialog')!
+    const w = window as unknown as { imported: Promise<void> }
+    w.imported = new Promise((resolve) => {
+      new MutationObserver(() => { if (status.getAttribute('close') === 'true') resolve() }).observe(status, { attributes: true })
+    })
+  })
+  await files.setFiles({
+    name: 'circle.svg',
+    mimeType: 'image/svg+xml',
+    buffer: Buffer.from('<svg xmlns="http://www.w3.org/2000/svg" width="50" height="50"><circle cx="25" cy="25" r="20"/></svg>')
+  })
+  await page.evaluate(() => (window as unknown as { imported: Promise<void> }).imported)
+}
+
 export const title = (page: Page) => page.locator('#title_panel > p')
 
 /** Opens a file in an editor without unsaved work, so that nothing is asked first. */

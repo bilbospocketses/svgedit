@@ -34,10 +34,14 @@ class LeftPanel {
   updateLeftPanel (button: string): boolean {
     const btnEl = $id(button) as SeButtonElement | null
     if (btnEl?.disabled) return false
+    // What is still open, as the points of a path, ends with the select tool. So that comes first, and not
+    // when the button of the new tool is pressed already.
+    if (button !== 'tool_select') this.clickSelect()
     // remove the pressed state on other(s) button(s)
-    $qa('#tools_left *[pressed]').forEach((b: Element) => {
-      ;(b as SeButtonElement).pressed = false
-    })
+    for (const b of $qa('#tools_left *') as SeButtonElement[]) {
+      // Not by the attribute: it comes later than the property.
+      if (b.pressed) b.pressed = false
+    }
     // pressed state for the clicked button
     if (btnEl) btnEl.pressed = true
     return true

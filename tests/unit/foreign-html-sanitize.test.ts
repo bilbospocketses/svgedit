@@ -99,7 +99,9 @@ describe('sanitizeForeignHtml — links', () => {
   it('strips javascript:/data:/mailto: hrefs (keeps the link text)', () => {
     root.innerHTML = '<a href="javascript:alert(1)">a</a><a href="mailto:x@y.z">b</a>'
     sanitize.sanitizeSvg(root)
-    for (const a of root.querySelectorAll('a')) {
+    const links = root.querySelectorAll('a')
+    expect(links).toHaveLength(2)
+    for (const a of links) {
       expect(a.hasAttribute('href')).toBe(false)
     }
     expect(root.textContent).toContain('a')

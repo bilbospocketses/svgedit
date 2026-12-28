@@ -11,6 +11,7 @@ import { LitElement, html, svg, css, nothing } from 'lit'
 import { customElement, property, state } from 'lit/decorators.js'
 import SvgCanvas from '@svgedit/svgcanvas'
 import type Paint from '@svgedit/svgcanvas/core/paint.js'
+import { readTyped } from '@svgedit/svgcanvas/core/units.js'
 import { invertHex, intToHex, clamp, type ColorModel } from './ColorModel.js'
 import {
   isSameTransform, parseFraction, readProperty, replaceStops, toHexColor, writeProperty
@@ -626,7 +627,7 @@ export class SeGradientEditor extends LitElement {
 
   private _onCoordInput = (e: Event, key: string): void => {
     const input = e.target as HTMLInputElement
-    const val = parseFloat(input.value)
+    const val = readTyped(input.value)
     if (isNaN(val)) {
       const currentVal = (this._coords as Record<string, number>)[key]
       input.value = currentVal !== undefined ? String(currentVal) : '0'

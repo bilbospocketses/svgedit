@@ -2,6 +2,7 @@ import { LitElement, html, css } from 'lit'
 import { customElement, property, state } from 'lit/decorators.js'
 import { map } from 'lit/directives/map.js'
 import { classMap } from 'lit/directives/class-map.js'
+import { readStep } from '@svgedit/svgcanvas/core/units.js'
 
 /**
  * @class SeEditPrefsDialog
@@ -209,7 +210,7 @@ export class SeEditPrefsDialog extends LitElement {
 
   attributeChangedCallback (name: string, oldValue: string | null, newValue: string | null): void {
     super.attributeChangedCallback(name, oldValue, newValue)
-    if (oldValue === newValue) return
+    // Also when it is the same as before: the field can have a canceled entry.
     switch (name) {
       case 'lang':
         this._lang = newValue ?? 'en'
@@ -287,6 +288,13 @@ export class SeEditPrefsDialog extends LitElement {
     this._selectedBg = color
   }
 
+  /** What is no step leaves the old one, and the field shows the one that counts. */
+  private _onStepChange = (e: Event): void => {
+    const input = e.target as HTMLInputElement
+    this._gridSnappingStep = String(readStep(input.value, Number(this._gridSnappingStep)))
+    input.value = this._gridSnappingStep
+  }
+
   private _onSave = (): void => {
     const closeEvent = new CustomEvent('change', {
       detail: {
@@ -296,6 +304,7 @@ export class SeEditPrefsDialog extends LitElement {
         bgurl: this._bgUrl,
         gridsnappingon: this._gridSnappingOn,
         gridsnappingstep: this._gridSnappingStep,
+        gridcolor: this._gridColor,
         showrulers: this._showRulers,
         baseunit: this._baseUnit
       }
@@ -392,7 +401,7 @@ export class SeEditPrefsDialog extends LitElement {
               </label>
               <label for="grid_snapping_step">
                 <span id="svginfo_snap_step">${this._labelSnapStep}</span>
-                <input type="text" id="grid_snapping_step" size="3" .value=${this._gridSnappingStep} @change=${(e: Event) => { this._gridSnappingStep = (e.target as HTMLInputElement).value }} />
+                <input type="text" id="grid_snapping_step" size="3" .value=${this._gridSnappingStep} @change=${this._onStepChange} />
               </label>
               <label>
                 <span id="svginfo_grid_color">${this._labelGridColor}</span>

@@ -7,6 +7,138 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed (moving the view, pasting and undo while you work on a path -- 2026-12-28)
+
+- Moving the view with the middle mouse button, or with Space and the mouse, leaves alone what you have
+  begun: you draw on with the same path, sub-path or connector line. All points of the path used to
+  be thrown away. Pressing Space alone did that too, and it could pick another tool.
+- A text that you edit stays open when you move the view with the middle mouse button.
+- What you paste or import while you draw a path stays, whether you then close the path or pick another
+  tool. It used to vanish, and the unfinished path stayed half transparent, with no undo for it.
+- A layer that you delete while you draw a path in it comes back with Undo as it was. The unfinished
+  path used to come back with it, without an undo step.
+- Undo of "Reorient path" also brings back the colors of a path with a gradient. They used to stay
+  turned, also in the saved file.
+- The first click on a point of a path that you have just drawn makes no undo step, so you can still
+  redo.
+
+### Fixed (keys in a dialog while a path is drawn -- 2026-12-27)
+
+- Escape or Enter in a dialog leaves the path alone that you are still drawing. Escape in the source
+  editor or in the question of New used to throw the path away, and the dialog stayed open. Enter in
+  the source editor used to finish the path, and made no new line.
+
+### Fixed (Escape on a question -- 2026-12-27)
+
+- Escape always means Cancel when the editor asks before it clears or replaces your drawing. After
+  Tab had moved past the last button, Escape used to count as OK, and New cleared the drawing.
+
+### Fixed (the drawing that the browser keeps -- 2026-12-27)
+
+- With the editor open in two tabs, closing the one that you did not touch no longer puts its old
+  drawing over the newer one from the other tab.
+
+### Fixed (numbers typed with a comma, and page sizes with a unit -- 2026-12-27)
+
+- The step of the grid can be typed with a comma, such as `2,5`. A word, an empty field or 0
+  leaves the step as it was. Such a step used to be stored, and then an arrow key or a drag wrote
+  places that are no numbers into the drawing. The same goes for `snappingStep` in the page
+  address and in `setConfig()`.
+- The document properties take a page size with a unit, such as `21cm` or `21,0cm`. The file used
+  to get a page that is no number wide. With another unit than px in the preferences, pressing OK
+  was enough for that.
+- A page size of 0, an empty one or a wrong one is refused, and the page stays as it is. So is one
+  with three digits after a comma, such as `1,000`, as it can mean a thousand or one. A size that you
+  do not touch stays the same to the last digit.
+- The zoom field and the places of a gradient take a comma too. What is no number leaves the old
+  value. The zoom used to go to 10 %, and the place to 0.
+- The preferences and the document properties show what the editor has each time they open. What you
+  typed before a Cancel used to be there again, and OK applied it.
+- OK in the preferences leaves the language and the color of the grid as they are when you do not
+  change them. The language used to go to English, and the color got lost.
+
+### Fixed (the server's own settings -- 2026-12-27)
+
+- The server keeps the port that it saved when the disk is full or the write is cut off. Its
+  settings used to be left as half a file, and it went back to port 8100 without a word.
+- When the server cannot use its settings file, its log names the file and says why. The server
+  starts as before.
+
+### Fixed (arrows in the middle of a line, and ids of connected shapes -- 2026-12-27)
+
+- Choosing an arrow for the middle of a line gives one line, as one undo step. It used to give two,
+  one on top of the other, and Undo and Redo added more of them to the drawing.
+- That line keeps its place, its dashes, its title and all else that it had, but for a fill, which a
+  line never shows. It used to jump back when you had dragged it, and it vanished when its places
+  were in percent or millimeters.
+- Choosing no arrow for the middle of a line leaves it the line that it is. It used to become one
+  with three points.
+- A line of an opened file that names an arrow for its middle stays the line that it is when you
+  edit it. It used to be replaced by another one without its dashes, and Undo and Redo added more.
+  Browsers draw no such arrow on a line with two points. Choose the arrow in the marker panel to get
+  one that is drawn.
+- A connector line stays with a shape whose id has a space, whether you type that id or the file has
+  it.
+- A connector line, and a shape that one belongs to, keep their id when you empty the id field, and
+  the field shows it again. The line used to stay behind from then on.
+- A connector line that you give another id still follows its shapes. Its id always begins with
+  `conn_`: type `flow` and it is called `conn_flow`, and the field shows that.
+
+### Fixed (Undo and Redo while something is open -- 2026-12-27)
+
+- Undo while you draw a path takes back that path and nothing else, and Redo brings it back whole. All
+  its points used to be lost for good, together with the step before.
+- Undo or Redo while you add a sub-path ends that. The next closed shape is one of its own again. It
+  used to vanish into the other path.
+- Ctrl+Z while you hold the mouse button to draw a shape or a pencil line takes back that shape. It
+  used to take back the step before, and that step was lost when you let go.
+- Undo right after you let go of a new shape takes back that shape. It used to take back the step before
+  it, for good.
+- Ctrl+Z or Ctrl+Y while you pull a point of a path makes one step of the pull. The point used to stay
+  where it was, and no undo ever took it back.
+- Undo takes away a single point, a new text without letters or a connector line that you have begun,
+  and nothing else goes with it.
+- Ctrl+Z or Ctrl+Y while you draw an HTML box or a picture opens no dialog. While you pull a frame with
+  the zoom tool, it does not zoom.
+- Redo closes a text that is open. It used to stay open, sometimes in a drawing that was no longer
+  there.
+- The first thing that you draw can be undone while you still draw it.
+- A script that empties the drawing while a shape is resized or rotated causes no error any more and
+  leaves no undo step.
+- A page around the editor that asks for the drawing or exports it while you draw a connector line or
+  a path gets it without the unfinished part, and you go on drawing. The line used to be in the text,
+  and an export as a picture ended it. Asking for the text used to throw the path away.
+- Opening the source with its key while you draw a path keeps the path: after Cancel you draw on. It
+  used to be lost. A connector line that you have begun is no longer in the source, and OK leaves
+  nothing of it in the drawing.
+- Enter ends a path as an undo step, and the path is as strong as any other shape. It used to stay
+  half transparent, and no undo took it back.
+- A sub-path that you add, and the button that opens or closes one, are undo steps too, and the
+  editor knows that the drawing has changed. Enter makes what you draw a part of the path, as the
+  click on the first point does.
+- "Add sub-path" ends when you pick another tool, change the layers or open another drawing. The next
+  closed path used to vanish into the first one.
+- Undo and Redo do nothing while a dialog is open.
+- An export as a picture or a PDF while a group is open shows the other shapes as strong as they
+  are. They used to come out faded.
+- Align leaves a connector line alone when its shape does not move. A line of an opened file that
+  lies beside its shapes used to jump, and no undo took it back.
+- Undo of a copy that you make with Alt and the mouse also puts back a connector line that the copy
+  took along.
+- A new text that a connector line of the file waits for is one undo step, and leaves nothing when
+  you type no letter.
+- "Fit to content" on a page that fits already makes no undo step at any zoom, so you can still redo.
+- A flip that leaves the picture as it is, as that of a circle, makes no undo step either.
+- The button that opens a closed path does so at every point. It used to destroy the path when any
+  point but the first was selected.
+- The size of the page in a saved file is exact at every zoom. It used to be a number such as
+  117.00000000000001 at many of them.
+- Only the button of the tool that you pick looks pressed. While the points of a path or a new text
+  were open, the button of the select tool did so as well.
+- When a script or the source dialog opens another drawing, what you are drawing or have just drawn
+  belongs to the drawing from before, and Undo brings it back. Its step used to come into the new
+  drawing, or a path that you had begun was lost.
+
 ### Changed (options in the page address -- 2026-12-27)
 
 - The options `extPath`, `forceStorage`, `lockExtensions` and `preventAllURLConfig` are read from

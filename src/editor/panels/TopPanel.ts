@@ -9,6 +9,7 @@ import {
   type PathActionsLike
 } from '../typed-events.js'
 import topPanelHTML from './TopPanel.html'
+import { isDialogOpen } from '../common/open-dialog.js'
 import { setDialogVisibility } from '../dialogs/setDialogVisibility.js'
 import { LivePreviewSession } from './LivePreviewSession.js'
 
@@ -554,19 +555,16 @@ class TopPanel {
   }
 
   clickUndo () {
-    const { undoMgr, textActions } = this.editor.svgCanvas
-    if (undoMgr.getUndoStackSize() > 0) {
-      undoMgr.undo()
-      this.editor.layersPanel.populateLayers()
-      if (this.editor.svgCanvas.getMode() === 'textedit') {
-        textActions.clear()
-      }
-    }
+    // What is in a dialog belongs to the drawing as it is now.
+    if (isDialogOpen()) { return }
+    // Also when there is no step yet: what is still open can become one.
+    this.editor.svgCanvas.undoMgr.undo()
+    this.editor.layersPanel.populateLayers()
   }
 
   clickRedo () {
     const { undoMgr } = this.editor.svgCanvas
-    if (undoMgr.getRedoStackSize() > 0) {
+    if (undoMgr.getRedoStackSize() > 0 && !isDialogOpen()) {
       undoMgr.redo()
       this.editor.layersPanel.populateLayers()
     }

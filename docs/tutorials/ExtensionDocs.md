@@ -75,3 +75,22 @@ the canvas, exposing its surfaced methods (`$id`, `$click`, `NS`,
 ## Extension events
 
 See [Events](Events.md) for the events that trigger extension callbacks.
+
+## Undo while your tool has something open
+
+Undo and Redo first end whatever is still open. Your tool gets a `mouseUp` then, as it does when the
+mouse leaves the canvas. If nothing is open after that, you need nothing more.
+
+A tool that goes on after a release, for example until a second click, also returns the handler
+`beforeHistoryMove()`. It is called before each undo and redo. End there what you have open:
+
+- finish it, and add its undo step with `svgCanvas.addCommandToHistory()`, or take its elements away;
+- call `svgCanvas.setStarted(false)`.
+
+You need not return anything. If you added a step, Undo takes back that step. If you only took elements
+away, that is all that this Undo does. Without the handler the editor goes to the select tool, and what
+your tool has drawn so far stays in the drawing.
+
+A page can ask for the drawing or export it at any time, also while your tool draws. Return the handler
+`getUnfinished()` as well: it answers with the element that is not finished yet, or with `undefined`.
+That element stays on the screen and is left out of the text and the picture.

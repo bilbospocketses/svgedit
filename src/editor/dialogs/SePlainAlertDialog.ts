@@ -107,11 +107,9 @@ export default class SePlainAlertDialog extends LitElement {
     })
   }
 
-  private _onKeydown = (e: KeyboardEvent): void => {
-    if (e.key === 'Escape') {
-      this.keyChoice = 'Cancel'
-      // Native <dialog> handles the actual close on Esc; the close event fires next.
-    }
+  /** The browser is about to close the dialog, on Esc or another way. The key itself can go past the dialog. */
+  private _onCancel = (): void => {
+    this.keyChoice = 'Cancel'
   }
 
   private _onChoiceClick = (label: string): void => {
@@ -124,7 +122,8 @@ export default class SePlainAlertDialog extends LitElement {
 
   private _onClose = (): void => {
     const dlg = this.renderRoot.querySelector('dialog')
-    const choice = dlg?.returnValue || this._choices[0] || 'Ok'
+    // Without a value no button was pressed.
+    const choice = dlg?.returnValue || (this._choices.includes('Cancel') ? 'Cancel' : this._choices[0]) || 'Ok'
     if (this._resolve) {
       this._resolve({ choice })
       this._resolve = null
@@ -137,7 +136,7 @@ export default class SePlainAlertDialog extends LitElement {
   render() {
     return html`
       <dialog
-        @keydown=${this._onKeydown}
+        @cancel=${this._onCancel}
         @close=${this._onClose}
       >
         <div id="se-content-alert">

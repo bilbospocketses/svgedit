@@ -74,7 +74,8 @@ export const init = (canvas: ISvgCanvas): void => {
 const svgCanvasToString = (): string => {
   svgCanvas.removeUnusedDefElems()
 
-  svgCanvas.pathActions.clear(true)
+  // A path that is being drawn goes on.
+  if (!svgCanvas.getDrawnPath()) { svgCanvas.pathActions.clear(true) }
 
   // Keep generator comment on top
   const childNodesElems = svgCanvas.getSvgContent().childNodes as NodeList
@@ -86,13 +87,37 @@ const svgCanvasToString = (): string => {
 
   if (svgCanvas.getCurrentGroup()) {
     // What is being typed for a shape in the group is an edit like any other, and whoever types it goes on.
-    if (isValueTyped(svgCanvas)) { return draw.withoutDisabling(writeContent) }
+    // So does whoever has begun something there.
+    if (isValueTyped(svgCanvas) || getUnfinished().length) { return draw.withoutDisabling(writeContent) }
     // Move out of in-group editing mode
     draw.leaveContext()
     svgCanvas.selectOnly([svgCanvas.getCurrentGroup()!])
   }
   return writeContent()
 }
+
+/** What the pen and the tools of extensions have begun and not finished. It is on the screen, but in no text and no picture. */
+const getUnfinished = (): Element[] =>
+  [svgCanvas.getDrawnPath(), ...svgCanvas.runExtensions({ action: 'getUnfinished' }) as (Element | undefined)[] | undefined ?? []]
+    .filter((elem): elem is Element => Boolean(elem?.isConnected))
+
+/** Runs this while nothing unfinished is in the drawing. */
+const withoutUnfinished = <T>(run: () => T): T => {
+  const putBack = getUnfinished().map((elem) => {
+    const { parentNode, nextSibling } = elem
+    elem.remove()
+    return () => parentNode?.insertBefore(elem, nextSibling)
+  })
+  try {
+    return run()
+  } finally {
+    putBack.reverse().forEach(put => put())
+  }
+}
+
+/** A copy of the drawing for a picture. An open group stays open, and what is around it is as strong as in the file. */
+const copyDrawing = (): Element =>
+  draw.withoutDisabling(() => withoutUnfinished(() => svgCanvas.getSvgContent().cloneNode(true) as Element))
 
 /** The drawing as text, as it is now. */
 const writeContent = (): string => {
@@ -115,7 +140,7 @@ const writeContent = (): string => {
       element.replaceWith(svg)
     }
   })
-  const output = svgCanvas.svgToString(svgCanvas.getSvgContent(), 0)
+  const output = withoutUnfinished(() => svgCanvas.svgToString(svgCanvas.getSvgContent(), 0))
 
   // Rewrap gsvg
   if (nakedSvgs.length) {
@@ -410,9 +435,6 @@ class SwapDrawingCommand extends history.Command {
   }
 
   #swap (): void {
-    // First, while the drawing it belongs to is still there: a path being drawn is found by its id.
-    svgCanvas.pathActions.clear(true)
-    draw.leaveContext()
     const shown = readDrawing()
     const { content, width, height } = this.#other
     shown.content.replaceWith(content)
@@ -459,11 +481,8 @@ const setSvgString = (xmlString: string, preventUndo?: boolean): boolean => {
 
     svgCanvas.prepareSvg(newDoc)
 
-    // An edit that is still going on ends in the old drawing. Later it would reach into the new one.
-    svgCanvas.finishDrag()
-    svgCanvas.pathActions.clear(true)
-    svgCanvas.textActions.clear()
-    draw.leaveContext()
+    // What is still open ends in the old drawing. Later it would reach into the new one.
+    svgCanvas.endOpenActions()
 
     // remove old svg document
     before.content.remove()
@@ -837,8 +856,8 @@ const embedImage = (src: string): Promise<string | false> => {
 
 const getIssues = (): { issues: string[]; issueCodes: string[] } => {
   const uiStrings = svgCanvas.getUIStrings()
-  // remove the selected outline before serializing
-  svgCanvas.clearSelection()
+  // remove the selected outline before serializing. A tool that has begun something could end it with that.
+  if (!getUnfinished().length) { svgCanvas.clearSelection() }
 
   const issues: string[] = []
   const issueCodes: string[] = []
@@ -914,9 +933,7 @@ const rasterExport = (
     const type = imgType === 'ICO' ? 'BMP' : imgType
     const mimeType = `image/${type.toLowerCase()}`
     const { issues, issueCodes } = getIssues()
-    const svgElement = svgCanvas.getSvgContent() as Element
-
-    const svgClone = svgElement.cloneNode(true) as Element
+    const svgClone = copyDrawing()
 
     convertImagesToBase64(svgClone)
       .then(() => {
@@ -1000,7 +1017,7 @@ const exportPDF = (
     const res = svgCanvas.getResolution() as { w: number; h: number }
     const orientation = res.w > res.h ? 'landscape' : 'portrait'
     const unit = 'pt'
-    const svgElement = svgCanvas.getSvgContent().cloneNode(true) as Element
+    const svgElement = copyDrawing()
 
     convertImagesToBase64(svgElement)
       .then(() => {

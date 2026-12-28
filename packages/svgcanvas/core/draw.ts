@@ -744,6 +744,8 @@ export const indexCurrentLayer = (): number => {
  * there. Later it would be too late, as the step of the change would take in what opening the group has done.
  */
 const finishInGroup = (): void => {
+  // What is begun already stays a part of its path. What comes next does not become one of another layer's path.
+  if (!svgCanvas.getDrawnPath()) { svgCanvas.pathActions.leaveSubPath() }
   if (!svgCanvas.getCurrentGroup()) { return }
   // First the pen: the path being drawn is in that group.
   svgCanvas.pathActions.clear(true)

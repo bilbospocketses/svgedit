@@ -222,12 +222,15 @@ describe('undo and redo of a source edit', () => {
     // Not by shapes(): a save ends the path.
     expect(svgCanvas.getDrawnPath()?.id).toBe('svg_1')
     expect(document.getElementById('path_stretch_line')).not.toBeNull()
+    const d = svgCanvas.getDrawnPath()!.getAttribute('d')
 
-    const first = ['svg_1', 'svg_2', 'svg_3']
-    for (const [step, ids] of [[undo, first], [redo, ['b']], [undo, first]] as const) {
+    // The path is finished as a step of its own, and the source edit is the step before it.
+    const [first, second, whole] = [['svg_1', 'svg_2', 'svg_3'], ['b'], ['b', 'svg_1']]
+    for (const [step, ids] of [[undo, second], [undo, first], [redo, second], [redo, whole], [undo, second], [undo, first]] as const) {
       step()
       expect.soft(shapes()).toEqual([ids, ids])
       expect(document.getElementById('path_stretch_line')).toBeNull()
+      if (ids === whole) expect(svgCanvas.getElement('svg_1')!.getAttribute('d')).toBe(d)
     }
   })
 

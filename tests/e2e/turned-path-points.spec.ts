@@ -1,6 +1,6 @@
 import { test, expect } from './fixtures.js'
 import { setSnapping, takeGrip, undoSize } from './box-helpers.js'
-import { setRotationAngle, setSvgSource, visitAndApproveStorage } from './helpers.js'
+import { drawnColor, setRotationAngle, setSvgSource, visitAndApproveStorage } from './helpers.js'
 import { distance, load, outlines, redo, select, undo, visualCenter } from './outlines.js'
 import type { Outline, Point } from './outlines.js'
 import type { Page } from '@playwright/test'
@@ -142,6 +142,56 @@ test.describe('Reorient path', () => {
         expect(await attributes(), `redo${round}`).toEqual(after)
       }
       expectAt(await outlinesOfFile(page), start, 'the file')
+    })
+  }
+
+  // A gradient goes by the box around the path, so it is turned along, as a copy with an id of its own.
+  for (const [name, colors, place, count] of [
+    ['the fill', 'fill="url(#lg)" stroke="#00ff00" stroke-width="4"', 0.12, 1],
+    ['the stroke', 'fill="#00ff00" stroke="url(#lg)" stroke-width="30"', 0.03, 1],
+    ['the fill and the stroke', 'fill="url(#lg)" stroke="url(#lg)" stroke-width="30"', 0.03, 2],
+    ['the fill, written as a style', 'style="fill:url(#lg);stroke:#00ff00;stroke-width:4"', 0.12, 1]
+  ] as const) {
+    test(`turns a gradient in ${name} along, and Undo and Redo bring back the colors too`, async ({ page }) => {
+      await setSvgSource(page, `<svg width="640" height="480" xmlns="http://www.w3.org/2000/svg">
+        <defs><linearGradient id="lg"><stop offset="0" stop-color="#ff0000"/><stop offset="1" stop-color="#0000ff"/></linearGradient></defs>
+        <g class="layer"><title>Layer 1</title><path id="t" d="M200,200L340,200L340,340L200,340Z" ${colors} transform="rotate(90 270 270)"/></g></svg>`)
+      await page.waitForFunction(() => document.getElementById('t'))
+      const file = () => page.evaluate(() => window.svgEditor.svgCanvas.getSvgString())
+      const attributes = () => page.locator('#t').evaluate(shape => Object.fromEntries([...shape.attributes].map(({ name, value }) => [name, value])))
+      /** The colors near the upper edge and near the lower one. */
+      const colorsNow = async () => {
+        await page.evaluate(() => { window.svgEditor.svgCanvas.clearSelection() })
+        return [await drawnColor(page, '#t', 0.5, place), await drawnColor(page, '#t', 0.5, 1 - place)]
+      }
+      const [before, old, colorsBefore, steps] = [await file(), await attributes(), await colorsNow(), await undoSize(page)]
+      expect(colorsBefore[0]![0], 'red at the top').toBeGreaterThan(200)
+      expect(colorsBefore[1]![2], 'blue at the bottom').toBeGreaterThan(200)
+      await select(page)
+      await page.locator('#tool_reorient').click()
+      const now = await attributes()
+      expect(now.transform, 'the transform').toBeUndefined()
+      expect([now.fill, now.stroke], 'a gradient of its own').not.toEqual([old.fill, old.stroke])
+      expect(await colorsNow(), 'the colors stay where they were').toEqual(colorsBefore)
+      expect(await undoSize(page), 'one step').toBe(steps + 1)
+
+      // First without a save in between, which takes the gradients away that nothing uses.
+      await undo(page)
+      expect(await attributes(), 'Undo').toEqual(old)
+      expect(await colorsNow(), 'the colors after Undo').toEqual(colorsBefore)
+      await redo(page)
+      expect(await attributes(), 'Redo').toEqual(now)
+      expect(await colorsNow(), 'the colors after Redo').toEqual(colorsBefore)
+      const after = await file()
+      expect(after.match(/<linearGradient /g), 'the gradients in the file').toHaveLength(count)
+      for (const round of ['', ' again']) {
+        await undo(page)
+        expect(await file(), `the file after Undo${round}`).toBe(before)
+        expect(await colorsNow(), `the colors after Undo${round}`).toEqual(colorsBefore)
+        await redo(page)
+        expect(await file(), `the file after Redo${round}`).toBe(after)
+        expect(await colorsNow(), `the colors after Redo${round}`).toEqual(colorsBefore)
+      }
     })
   }
 })

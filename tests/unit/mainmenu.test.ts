@@ -7,7 +7,7 @@ vi.mock('@svgedit/svgcanvas', () => ({
     $id: (id: string) => document.getElementById(id),
     $click: (el: HTMLElement | null, fn: EventListener) => el?.addEventListener('click', fn),
     convertUnit: (val: number) => Number(val),
-    isValidUnit: (_attr: string, val: string) => val !== 'bad'
+    readLength: (_attr: string, val: string) => Number(val)
   }
 }))
 

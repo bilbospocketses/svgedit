@@ -30,6 +30,7 @@ import { getUsedIds } from './core/used-ids.js'
 import { init as selectionInit } from './core/selection.js'
 import { init as textActionsInit, textActionsMethod } from './core/text-actions.js'
 import { init as eventInit } from './core/event.js'
+import { endOpenActions } from './core/open-actions.js'
 import {
   init as jsonInit,
   getJsonFromSvgElements,
@@ -81,7 +82,7 @@ import {
   hasMatrixTransform,
   transformListToTransform
 } from './core/math.js'
-import { convertToNum, init as unitsInit, getTypeMap, isValidUnit, convertUnit } from './core/units.js'
+import { convertToNum, init as unitsInit, getTypeMap, isValidUnit, convertUnit, readLength, readStep } from './core/units.js'
 import { init as svgInit } from './core/svg-exec.js'
 import { remapElement, init as coordsInit } from './core/coords.js'
 import {
@@ -185,6 +186,8 @@ class SvgCanvas implements ISvgCanvas {
   nextParameter?: any
   // spaceKey is set by the editor (editorInit.ts) key handlers
   declare spaceKey: boolean
+  // The button that moves the view, set by the editor too, and only while it is held
+  declare viewButton: number | undefined
   // canvas is a self-reference set via setCanvas('canvas', this)
   declare canvas: ISvgCanvas
 
@@ -246,6 +249,8 @@ class SvgCanvas implements ISvgCanvas {
   declare windowMouseDownEvent: (evt: MouseEvent) => void
   declare windowMouseUpEvent: (evt: MouseEvent) => void
   declare finishDrag: () => void
+  declare letGo: () => void
+  declare finishNewElements: () => void
   declare DOMMouseScrollEvent: (e: WheelEvent) => void
   declare dragStartTransforms?: Map<Element, string>
   declare addedNew?: boolean
@@ -396,6 +401,7 @@ class SvgCanvas implements ISvgCanvas {
   static getTypeMap: typeof getTypeMap
   static convertToNum: typeof convertToNum
   static isValidUnit: typeof isValidUnit
+  static readLength: typeof readLength
   static convertUnit: typeof convertUnit
 
   /** Initialize the canvas inside container; config merges with defaults (dimensions, fill, stroke, etc.) */
@@ -448,10 +454,13 @@ class SvgCanvas implements ISvgCanvas {
     this.curConfig = {
       show_outside_canvas: true,
       selectNew: true,
-      dimensions: [640, 480]
+      dimensions: [640, 480],
+      snappingStep: 10
     }
     if (config) {
+      const { snappingStep } = this.curConfig
       this.curConfig = SvgCanvas.mergeDeep(this.curConfig as Record<string, unknown>, config as Record<string, unknown>) as Record<string, any>
+      this.curConfig.snappingStep = readStep(this.curConfig.snappingStep as string | number, snappingStep as number)
     }
     this.lastGoodImgUrl = `${this.curConfig.imgPath}/logo.svg`
     const { dimensions } = this.curConfig
@@ -1158,6 +1167,7 @@ class SvgCanvas implements ISvgCanvas {
     // The editor sets the mode that is on already whenever a press selects a shape.
     if (name !== this.currentMode) { this.finishDrag() }
     this.pathActions.clear(true)
+    this.pathActions.leaveSubPath()
     this.textActions.clear()
     this.curProperties =
       (this.selectedElements[0] as Element | undefined)?.nodeName === 'text'
@@ -1169,14 +1179,24 @@ class SvgCanvas implements ISvgCanvas {
   }
 
   /**
+   * Ends everything that is still open: what is whole becomes an undo step, and what is not goes. Undo and
+   * Redo begin with this.
+   * @function module:svgcanvas.SvgCanvas#endOpenActions
+   * @returns Whether something was thrown away, and nothing became a step
+   */
+  endOpenActions (): boolean {
+    return endOpenActions(this)
+  }
+
+  /**
    * Clears the current document. This is not an undoable action.
    * @function module:svgcanvas.SvgCanvas#clear
    * @fires module:svgcanvas.SvgCanvas#event:beforeClear|afterClear
    */
   clear (): void {
     this.call('beforeClear')
-    this.pathActions.clear()
-    this.leaveContext()
+    // First, while the shapes are still there. What becomes a step here goes with all the others below.
+    this.endOpenActions()
     this.clearSelection()
     this.clearSvgContentElement()
     this.currentDrawing = new draw.Drawing(this.svgContent)
@@ -1361,7 +1381,8 @@ class SvgCanvas implements ISvgCanvas {
    * @function module:svgcanvas.SvgCanvas#setConfig
    */
   setConfig (opts: Record<string, any>): void {
-    Object.assign(this.curConfig, opts)
+    const snappingStep = readStep(opts.snappingStep as string | number, this.curConfig.snappingStep as number)
+    Object.assign(this.curConfig, opts, { snappingStep })
   }
 
   /**
@@ -1651,6 +1672,7 @@ SvgCanvas.Paint = Paint
 SvgCanvas.getTypeMap = getTypeMap
 SvgCanvas.convertToNum = convertToNum
 SvgCanvas.isValidUnit = isValidUnit
+SvgCanvas.readLength = readLength
 SvgCanvas.convertUnit = convertUnit
 
 export default SvgCanvas
