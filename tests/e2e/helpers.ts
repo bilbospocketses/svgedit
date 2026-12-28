@@ -13,6 +13,7 @@ export async function visitAndApproveStorage (page: Page) {
   // asynchronously, after the editor reports ready. Wait for it to open instead of
   // probing for it, so a slow load cannot leave it open over the editor.
   await expect(page.locator('se-storage-dialog')).toHaveAttribute('dialog', 'open')
+  await waitForExtensions(page)
   await dismissStorageDialog(page)
   await page.waitForSelector('#svgroot')
   await selectEnglishAndSnap(page)
@@ -94,9 +95,12 @@ export async function clickCanvas (page: Page, point: { x: number; y: number }) 
 
 export async function waitForExtensions (page: Page) {
   // Extensions load fire-and-forget after the editor reports ready; ext-grid's
-  // init() appends #canvasGrid, so its presence signals the extension batch ran
+  // init() appends #canvasGrid, so its presence signals that ext-grid's init() ran
   // (and that the shared svgEditorInstance singleton resolved).
   await page.waitForSelector('#canvasGrid', { state: 'attached' })
+  // Each comes at its own pace. Only when the last one is in does the editor listen to the keys, and it
+  // centers the view once more: before that a key does nothing, and a place on the screen can still move.
+  await page.waitForFunction(() => window.svgEditor?.extensionsAdded)
 }
 
 export async function dragOnCanvas (page: Page, start: { x: number; y: number }, end: { x: number; y: number }) {

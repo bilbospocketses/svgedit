@@ -1,7 +1,7 @@
 import { test, expect } from './fixtures.js'
 import { undoSize } from './box-helpers.js'
 import { clickOn, openDrawing, pull, type Place } from './draw-helpers.js'
-import { visitAndApproveStorage } from './helpers.js'
+import { visitAndApproveStorage, waitForExtensions } from './helpers.js'
 import type { Page } from '@playwright/test'
 
 // Many people type a comma before the decimals. What is no number at all leaves everything as it was.
@@ -61,6 +61,7 @@ const MOVES: Record<string, (page: Page, step: number) => Promise<void>> = {
 const expectStep = async (page: Page, move: (page: Page, step: number) => Promise<void>, step: number) => {
   await openDrawing(page, RECT)
   await clickOn(page, MIDDLE)
+  expect(await page.evaluate(() => window.svgEditor.svgCanvas.getSelectedElements().map(shape => shape?.id)), 'what is selected').toEqual(['t'])
   const before = await file(page)
   await move(page, step)
   const after = await file(page)
@@ -102,7 +103,7 @@ test.describe('The step of the grid', () => {
       test(`is ${step} when the page address says ${given}, for ${name}`, async ({ page }) => {
         await start(page)
         await page.goto(`/index.html?gridSnapping=true&snappingStep=${given}`)
-        await page.waitForFunction(() => window.svgEditor.svgCanvas.getSnappingStep() !== undefined && document.getElementById('tool_eyedropper'))
+        await waitForExtensions(page)
         await expectStep(page, move, step)
       })
 
@@ -122,7 +123,7 @@ test.describe('The step of the grid', () => {
     await start(page)
     await page.evaluate(() => { localStorage.setItem('svg-edit-snappingStep', 'abc') })
     await page.reload()
-    await page.waitForFunction(() => window.svgEditor.svgCanvas.getSnappingStep() !== undefined && document.getElementById('tool_eyedropper'))
+    await waitForExtensions(page)
     expect(await steps(page)).toEqual([10, 10])
   })
 })
