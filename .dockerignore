@@ -1,0 +1,40 @@
+# What `COPY . .` in the Dockerfile must not send. Anything a build makes is made again inside.
+.git
+.github
+**/node_modules
+**/dist
+out
+**/*.tsbuildinfo
+coverage
+test-results
+*.log
+
+# Secrets, in any folder
+**/.env
+**/.env.*
+**/*.pem
+**/*.key
+
+# Runtime state and local tools
+.svgedit-data
+.claude
+.superpowers
+.vs
+.vscode
+.idea
+
+# Not part of the web app
+_reference
+badges
+docs
+launcher
+vendor
+*.md
+!THIRD-PARTY-NOTICES.md
+docker-images.json
+Dockerfile
+.dockerignore
+
+# The build stops without this one test page. The Dockerfile removes the copy the build makes.
+tests
+!tests/e2e/fixtures/embed-host.html

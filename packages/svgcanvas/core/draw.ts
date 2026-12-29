@@ -10,6 +10,8 @@ import HistoryRecordingService from './historyrecording.js'
 
 import { NS } from './namespaces.js'
 import { toXml, getElement } from './utilities.js'
+import { pushTransformsAround } from './selected-elem.js'
+import type { Command } from './history.js'
 import { copyElem as utilCopyElem } from './copy-elem.js'
 import { getParentsUntil } from '../common/util.js'
 import { warn } from '../common/logger.js'
@@ -27,6 +29,8 @@ const RandomizeModes = {
 let randIds: number = RandomizeModes.LET_DOCUMENT_DECIDE
 // Array with current disabled elements (for in-group editing)
 let disabledElems: Element[] = []
+// What opening the group has done to the transforms in it, until the first edit takes it into its undo step
+let opening: Command | null = null
 
 /**
  * Get a HistoryRecordingService.
@@ -218,9 +222,9 @@ export class Drawing {
       this.obj_num++
     }
 
-    // Ensure the ID does not exist.
+    // Ensure the ID does not exist, nor belongs to a def that undo or paste can bring back.
     let id = this.getId()
-    while (this.#getElem(id)) {
+    while (svgCanvas?.removedIds?.has(id) || this.#getElem(id)) {
       if (restoreOldObjNum) {
         this.obj_num = oldObjNum
         restoreOldObjNum = false
@@ -374,15 +378,15 @@ export class Drawing {
   }
 
   /**
-   * Merge the current layer into the one immediately below it in the drawing order.
+   * Merge the current layer into the one immediately below it in the drawing order. Not into the element
+   * before it: that can be a `<defs>` or a title.
    */
   mergeLayer (hrService: HistoryRecordingService): void {
-    if (!this.current_layer) return
+    const index = this.indexCurrentLayer()
+    const lowerLayer = this.all_layers[index - 1]
+    if (!this.current_layer || !lowerLayer) return
     const currentGroup = this.current_layer.getGroup()
-    const prevGroup = currentGroup.previousElementSibling
-    if (!prevGroup) {
-      return
-    }
+    const prevGroup = lowerLayer.getGroup()
 
     hrService.startBatchCommand('Merge Layer')
 
@@ -404,13 +408,11 @@ export class Drawing {
     // Remove current layer's group
     this.current_layer.removeGroup()
     // Remove the current layer and set the previous layer as the new current layer
-    const index = this.indexCurrentLayer()
-    if (index > 0) {
-      const name = this.current_layer.getName()
-      this.current_layer = this.all_layers[index - 1] ?? null
-      this.all_layers.splice(index, 1)
-      delete this.layer_map[name]
-    }
+    const name = this.current_layer.getName()
+    this.current_layer = lowerLayer
+    this.current_layer.activate()
+    this.all_layers.splice(index, 1)
+    delete this.layer_map[name]
 
     hrService.endBatchCommand()
   }
@@ -737,12 +739,28 @@ export const indexCurrentLayer = (): number => {
 }
 
 /**
+ * Ends the path and the text that are still open, and leaves the open group. Each change of the layers starts
+ * with this: the group can go with its layer, or another layer becomes current, and what is drawn next belongs
+ * there. Later it would be too late, as the step of the change would take in what opening the group has done.
+ */
+const finishInGroup = (): void => {
+  // What is begun already stays a part of its path. What comes next does not become one of another layer's path.
+  if (!svgCanvas.getDrawnPath()) { svgCanvas.pathActions.leaveSubPath() }
+  if (!svgCanvas.getCurrentGroup()) { return }
+  // First the pen: the path being drawn is in that group.
+  svgCanvas.pathActions.clear(true)
+  svgCanvas.textActions.clear()
+  leaveContext()
+}
+
+/**
  * Creates a new top-level layer in the drawing with the given name, sets the current layer
  * to it, and then clears the selection. This function then calls the 'changed' handler.
  * This is an undoable action.
  * @function module:draw.createLayer
  */
 export const createLayer = (name: string, hrService?: HistoryRecordingService): void => {
+  finishInGroup()
   const newLayer = svgCanvas
     .getCurrentDrawing()
     .createLayer(name, historyRecordingService(hrService))
@@ -757,6 +775,7 @@ export const createLayer = (name: string, hrService?: HistoryRecordingService): 
  * @param name - The given name. If the layer name exists, a new name will be generated.
  */
 export const cloneLayer = (name: string, hrService?: HistoryRecordingService): void => {
+  finishInGroup()
   // Clone the current layer and make the cloned layer the new current layer
   const newLayer = svgCanvas
     .getCurrentDrawing()
@@ -767,7 +786,6 @@ export const cloneLayer = (name: string, hrService?: HistoryRecordingService): v
   }
 
   svgCanvas.clearSelection()
-  leaveContext()
   svgCanvas.call('changed', [newLayer])
 }
 
@@ -777,6 +795,7 @@ export const cloneLayer = (name: string, hrService?: HistoryRecordingService): v
  * @returns `true` if an old layer group was found to delete
  */
 export const deleteCurrentLayer = (): boolean => {
+  finishInGroup()
   const { BatchCommand, RemoveElementCommand } = svgCanvas.history
   const currentLayer = svgCanvas.getCurrentDrawing().getCurrentLayer()
   if (!currentLayer) {
@@ -807,6 +826,7 @@ export const deleteCurrentLayer = (): boolean => {
  * @returns true if the current layer was switched, otherwise false
  */
 export const setCurrentLayer = (name: string): boolean => {
+  finishInGroup()
   const result = svgCanvas.getCurrentDrawing().setCurrentLayer(toXml(name))
   if (result) {
     svgCanvas.clearSelection()
@@ -823,9 +843,11 @@ export const setCurrentLayer = (name: string): boolean => {
  * @returns Whether the rename succeeded
  */
 export const renameCurrentLayer = (newName: string): boolean => {
+  finishInGroup()
   const drawing = svgCanvas.getCurrentDrawing()
   const layer = drawing.getCurrentLayer()
-  if (layer) {
+  // The name it has changes nothing, so it is no step either.
+  if (layer && toXml(newName) !== drawing.getCurrentLayerName()) {
     const result = drawing.setCurrentLayerName(
       newName,
       historyRecordingService()
@@ -845,6 +867,7 @@ export const renameCurrentLayer = (newName: string): boolean => {
  * @returns `true` if the current layer position was changed, `false` otherwise.
  */
 export const setCurrentLayerPosition = (newPos: number): boolean => {
+  finishInGroup()
   const { MoveElementCommand } = svgCanvas.history
   const drawing = svgCanvas.getCurrentDrawing()
   const result = drawing.setCurrentLayerPosition(newPos)
@@ -870,6 +893,10 @@ export const setLayerVisibility = (layerName: string, bVisible: boolean): boolea
   const { ChangeElementCommand } = svgCanvas.history
   const drawing = svgCanvas.getCurrentDrawing()
   const layerGroup = drawing.getLayerByName(layerName)
+  // What the pen has drawn in this layer, or in the group that is left now, stays, as a step of its own.
+  const drawnPath = svgCanvas.getDrawnPath()
+  if (drawnPath && (layerGroup?.contains(drawnPath) || svgCanvas.getCurrentGroup())) { svgCanvas.pathActions.end() }
+  finishInGroup()
   if (!layerGroup) {
     warn('setLayerVisibility: layer not found', layerName, 'draw')
     return false
@@ -936,9 +963,11 @@ export const moveSelectedToLayer = (layerName: string): boolean => {
  * @function module:draw.mergeLayer
  */
 export const mergeLayer = (hrService?: HistoryRecordingService): void => {
+  // Nothing at all happens to the lowest layer.
+  if (indexCurrentLayer() < 1) { return }
+  finishInGroup()
   svgCanvas.getCurrentDrawing().mergeLayer(historyRecordingService(hrService))
   svgCanvas.clearSelection()
-  leaveContext()
   svgCanvas.changeSvgContent()
 }
 
@@ -946,12 +975,79 @@ export const mergeLayer = (hrService?: HistoryRecordingService): void => {
  * @function module:draw.mergeAllLayers
  */
 export const mergeAllLayers = (hrService?: HistoryRecordingService): void => {
+  finishInGroup()
   svgCanvas
     .getCurrentDrawing()
     .mergeAllLayers(historyRecordingService(hrService))
   svgCanvas.clearSelection()
-  leaveContext()
   svgCanvas.changeSvgContent()
+}
+
+/**
+ * Hands over what opening the group has done, for the undo step that needs it done.
+ * @function module:draw.takeOpening
+ */
+export const takeOpening = (): Command | null => {
+  const taken = opening
+  opening = null
+  return taken
+}
+
+/**
+ * Takes back what `takeOpening` has handed over, as the undo step is gone.
+ * @function module:draw.returnOpening
+ */
+export const returnOpening = (returned: Command): void => {
+  if (svgCanvas.getCurrentGroup() && !opening) {
+    opening = returned
+  } else {
+    returned.unapply(null)
+  }
+}
+
+/** Shows the elements around the open group weaker, and keeps the mouse off them. */
+const disable = (elements: Element[]): void => {
+  const dataStorage = svgCanvas.getDataStorage()
+  elements.forEach(function (curthis: Element) {
+    // Store the original's opacity
+    const origOpacity = curthis.getAttribute('opacity')
+    dataStorage.put(curthis, 'orig_opac', origOpacity)
+    const parsedOpacity = Number.parseFloat(origOpacity ?? '')
+    const opac = Number.isFinite(parsedOpacity) ? parsedOpacity : 1
+    curthis.setAttribute('opacity', String(opac * 0.33))
+    curthis.setAttribute('style', 'pointer-events: none')
+    disabledElems.push(curthis)
+  })
+}
+
+/** Gives them back what they had. */
+const enable = (): void => {
+  const dataStorage = svgCanvas.getDataStorage()
+  for (const elem of disabledElems) {
+    const orig = dataStorage.get(elem, 'orig_opac')
+    if (orig === null || orig === undefined) {
+      elem.removeAttribute('opacity')
+    } else {
+      elem.setAttribute('opacity', String(orig))
+    }
+    elem.setAttribute('style', 'pointer-events: inherit')
+    dataStorage.remove(elem, 'orig_opac')
+  }
+  disabledElems = []
+}
+
+/**
+ * Runs this with the elements around the open group as they are in the file. The group stays open.
+ * @function module:draw.withoutDisabling
+ */
+export const withoutDisabling = <T>(run: () => T): T => {
+  const elements = disabledElems
+  enable()
+  try {
+    return run()
+  } finally {
+    disable(elements)
+  }
 }
 
 /**
@@ -960,22 +1056,16 @@ export const mergeAllLayers = (hrService?: HistoryRecordingService): void => {
  * @function module:draw.leaveContext
  */
 export const leaveContext = (): void => {
-  const len = disabledElems.length
-  const dataStorage = svgCanvas.getDataStorage()
-  if (len) {
-    for (let i = 0; i < len; i++) {
-      const elem = disabledElems[i]
-      if (!elem) continue
-      const orig = dataStorage.get(elem, 'orig_opac')
-      if (orig === null || orig === undefined) {
-        elem.removeAttribute('opacity')
-      } else {
-        elem.setAttribute('opacity', String(orig))
-      }
-      elem.setAttribute('style', 'pointer-events: inherit')
-      dataStorage.remove(elem, 'orig_opac')
-    }
-    disabledElems = []
+  if (opening) {
+    // A drag that still runs is an edit. So is a new shape that still fades in, and a path that is being drawn:
+    // as a step each keeps what opening the group has done, and stays where it is seen.
+    svgCanvas.finishDrag()
+    svgCanvas.finishNewElements()
+    if (svgCanvas.getDrawnPath()) { svgCanvas.pathActions.end() }
+    takeOpening()?.unapply(null)
+  }
+  if (disabledElems.length) {
+    enable()
     svgCanvas.clearSelection(true)
     svgCanvas.call('contextset', null)
   }
@@ -987,7 +1077,6 @@ export const leaveContext = (): void => {
  * @function module:draw.setContext
  */
 export const setContext = (elem: Element | string | null): void => {
-  const dataStorage = svgCanvas.getDataStorage()
   leaveContext()
   if (typeof elem === 'string') {
     const id = elem
@@ -1009,6 +1098,7 @@ export const setContext = (elem: Element | string | null): void => {
   }
 
   // Edit inside this group
+  opening = pushTransformsAround(elem, svgCanvas.getSvgContent())
   svgCanvas.setCurrentGroup(elem)
 
   // Disable other elements
@@ -1033,16 +1123,7 @@ export const setContext = (elem: Element | string | null): void => {
     })
   })
 
-  siblings.forEach(function (curthis: Element) {
-    // Store the original's opacity
-    const origOpacity = curthis.getAttribute('opacity')
-    dataStorage.put(curthis, 'orig_opac', origOpacity)
-    const parsedOpacity = Number.parseFloat(origOpacity ?? '')
-    const opac = Number.isFinite(parsedOpacity) ? parsedOpacity : 1
-    curthis.setAttribute('opacity', String(opac * 0.33))
-    curthis.setAttribute('style', 'pointer-events: none')
-    disabledElems.push(curthis)
-  })
+  disable(siblings)
   svgCanvas.clearSelection()
   svgCanvas.call('contextset', svgCanvas.getCurrentGroup())
 }

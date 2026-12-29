@@ -180,16 +180,10 @@ describe('draw.Drawing', function () {
   })
 
   it('Test document creation', function () {
-    let doc
-    try {
-      doc = new draw.Drawing(undefined as unknown as SVGSVGElement)
-      assert.ok(false, 'Created drawing without a valid <svg> element')
-    } catch {
-      assert.ok(true)
-    }
+    assert.throws(() => new draw.Drawing(undefined as unknown as SVGSVGElement), /initialized without a <svg> element/)
 
     try {
-      doc = new draw.Drawing(svg)
+      const doc = new draw.Drawing(svg)
       assert.ok(doc)
       assert.equal(typeof doc, typeof {})
     } catch (e) {

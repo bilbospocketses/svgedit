@@ -6,13 +6,16 @@
  */
 import * as draw from './draw.js'
 import * as hstry from './history.js'
-import { UndoManager, HistoryEventTypes, relocateRotationCenter } from './history.js'
+import { UndoManager, HistoryEventTypes, followMiddle } from './history.js'
 import {
   setHref, getStrokedBBoxDefaultVisible
 } from './utilities.js'
 import {
   isGecko
 } from '../common/browser.js'
+import { error } from '../common/logger.js'
+import { readUrlIds } from './used-ids.js'
+import { moveElement } from './selected-elem.js'
 
 import type { ISvgCanvas } from './svgcanvas-types.js'
 
@@ -41,10 +44,35 @@ const refreshLayers = (): void => {
   layer.activate()
 }
 
+/** The number of undo steps to keep. The address gives it as text. What is no whole number from 0 up means 100. */
+const readMaxHistory = (given: unknown): number => {
+  const steps = given === null || given === '' ? NaN : Number(given)
+  return Number.isInteger(steps) && steps >= 0 ? steps : 100
+}
+
 /** Create and return an UndoManager wired to the current canvas, using configured maxUndoHistory. */
 export const getUndoManager = (): InstanceType<typeof UndoManager> => {
-  const maxHistory: number = svgCanvas?.configObj?.curConfig?.maxUndoHistory ?? 100
+  const maxHistory = readMaxHistory(svgCanvas?.configObj?.curConfig?.maxUndoHistory)
   return new UndoManager({
+    beforeUndoStep (cmd: hstry.Command, step: hstry.BatchCommand): void {
+      try {
+        // The canvas makes its undo manager before it can run extensions.
+        svgCanvas.runExtensions?.({ action: 'beforeUndoStep', vars: { cmd, step } })
+      } catch (err) {
+        // The tool has made its change, so its step is stored all the same.
+        error('An extension failed before an undo step was stored', err, 'undo')
+      }
+    },
+    noUndoStep (): void { svgCanvas.runExtensions?.({ action: 'noUndoStep' }) },
+    takeOpening: draw.takeOpening,
+    returnOpening: draw.returnOpening,
+    beforeHistoryMove: () => svgCanvas.endOpenActions?.(),
+    handleHistoryChange (): void {
+      // The step can have taken the open group out of the drawing, and what is drawn next would go with it.
+      const group = svgCanvas.getCurrentGroup?.()
+      if (group && !svgCanvas.getSvgContent().contains(group)) { draw.leaveContext() }
+      svgCanvas.call('historychanged')
+    },
     /**
      * @param eventType One of the HistoryEvent types
      * @param cmd Fulfills the HistoryCommand interface
@@ -73,9 +101,12 @@ export const getUndoManager = (): InstanceType<typeof UndoManager> => {
           }
         }
         if (cmd instanceof hstry.ChangeElementCommand) {
-          // Saving drops unused gradients from <defs>, so a restored fill or stroke may have lost its own.
-          const { fill, stroke } = isApply ? cmd.newValues : cmd.oldValues
-          if (fill?.startsWith('url(') || stroke?.startsWith('url(')) svgCanvas.restoreRefElements(cmd.elem)
+          // Saving drops unused defs, so a value that refers to one may have lost it.
+          const values = Object.entries(isApply ? cmd.newValues : cmd.oldValues)
+          const isRestored = !isApply && cmd.oldNodes
+          if (isRestored || values.some(([attr, value]) => attr === '#href' || readUrlIds(String(value)).length > 0)) {
+            svgCanvas.restoreRefElements(cmd.elem)
+          }
         }
         // A text's tspans have commands of their own, but the text is what the user sees change.
         const elems = [...new Set(cmd.elements().map(elem =>
@@ -123,22 +154,24 @@ export const getUndoManager = (): InstanceType<typeof UndoManager> => {
 /**
 * Hack for Firefox bugs where text element features aren't updated or get
 * messed up. See issue 136 and issue 137.
-* This function clones the element and re-selects it.
-* @function module:svgcanvas~ffClone
+* This function takes the element out, puts it back and re-selects it. It must stay
+* the same element: the undo steps hold it.
+* @function module:svgcanvas~ffRedraw
 * @todo Test for this bug on load and add it to "support" object instead of
 * browser sniffing
-* @param elem - The (text) DOM element to clone
+* @param elem - The (text) DOM element to draw anew
 */
-export const ffClone = (elem: Element): Element => {
-  if (!isGecko()) { return elem }
-  const clone = elem.cloneNode(true)
-  elem.before(clone)
+export const ffRedraw = (elem: Element): void => {
+  if (!isGecko()) { return }
+  const { parentNode, nextSibling } = elem
   elem.remove()
+  parentNode?.insertBefore(elem, nextSibling)
   svgCanvas.selectorManager.releaseSelector(elem)
-  svgCanvas.setSelectedElements(0, clone as Element)
-  svgCanvas.selectorManager.requestSelector(clone as Element)!.showGrips(true)
-  return clone as Element
+  svgCanvas.selectorManager.requestSelector(elem)!.showGrips(true)
 }
+
+/** Whether an `x` or a `y` moves the element, as it has none of its own. */
+const isMovedByXY = ({ tagName }: Element): boolean => ['g', 'polyline', 'path'].includes(tagName)
 
 /**
 * This function makes the changes to the elements. It does not add the change
@@ -161,39 +194,45 @@ export const changeSelectedAttributeNoUndoMethod = (attr: string, newValue: stri
     return
   }
   const selectedElements: (Element | null)[] = svgCanvas.getSelectedElements()
-  const zoom: number = svgCanvas.getZoom()
   if (svgCanvas.getCurrentMode() === 'pathedit') {
     // Editing node
     svgCanvas.pathActions.moveNode(attr, Number(newValue))
   }
   elems = elems ?? selectedElements
   let i = elems.length
-  const noXYElems = ['g', 'polyline', 'path']
 
   while (i--) {
-    let elem = elems[i]
+    const elem = elems[i]
     if (!elem) { continue }
 
     // Set x,y vals on elements that don't have them
-    if ((attr === 'x' || attr === 'y') && noXYElems.includes(elem.tagName)) {
+    if ((attr === 'x' || attr === 'y') && isMovedByXY(elem)) {
       const bbox = getStrokedBBoxDefaultVisible([elem])
       if (!bbox) continue
       const diffX = attr === 'x' ? parseFloat(String(newValue)) - bbox.x : 0
       const diffY = attr === 'y' ? parseFloat(String(newValue)) - bbox.y : 0
-      svgCanvas.moveSelectedElements(diffX * zoom, diffY * zoom, true)
+      // No `changed` here: it would show the panel anew and take the field from who types in it.
+      // The caller records the change and tells of it, however many letters it takes.
+      if (diffX || diffY) {
+        svgCanvas.call('before-move')
+        moveElement(elem, diffX, diffY)
+        svgCanvas.selectorManager.requestSelector(elem)?.resize()
+        svgCanvas.call('after-move')
+      }
       continue
     }
 
     let oldval = attr === '#text' ? elem.textContent : elem.getAttribute(attr)
     if (!oldval) { oldval = '' }
     if (oldval !== String(newValue)) {
+      const follow = followMiddle(elem, [attr])
       if (attr === '#text') {
         // const oldW = utilsGetBBox(elem).width;
         elem.textContent = String(newValue)
 
         // FF bug occurs on on rotated elements
         if ((/rotate/).test(elem.getAttribute('transform') ?? '')) {
-          elem = ffClone(elem)
+          ffRedraw(elem)
         }
         // Hoped to solve the issue of moving text with text-anchor="start",
         // but this doesn't actually fix it. Hopefully on the right track, though. -Fyrd
@@ -216,13 +255,13 @@ export const changeSelectedAttributeNoUndoMethod = (attr: string, newValue: stri
         svgCanvas.textActions.toSelectMode(elem)
       }
 
-      // Use the Firefox ffClone hack for text elements with gradients or
+      // Use the Firefox ffRedraw hack for text elements with gradients or
       // where other text attributes are changed.
       if (isGecko() &&
         elem.nodeName === 'text' &&
         (/rotate/).test(elem.getAttribute('transform') ?? '') &&
         (String(newValue).startsWith('url') || (['font-size', 'font-family', 'x', 'y'].includes(attr) && elem.textContent))) {
-        elem = ffClone(elem)
+        ffRedraw(elem)
       }
       // Timeout needed for Opera & Firefox
       // codedread: it is now possible for this to be called with elements
@@ -237,10 +276,7 @@ export const changeSelectedAttributeNoUndoMethod = (attr: string, newValue: stri
           svgCanvas.selectorManager.requestSelector(currentElem)!.resize()
         }, 0)
       }
-      // Relocate the rotation center after a geometry-affecting attribute change.
-      // Shared with history.ts's ChangeElementCommand; relocateRotationCenter
-      // no-ops for non-bbox attrs (and for `transform`, which isn't bbox-affecting).
-      relocateRotationCenter(currentElem, [attr])
+      follow()
     } // if oldValue != newValue
   } // for each elem
 }
@@ -263,5 +299,7 @@ export const changeSelectedAttributeMethod = (attr: string, val: string | number
   if (!batchCmd.isEmpty()) {
     // svgCanvas.addCommandToHistory(batchCmd);
     svgCanvas.undoMgr.addCommandToHistory(batchCmd)
+    const moved = ['x', 'y'].includes(attr) ? batchCmd.elements().filter(isMovedByXY) : []
+    if (moved.length) { svgCanvas.call('changed', moved) }
   }
 }

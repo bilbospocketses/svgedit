@@ -1,7 +1,9 @@
 import { NS } from '../../packages/svgcanvas/core/namespaces.js'
 import * as utilities from '../../packages/svgcanvas/core/utilities.js'
 import * as coords from '../../packages/svgcanvas/core/coords.js'
+import * as units from '../../packages/svgcanvas/core/units.js'
 import { getPathData } from '../../packages/svgcanvas/core/path-data.js'
+import { readGeometry } from '../../packages/svgcanvas/core/recalculate.js'
 import type { ISvgCanvas } from '../../packages/svgcanvas/core/svgcanvas-types.js'
 
 type RemapChanges = Parameters<typeof coords.remapElement>[1]
@@ -435,13 +437,65 @@ describe('coords', function () {
     const match = /A\s*([-\d.]+),([-\d.]+)\s+([-\d.]+)\s+(\d+)\s+(\d+)\s+([-\d.]+),([-\d.]+)/.exec(d!)
     assert.ok(match, `Unexpected path d: ${d}`)
     const [, rx, ry, angle, largeArc, sweep, x, y] = match
-    assert.equal(Number(rx), 20)
-    assert.equal(Number(ry), 5)
-    assert.equal(Number(angle), -30)
+    assert.closeTo(Number(rx), 18.41943, 1e-4)
+    assert.closeTo(Number(ry), 5.42905, 1e-4)
+    assert.closeTo(Number(angle), -12.39565, 1e-4)
     assert.equal(Number(largeArc), 0)
     assert.equal(Number(sweep), 1)
     assert.equal(Number(x), -60)
     assert.equal(Number(y), 20)
+  })
+
+  describe('an arc under a scale', function () {
+    const matrixOf = (a: number, d: number, e = 0, f = 0): SVGMatrix =>
+      Object.assign(svg.createSVGMatrix(), { a, b: 0, c: 0, d, e, f })
+
+    /** The center and radii of the ellipse an absolute arc runs on, by the SVG specification's own steps (F.6.5). */
+    const ellipseOf = (d: string) => {
+      const [x1, y1, r1, r2, angle, large, sweep, x2, y2] = d.match(/-?[\d.]+(?:e-?\d+)?/g)!.map(Number) as
+        [number, number, number, number, number, number, number, number, number]
+      const [cos, sin] = [Math.cos(angle * Math.PI / 180), Math.sin(angle * Math.PI / 180)]
+      const x = (cos * (x1 - x2) + sin * (y1 - y2)) / 2
+      const y = (cos * (y1 - y2) - sin * (x1 - x2)) / 2
+      const reach = (x / r1) ** 2 + (y / r2) ** 2
+      const grow = Math.sqrt(Math.max(1, reach))
+      const [rx, ry] = [r1 * grow, r2 * grow]
+      const side = Math.sqrt(Math.max(0, 1 / reach * grow ** 2 - 1)) * (large === sweep ? -1 : 1)
+      const [cx, cy] = [side * rx * y / ry, -side * ry * x / rx]
+      const from = Math.atan2((y - cy) / ry, (x - cx) / rx)
+      const turn = (Math.atan2((-y - cy) / ry, (-x - cx) / rx) - from) % (2 * Math.PI)
+      const through = sweep ? (turn + 2 * Math.PI) % (2 * Math.PI) : (turn - 2 * Math.PI) % (2 * Math.PI)
+      return Array.from({ length: 401 }, (_, i) => {
+        const at = from + through * i / 400
+        const [px, py] = [cx + rx * Math.cos(at), cy + ry * Math.sin(at)]
+        return [cos * px - sin * py + (x1 + x2) / 2, sin * px + cos * py + (y1 + y2) / 2] as [number, number]
+      })
+    }
+
+    for (const [name, d, scale] of [
+      ['the arc of the test above', 'M0 0 A10 5 30 0 0 30 20', [-2, 1]],
+      ['tilted, stretched', 'M100 100 A60 20 30 0 1 200 140', [2, 1, -100]],
+      ['tilted, stretched and mirrored', 'M100 100 A60 20 30 0 1 200 140', [1, -2.5, 0, 400]],
+      ['tilted, stretched and turned over both ways', 'M100 100 A60 40 -50 1 0 150 140', [-0.5, -1.5, 90, 7]],
+      ['on its side', 'M100 100 A60 20 90 0 1 110 140', [2, 1]],
+      ['round, with a tilt', 'M100 100 A60 60 30 0 1 200 140', [0.5, 1.75]],
+      ['tilted, mirrored without a stretch', 'M100 100 A60 20 30 0 1 200 140', [-1.5, 1.5]],
+      ['upright', 'M100 100 A60 20 0 0 1 200 140', [2, -1]]
+    ] as Array<[string, string, [number, number, number?, number?]]>) {
+      it(`runs through the points the scale sends its points to: ${name}`, function () {
+        const m = matrixOf(...scale)
+        const expected = ellipseOf(d).map(([x, y]) => [m.a * x + m.e, m.d * y + m.f] as [number, number])
+        const path = document.createElementNS(NS.SVG, 'path')
+        path.setAttribute('d', d)
+        svg.append(path)
+        coords.remapElement(path, {}, m)
+        const actual = ellipseOf(path.getAttribute('d')!)
+        actual.forEach(([x, y], i) => {
+          assert.closeTo(x, expected[i]![0], 1e-6, `point ${i}`)
+          assert.closeTo(y, expected[i]![1], 1e-6, `point ${i}`)
+        })
+      })
+    }
   })
 
   // Additional tests for branch coverage
@@ -599,6 +653,135 @@ describe('coords', function () {
     // The cross-axis bug (raw x with parent's remapped y, and vice versa) gives (-50, -100).
     assert.equal(Number.parseFloat(tspan.getAttribute('x')!), -70)
     assert.equal(Number.parseFloat(tspan.getAttribute('y')!), 55)
+  })
+
+  describe('a text with tspans inside other elements', function () {
+    const MOVE = { a: 1, b: 0, c: 0, d: 1, e: 40, f: 25 }
+    const TURN = { a: 0, b: 1, c: -1, d: 0, e: 0, f: 0 }
+    /** The attributes of the element with the id `deep`, once the text around it went through a matrix. */
+    const remapDeep = (parts: string, matrix: typeof MOVE) => {
+      const text = document.createElementNS(NS.SVG, 'text')
+      text.setAttribute('x', '100')
+      text.setAttribute('y', '120')
+      text.innerHTML = parts
+      svg.append(text)
+      coords.remapElement(text, { x: 100, y: 120 }, Object.assign(svg.createSVGMatrix(), matrix))
+      const deep = text.querySelector('#deep')!
+      return Object.fromEntries([...deep.attributes].map(({ name, value }) => [name, value]))
+    }
+
+    for (const [name, parts, matrix, expected] of [
+      ['in a tspan', '<tspan x="100" y="120">1<tspan id="deep" x="100" y="170">2</tspan></tspan>', MOVE, { x: '140', y: '195' }],
+      ['in a link', '<a href="#"><tspan id="deep" x="100" y="170">2</tspan></a>', MOVE, { x: '140', y: '195' }],
+      ['in a link in a tspan', '<tspan x="1"><a href="#"><tspan id="deep" y="170">2</tspan></a></tspan>', MOVE, { y: '195' }],
+      ['in a tspan with another x, turned', '<tspan x="130">1<tspan id="deep" y="170">2</tspan></tspan>', TURN, { x: '-170', y: '130' }],
+      ['in a link, turned', '<a href="#"><tspan id="deep" y="170">2</tspan></a>', TURN, { x: '-170', y: '100' }],
+      ['with a place for each letter', '<tspan>1<tspan id="deep" x="100, 110 125" y="170 175">234</tspan></tspan>', MOVE, { x: '140 150 165', y: '195 200' }],
+      ['with a place for each letter, turned', '<tspan>1<tspan id="deep" x="100 110 125" y="170 175">234</tspan></tspan>', TURN, { x: '-170 -175 -175', y: '100 110 125' }],
+      ['on a path, which has places of its own', '<textPath href="#p"><tspan id="deep" x="10">2</tspan></textPath>', MOVE, { x: '10' }]
+    ] as Array<[string, string, typeof MOVE, Record<string, string>]>) {
+      it(`remaps a tspan ${name}`, function () {
+        const { id: _id, 'font-size': _size, ...places } = remapDeep(parts, matrix)
+        assert.deepEqual(places, expected)
+      })
+    }
+
+    it('scales the font size of a tspan inside another', function () {
+      const deep = remapDeep('<tspan font-size="20">1<tspan id="deep" font-size="10">2</tspan></tspan>', { ...MOVE, a: 1.5, d: 1.5 })
+      assert.equal(deep['font-size'], '15')
+    })
+
+    it('scales the lengths that move letters on, but not those that follow the font size', function () {
+      const parts = '<tspan>1<tspan id="deep" dx="10,-4 1.2em" dy="2ex 6px .5">234</tspan></tspan>'
+      const [grown, moved] = [{ ...MOVE, a: 1.5, d: 2 }, MOVE].map(matrix => remapDeep(parts, matrix))
+      assert.deepEqual([grown!.dx, grown!.dy], ['15,-6 1.2em', '2ex 12px 1'])
+      assert.deepEqual([moved!.dx, moved!.dy], ['10,-4 1.2em', '2ex 6px .5'])
+    })
+
+    describe('and the size and distances of the text itself', function () {
+      /** Every attribute of the text and its parts, by id, once the text went through a matrix. */
+      const remapAll = (attributes: Record<string, string>, parts: string, matrix: typeof MOVE) => {
+        const text = document.createElementNS(NS.SVG, 'text')
+        text.id = 'text'
+        for (const [attr, value] of Object.entries(attributes)) text.setAttribute(attr, value)
+        text.innerHTML = parts
+        svg.append(text)
+        coords.remapElement(text, readGeometry(text), Object.assign(svg.createSVGMatrix(), matrix))
+        return Object.fromEntries([text, ...text.querySelectorAll('[id]')].map(({ id, attributes }) =>
+          [id, Object.fromEntries([...attributes].filter(({ name }) => name !== 'id').map(({ name, value }) => [name, value]))]))
+      }
+      const LINES = '<tspan id="one" x="100">1</tspan><tspan id="two" x="100" dy="30">2</tspan><tspan id="three" x="100" dy="30">3</tspan>'
+      const GROW = { ...MOVE, a: 2, d: 2, e: 0, f: 0 }
+
+      it('keeps three lines apart when the matrix is tilted by float noise only', function () {
+        const noise = { a: 1 + 3e-8, b: 2e-8, c: -2e-8, d: 1 - 3e-8, e: 5, f: 0 }
+        assert.deepEqual(remapAll({ x: '100', y: '50', 'font-size': '20' }, LINES, noise), {
+          text: { x: '105', y: '50', 'font-size': '20' },
+          one: { x: '105' },
+          two: { x: '105', dy: '30' },
+          three: { x: '105', dy: '30' }
+        })
+      })
+
+      it('writes no font size at a mere move', function () {
+        const parts = '<tspan id="plain">1<tspan id="own" font-size="10">2</tspan></tspan><a id="link" href="#" font-size="0.5em">3</a>'
+        assert.deepEqual(remapAll({ x: '1', y: '2' }, parts, MOVE), {
+          text: { x: '41', y: '27' }, plain: {}, own: { 'font-size': '10' }, link: { href: '#', 'font-size': '0.5em' }
+        })
+      })
+
+      it('gives a new font size to the text, and to a part only when it had one', function () {
+        const parts = '<tspan id="plain">1<tspan id="own" font-size="10">2</tspan></tspan>' +
+          '<a id="link" href="#" font-size="8"><tspan id="linked">3</tspan></a>'
+        assert.deepEqual(remapAll({ x: '1', y: '2', 'font-size': '20' }, parts, GROW), {
+          text: { x: '2', y: '4', 'font-size': '40' }, plain: {}, own: { 'font-size': '20' }, link: { href: '#', 'font-size': '16' }, linked: {}
+        })
+      })
+
+      it('takes the places in units of the font from the browser, for each part its own, and percent as before', function () {
+        units.init({
+          getBaseUnit: () => 'px', getElement: () => null, getHeight: () => 600, getWidth: () => 800, getRoundDigits: () => 2
+        })
+        const text = document.createElementNS(NS.SVG, 'text')
+        text.setAttribute('x', '2em 50% 7')
+        text.setAttribute('y', '1em')
+        text.innerHTML = '<tspan id="deep" x="2em" y="3rem">1</tspan>'
+        svg.append(text)
+        const deep = text.querySelector('#deep')!
+        // What a browser says for a text of 40 px and a part of 20 px in it. This one cannot read rem there.
+        const say = (elem: Element, attr: string, values: number[]) => {
+          const baseVal = { numberOfItems: values.length, getItem: (i: number) => ({ value: values[i] }) }
+          Object.defineProperty(elem, attr, { value: { baseVal } })
+        }
+        say(text, 'x', [80, -1, 7])
+        say(text, 'y', [40])
+        say(deep, 'x', [40])
+        say(deep, 'y', [])
+        coords.remapElement(text, readGeometry(text), Object.assign(svg.createSVGMatrix(), MOVE))
+        assert.deepEqual([text, deep].map(elem => [elem.getAttribute('x'), elem.getAttribute('y')]), [['120 440 47', '65'], ['80', '3rem']])
+      })
+
+      it('scales the distances of the text itself, but not at a mere move', function () {
+        const distances = { x: '1', y: '2', 'font-size': '20', dx: '10,-4 1.2em', dy: '5' }
+        assert.deepEqual(remapAll(distances, '1', { ...GROW, d: 3 }).text, { ...distances, x: '2', y: '6', 'font-size': '40', dx: '20,-8 1.2em', dy: '15' })
+        assert.deepEqual(remapAll(distances, '1', MOVE).text, { ...distances, x: '41', y: '27' })
+      })
+    })
+
+    for (const [name, places, matrix, expected] of [
+      ['a move', { x: '100 130, 170', y: '120' }, MOVE, { x: '140 170 210', y: '145' }],
+      ['a move without a y', { x: '100 130 170' }, MOVE, { x: '140 170 210', y: '25' }],
+      ['a resize', { x: '100', y: '120 125' }, { ...MOVE, a: 2, d: 2 }, { x: '240', y: '265 275' }]
+    ] as Array<[string, Record<string, string>, typeof MOVE, Record<string, string>]>) {
+      it(`keeps the place of each letter of the text itself after ${name}`, function () {
+        const text = document.createElementNS(NS.SVG, 'text')
+        for (const [attr, value] of Object.entries(places)) text.setAttribute(attr, value)
+        text.textContent = '123'
+        svg.append(text)
+        coords.remapElement(text, readGeometry(text), Object.assign(svg.createSVGMatrix(), matrix))
+        assert.deepEqual({ x: text.getAttribute('x')!, y: text.getAttribute('y')! }, expected)
+      })
+    }
   })
 
   it('#96 mirrored-grad fallback ids are unique when getNextId is unavailable', function () {
@@ -1165,6 +1348,48 @@ describe('coords', function () {
     assert.equal(mirrored!.getAttribute('x2'), '0%')
   })
 
+  describe('a gradient that a transform or an href completes', function () {
+    /** The gradients that a rect refers to in turn, as it is mirrored by each pair of factors. */
+    const mirrorRect = (gradients: string, factors: Array<[number, number]>) => {
+      const defs = document.createElementNS(NS.SVG, 'defs')
+      defs.innerHTML = gradients
+      const [rect, other] = [document.createElementNS(NS.SVG, 'rect'), document.createElementNS(NS.SVG, 'rect')]
+      for (const elem of [rect, other]) elem.setAttribute('fill', 'url(#it)')
+      svg.append(defs, rect, other)
+      const before = defs.innerHTML
+      const mirrored = factors.map(([a, d]) => {
+        coords.remapElement(rect, { x: 0, y: 0, width: 10, height: 10 }, Object.assign(svg.createSVGMatrix(), { a, d }))
+        return utilities.getRefElem(rect.getAttribute('fill'))!
+      })
+      assert.equal(defs.innerHTML.slice(0, before.length), before, 'other shapes keep the gradient they share')
+      assert.equal(other.getAttribute('fill'), 'url(#it)')
+      return mirrored
+    }
+    const attributes = (elem: Element) =>
+      Object.fromEntries([...elem.attributes].filter(({ name }) => name !== 'id').map(({ name, value }) => [name, value]))
+
+    for (const [name, gradients, expected] of [
+      ['a transform', '<linearGradient id="it" x1="0.2" gradientTransform="rotate(45)"><stop offset="0"/></linearGradient>',
+        { x1: '0.2', gradientTransform: 'rotate(45)' }],
+      ['an href', '<radialGradient id="it" cx="0.2" href="#base"/><radialGradient id="base" cy="0.3"/>',
+        { cx: '0.2', href: '#base', gradientTransform: '' }],
+      ['an href to one with a transform', '<linearGradient id="it" href="#base"/><linearGradient id="base" gradientTransform="skewX(9)"/>',
+        { href: '#base', gradientTransform: 'skewX(9)' }],
+      ['an href to itself', '<linearGradient id="it" href="#it"/>', { href: '#it', gradientTransform: '' }]
+    ] as Array<[string, string, Record<string, string>]>) {
+      it(`gets the mirroring in front of its transform: ${name}`, function () {
+        for (const [factors, mirror] of [
+          [[-2, 1], 'matrix(-1,0,0,1,1,0)'], [[1, -0.5], 'matrix(1,0,0,-1,0,1)'], [[-1, -1], 'matrix(-1,0,0,-1,1,1)']
+        ] as Array<[[number, number], string]>) {
+          const [once, twice] = mirrorRect(gradients, [factors, factors])
+          assert.deepEqual(attributes(once!), { ...expected, gradientTransform: `${mirror} ${expected.gradientTransform}`.trim() })
+          assert.deepEqual(attributes(twice!), expected)
+          svg.replaceChildren()
+        }
+      })
+    }
+  })
+
   it('canMirrorPaint() accepts only what remapElement can mirror', function () {
     const defs = document.createElementNS(NS.SVG, 'defs')
     const add = (tag: string, id: string, attrs: Record<string, string> = {}) => {
@@ -1178,6 +1403,8 @@ describe('coords', function () {
     add('linearGradient', 'user-space', { gradientUnits: 'userSpaceOnUse' })
     add('linearGradient', 'transformed', { gradientTransform: 'rotate(45)' })
     add('linearGradient', 'inheriting', { href: '#linear' })
+    add('linearGradient', 'user-space-elsewhere', { href: '#user-space', gradientTransform: 'rotate(45)' })
+    add('linearGradient', 'loop', { href: '#loop' })
     add('pattern', 'pattern')
     const rect = document.createElementNS(NS.SVG, 'rect')
     svg.append(defs, rect)
@@ -1188,7 +1415,8 @@ describe('coords', function () {
     }
     assert.equal(accepts('#ff0000'), true)
     assert.equal(accepts('url(#linear)', 'url(#radial)'), true)
-    for (const id of ['user-space', 'transformed', 'inheriting', 'pattern']) {
+    for (const id of ['transformed', 'inheriting', 'loop']) assert.equal(accepts(`url(#${id})`), true, id)
+    for (const id of ['user-space', 'user-space-elsewhere', 'pattern']) {
       assert.equal(accepts(`url(#${id})`), false, `fill ${id}`)
       assert.equal(accepts('#ff0000', `url(#${id})`), false, `stroke ${id}`)
     }

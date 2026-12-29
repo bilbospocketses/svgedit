@@ -40,6 +40,7 @@
   --se-on-accent: #FFFFFF;
   --se-danger: var(--se-red-600);
   --se-warn: var(--se-amber-600);
+  --se-on-warn: var(--se-ink);
   --se-success: var(--se-green-600);
   --se-info: var(--se-sky-500);
   --se-icon: var(--se-grey-600);
@@ -78,6 +79,7 @@ html[data-theme="dark"] {
   --se-on-accent: #04211D;
   --se-danger: var(--se-red-400);
   --se-warn: var(--se-amber-400);
+  --se-on-warn: var(--se-ink);
   --se-success: var(--se-green-400);
   --se-info: var(--se-sky-400);
   --se-icon: var(--se-grey-300);

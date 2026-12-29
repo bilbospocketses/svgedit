@@ -5,6 +5,10 @@ svgedit options come in two kinds:
 - **Config** — settings not meant to be changed by the user through the UI.
 - **Preferences** — settings the user *can* change through the UI (Editor Options).
 
+Five config settings are in the preferences window too: `gridSnapping`, `snappingStep`,
+`gridColor`, `showRulers` and `baseUnit`. What the user chooses there is stored like a
+preference. A value from `setConfig()` or the URL wins over the stored one.
+
 Config and preferences must not share a name. The authoritative list of keys,
 defaults, and types is the in-code `Config` and `Prefs` interfaces in
 `src/editor/ConfigObj.ts`.
@@ -43,9 +47,12 @@ The same options can be set as query parameters:
 .../index.html?dimensions=300,240&canvas_expansion=5&initFill[color]=0000FF
 ```
 
+For an option that is a yes or no, the text `false` means no, for example `?showRulers=false`.
+
 If an option is set both via `setConfig()` and the URL, the `setConfig()`
-value wins. A few path-related options are disallowed via URL (but can still
-be set with `setConfig()`). URL configuration can be locked down with the
+value wins. These options are for `setConfig()` only, the URL does not set them:
+`allowedOrigins`, `extPath`, `forceStorage`, `imgPath`, `lockExtensions`,
+`preventAllURLConfig` and `userExtensions`. URL configuration can be locked down with the
 `preventAllURLConfig` and `preventURLContentLoading` config flags.
 
 ## Preloading a file

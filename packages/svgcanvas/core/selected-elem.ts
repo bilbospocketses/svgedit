@@ -19,14 +19,17 @@ import {
   getVisibleElements,
   findDefs,
   getRotationAngle,
+  getHrefElem,
   getRefElem,
-  getShownValue,
   getBBox as utilsGetBBox,
   walkTreePost,
   assignAttributes,
-  getFeGaussianBlur
+  getFeGaussianBlur,
+  getShownValue
 } from './utilities.js'
+import { readHrefIds, readUrlIds, writeUrl } from './used-ids.js'
 import {
+  anchorMatrix,
   transformPoint,
   matrixMultiply,
   transformListToTransform,
@@ -34,8 +37,7 @@ import {
   getMatrix,
   isIdentity
 } from './math.js'
-import type { XYObject } from './math.js'
-import { canMirrorPaint, remapElement } from './coords.js'
+import { canMirrorGeometry, remapElement } from './coords.js'
 import { readGeometry, recalculateDimensions } from './recalculate.js'
 import { isGecko } from '../common/browser.js'
 import { getParents } from '../common/util.js'
@@ -178,10 +180,36 @@ const moveUpDownSelected = (dir: 'Up' | 'Down'): void => {
   }
 }
 
+/** Moves one element, and returns what undo needs. It tells nobody, and adds no undo step. */
+export const moveElement = (elem: Element, dx: number, dy: number): hstry.Command | null => {
+  const existingTransform = elem.getAttribute('transform') ?? ''
+  const tlist = getTransformList(elem)
+  if (tlist) {
+    const xform = svgCanvas.getSvgRoot().createSVGTransform()
+    xform.setTranslate(dx, dy)
+    if (tlist.numberOfItems) {
+      tlist.insertItemBefore(xform, 0)
+    } else {
+      tlist.appendItem(xform)
+    }
+  }
+
+  // recalculateDimensions records the start transform as the one undo restores
+  const prevStartTransform = svgCanvas.getStartTransform()
+  svgCanvas.setStartTransform(existingTransform)
+  const cmd = recalculateDimensions(elem, true)
+  svgCanvas.setStartTransform(prevStartTransform)
+  if (cmd) { return cmd }
+  return (elem.getAttribute('transform') ?? '') === existingTransform
+    ? null
+    : new ChangeElementCommand(elem, { transform: existingTransform })
+}
+
 /**
  * Moves selected elements on the X/Y axis.
  */
 const moveSelectedElements = (dx: number | number[], dy: number | number[], undoable = true): unknown => {
+  svgCanvas.finishDrag()
   svgCanvas.call('before-move')
   const selectedElements: (Element | null)[] = svgCanvas.getSelectedElements()
   const zoom: number = svgCanvas.getZoom()
@@ -193,37 +221,10 @@ const moveSelectedElements = (dx: number | number[], dy: number | number[], undo
   const batchCmd = new BatchCommand('position')
   selectedElements.forEach((selected, i) => {
     if (selected) {
-      const existingTransform = selected.getAttribute('transform') ?? ''
-
-      const xform = svgCanvas.getSvgRoot().createSVGTransform()
-      const tlist = getTransformList(selected)
-
-      if (Array.isArray(dx)) {
-        xform.setTranslate(dx[i] ?? 0, (dy as number[])[i] ?? 0)
-      } else {
-        xform.setTranslate(dx, dy as number)
-      }
-
-      if (tlist) {
-        if (tlist.numberOfItems) {
-          tlist.insertItemBefore(xform, 0)
-        } else {
-          tlist.appendItem(xform)
-        }
-      }
-
-      // recalculateDimensions records the start transform as the one undo restores
-      const prevStartTransform = svgCanvas.getStartTransform()
-      svgCanvas.setStartTransform(existingTransform)
-      const cmd = recalculateDimensions(selected)
-      svgCanvas.setStartTransform(prevStartTransform)
-      if (cmd) {
-        batchCmd.addSubCommand(cmd)
-      } else if ((selected.getAttribute('transform') ?? '') !== existingTransform) {
-        batchCmd.addSubCommand(
-          new ChangeElementCommand(selected, { transform: existingTransform })
-        )
-      }
+      const cmd = Array.isArray(dx)
+        ? moveElement(selected, dx[i] ?? 0, (dy as number[])[i] ?? 0)
+        : moveElement(selected, dx, dy as number)
+      if (cmd) { batchCmd.addSubCommand(cmd) }
 
       svgCanvas
         .getSelectorManager()
@@ -231,12 +232,12 @@ const moveSelectedElements = (dx: number | number[], dy: number | number[], undo
         .resize()
     }
   })
+  if (undoable && !batchCmd.isEmpty()) { svgCanvas.addCommandToHistory(batchCmd) }
+  // The undo manager empties a step that it drops, as that of a connector line, which its shapes hold.
   if (!batchCmd.isEmpty()) {
-    if (undoable) {
-      svgCanvas.addCommandToHistory(batchCmd)
-    }
     svgCanvas.call('changed', selectedElements)
-    svgCanvas.call('after-move')
+    // What goes along with the elements can still become part of a batch that is no step yet.
+    svgCanvas.call('after-move', undoable ? undefined : batchCmd)
     return batchCmd
   }
   svgCanvas.call('after-move')
@@ -247,6 +248,7 @@ const moveSelectedElements = (dx: number | number[], dy: number | number[], undo
  * Create deep DOM copies (clones) of all selected elements and move them slightly.
  */
 const cloneSelectedElements = (x: number, y: number): void => {
+  svgCanvas.finishDrag()
   const selectedElements: (Element | null)[] = svgCanvas.getSelectedElements()
   const currentGroup = svgCanvas.getCurrentGroup()
   let i: number
@@ -288,7 +290,9 @@ const cloneSelectedElements = (x: number, y: number): void => {
 
   if (!batchCmd.isEmpty()) {
     svgCanvas.addToSelection(copiedElements.reverse())
-    moveSelectedElements(x, y, false)
+    // What goes along with the clones belongs to their step.
+    const move = moveSelectedElements(x, y, false)
+    if (move instanceof BatchCommand) batchCmd.addSubCommand(move)
     svgCanvas.addCommandToHistory(batchCmd)
   }
 }
@@ -562,6 +566,7 @@ const _getNormalDistances = (
  * Removes all selected elements from the DOM.
  */
 const deleteSelectedElements = (): void => {
+  svgCanvas.finishDrag()
   const selectedElements: (Element | null)[] = svgCanvas.getSelectedElements()
   const batchCmd = new BatchCommand('Delete Elements')
   const selectedCopy: Element[] = []
@@ -593,7 +598,7 @@ const deleteSelectedElements = (): void => {
 }
 
 /** The combined matrix of the groups around an element, up to the drawing itself. */
-const getParentMatrix = (elem: Element): SVGMatrix => {
+export const getParentMatrix = (elem: Element): SVGMatrix => {
   const content = svgCanvas.getSvgContent()
   let matrix: SVGMatrix = svgCanvas.getSvgRoot().createSVGMatrix()
   for (let node: Element | null = elem.parentElement; node && node !== content; node = node.parentElement) {
@@ -602,42 +607,65 @@ const getParentMatrix = (elem: Element): SVGMatrix => {
   return matrix
 }
 
-/** Shapes whose own attributes can hold their mirror image. */
-const MIRRORABLE_SHAPES = new Set(['path', 'rect', 'circle', 'ellipse', 'line', 'polygon', 'polyline'])
-
-/** Shapes that draw markers. */
-const MARKER_SHAPES = new Set(['path', 'line', 'polygon', 'polyline'])
-
-/**
- * Whether new geometry alone gives the element's mirror image. A clip path, a mask, a filter, markers
- * and the start of a dash pattern would keep the side they are on.
- */
-const canMirrorGeometry = (elem: Element): boolean => {
-  const shows = (name: string): boolean => !['', 'none'].includes(getShownValue(elem, name))
-  return MIRRORABLE_SHAPES.has(elem.tagName) && canMirrorPaint(elem) &&
-    !['clip-path', 'mask', 'filter'].some(shows) &&
-    !(MARKER_SHAPES.has(elem.tagName) && ['marker-start', 'marker-mid', 'marker-end'].some(shows)) &&
-    !(shows('stroke-dasharray') && shows('stroke'))
+/** Makes a rotation and the matrix behind it the whole transform of an element. */
+const writeTransform = (elem: Element, tlist: SVGTransformList, rotation: SVGTransform, rest: SVGMatrix): void => {
+  tlist.clear()
+  if (rotation.angle) { tlist.appendItem(rotation) }
+  if (!isIdentity(rest)) {
+    const transform = svgCanvas.getSvgRoot().createSVGTransform()
+    // A mere move is written as one, so that a later recalculation puts it into the element.
+    if (rest.a === 1 && rest.b === 0 && rest.c === 0 && rest.d === 1) {
+      transform.setTranslate(rest.e, rest.f)
+    } else {
+      transform.setMatrix(rest)
+    }
+    tlist.appendItem(transform)
+  }
+  if (!tlist.numberOfItems) { elem.removeAttribute('transform') }
 }
 
 /**
- * `matrix` with its offset replaced so that it sends `from` to `to`. Browsers may store matrix
- * values as 32-bit floats, so scale factors and offsets that close to a whole number are rounded.
+ * Rewrites a transform list as a rotation by `angle` about the middle of the drawn element, and one
+ * matrix behind it for the rest. What is drawn stays as it is.
  */
-const anchorMatrix = (matrix: SVGMatrix, from: XYObject, to: XYObject): SVGMatrix => {
-  const tidy = (value: number, noise: number): number => {
-    const whole = Math.round(value)
-    return Math.abs(value - whole) < noise ? whole : value
-  }
-  const [a, b, c, d] = [matrix.a, matrix.b, matrix.c, matrix.d].map(value => tidy(value, 1e-6)) as [number, number, number, number]
-  return Object.assign(svgCanvas.getSvgRoot().createSVGMatrix(), {
-    a,
-    b,
-    c,
-    d,
-    e: tidy(to.x - a * from.x - c * from.y, 1e-4),
-    f: tidy(to.y - b * from.x - d * from.y, 1e-4)
-  })
+export const splitOffRotation = (elem: Element, tlist: SVGTransformList, angle: number): void => {
+  const bbox = utilsGetBBox(elem)
+  if (!bbox) { return }
+  const { matrix } = transformListToTransform(tlist)
+  const center = { x: bbox.x + bbox.width / 2, y: bbox.y + bbox.height / 2 }
+  const anchor = transformPoint(center.x, center.y, matrix)
+  const rotation = svgCanvas.getSvgRoot().createSVGTransform()
+  rotation.setRotate(angle, anchor.x, anchor.y)
+  writeTransform(elem, tlist, rotation, anchorMatrix(matrixMultiply(rotation.matrix.inverse(), matrix), center, anchor))
+}
+
+/** The angle at which an element is seen that showed another one until a matrix came to stand in front of it. */
+const turnAngle = (angle: number, matrix: SVGMatrix): number => {
+  const rotation = svgCanvas.getSvgRoot().createSVGTransform()
+  rotation.setRotate(angle, 0, 0)
+  const { a, b, c, d } = matrixMultiply(matrix, rotation.matrix)
+  let turned = Math.atan2(b, a) * 180 / Math.PI
+  // A mirrored element can be read as mirrored either way: take the smaller angle.
+  if (a * d < b * c && Math.abs(turned) > 90) { turned -= 180 * Math.sign(turned) }
+  return Math.round(turned * 1e4) / 1e4
+}
+
+/**
+ * Whether a shape looks the same after a flip: a rectangle or an ellipse that is not turned, or by a right angle, a
+ * square on its corner and any circle. `matrix` leads from its own coordinates to the screen.
+ */
+const isOwnMirrorImage = (elem: Element, { width, height }: { width: number; height: number }, matrix: SVGMatrix, mirror: SVGMatrix): boolean => {
+  if (!['rect', 'circle', 'ellipse'].includes(elem.tagName) || !canMirrorGeometry(elem)) { return false }
+  // A gradient has a direction.
+  if (['fill', 'stroke'].some(paint => readUrlIds(getShownValue(elem, paint)).length)) { return false }
+  if (!(matrix.a * matrix.d - matrix.b * matrix.c)) { return false }
+  // What the flip does in the shape's own coordinates.
+  const { a, b, c, d } = matrixMultiply(matrix.inverse(), mirror, matrix)
+  const isNear = (x: number, y: number): boolean => Math.abs(x - y) < 1e-6
+  const isRegular = isNear(width / height, 1) && elem.getAttribute('rx') === elem.getAttribute('ry')
+  if (isRegular && elem.tagName !== 'rect') { return isNear(a * a + b * b, 1) && isNear(c * c + d * d, 1) && isNear(a * c + b * d, 0) }
+  return (isNear(Math.abs(a), 1) && isNear(Math.abs(d), 1) && isNear(b, 0) && isNear(c, 0)) ||
+    (isRegular && isNear(Math.abs(b), 1) && isNear(Math.abs(c), 1) && isNear(a, 0) && isNear(d, 0))
 }
 
 /**
@@ -647,7 +675,8 @@ const anchorMatrix = (matrix: SVGMatrix, from: XYObject, to: XYObject): SVGMatri
  * hold its mirror image gets new geometry and the opposite rotation, which the angle field still
  * shows. Text, images, groups and shapes with a part that would stay behind keep the mirroring in a
  * matrix after the rotation.
- * @returns The undo command, or null if the element has no box or no transform list
+ * @returns The undo command, or null if nothing has changed: the element has no box or no transform list, or it is its
+ *   own mirror image
  */
 const flipElement = (elem: Element, scaleX: number, scaleY: number): hstry.Command | null => {
   const bbox = utilsGetBBox(elem)
@@ -677,6 +706,7 @@ const flipElement = (elem: Element, scaleX: number, scaleY: number): hstry.Comma
   // scaleNonUniform, not scale: browsers return an SVGMatrix here, and its
   // scale() takes one factor and applies it to both axes.
   const mirror = svgRoot.createSVGMatrix().scaleNonUniform(scaleX, scaleY)
+  if (isOwnMirrorImage(elem, bbox, matrixMultiply(parent, current), mirror)) { return null }
   const mirrored = matrixMultiply(rotation.matrix.inverse(), parent.inverse(), mirror, parent, current)
   let rest = anchorMatrix(
     inGeometry ? matrixMultiply(mirrored, mirror) : mirrored,
@@ -685,19 +715,19 @@ const flipElement = (elem: Element, scaleX: number, scaleY: number): hstry.Comma
   )
   if (inGeometry) {
     const isTranslation = rest.a === 1 && rest.b === 0 && rest.c === 0 && rest.d === 1
-    remapElement(elem, geometry, anchorMatrix(mirror, center, isTranslation ? anchor : center), false)
+    remapElement(elem, geometry, anchorMatrix(mirror, center, isTranslation ? anchor : center))
     if (isTranslation) { rest = svgRoot.createSVGMatrix() }
   }
 
-  tlist.clear()
-  if (rotation.angle) { tlist.appendItem(rotation) }
-  if (!isIdentity(rest)) {
-    const transform = svgRoot.createSVGTransform()
-    transform.setMatrix(rest)
-    tlist.appendItem(transform)
-  }
-  if (!tlist.numberOfItems) { elem.removeAttribute('transform') }
+  writeTransform(elem, tlist, rotation, rest)
 
+  // A level line, for one, stays as it is as well. All that differs then is the rounding of its box.
+  const rounding = 1e-6 * (Math.abs(bbox.x) + bbox.width + Math.abs(bbox.y) + bbox.height)
+  const values = Object.entries(before)
+  if (values.every(([name, value]) => (value ?? '') === (elem.getAttribute(name) ?? '') || Math.abs(Number(value) - Number(elem.getAttribute(name))) < rounding)) {
+    for (const [name, value] of values) { if (value === null) { elem.removeAttribute(name) } else { elem.setAttribute(name, value) } }
+    return null
+  }
   return new ChangeElementCommand(elem, before)
 }
 
@@ -727,7 +757,8 @@ const flipSelectedElements = (scaleX: number, scaleY: number): void => {
       svgCanvas.getSelector().updateGripCursors(getRotationAngle(selectedElements[0]))
     }
     svgCanvas.addCommandToHistory(batchCmd)
-    svgCanvas.call('changed', selectedElements.filter((e): e is Element => e !== null))
+    // Not when the undo manager has dropped the step.
+    if (!batchCmd.isEmpty()) { svgCanvas.call('changed', selectedElements.filter((e): e is Element => e !== null)) }
   }
 }
 
@@ -750,8 +781,14 @@ const copySelectedElements = (): void => {
  * Wraps all the selected elements in a group (`g`) element.
  */
 const groupSelectedElements = (type?: string, urlArg?: string): void => {
+  const chosen = svgCanvas.getSelectedElements().filter(elem => elem !== null)
   svgCanvas.call('before-group')
   const selectedElements: (Element | null)[] = svgCanvas.getSelectedElements()
+  // Connector lines go into no group, and nothing else was selected.
+  if (!selectedElements.some(Boolean)) {
+    svgCanvas.addToSelection(chosen, true)
+    return
+  }
   if (!type) {
     type = 'g'
   }
@@ -813,191 +850,159 @@ const groupSelectedElements = (type?: string, urlArg?: string): void => {
   svgCanvas.call('after-group')
 }
 
+/** Elements that are not drawn where they stand. The transform and the look of a group around them do not reach them. */
+const NOT_DRAWN = new Set([
+  'clipPath', 'defs', 'desc', 'filter', 'linearGradient', 'marker', 'mask', 'metadata', 'pattern',
+  'radialGradient', 'script', 'style', 'symbol', 'title'
+])
+
+/**
+ * Takes the transform off a group and gives it to the elements in it. Each is drawn as before, and an
+ * element that is seen turned has its rotation first.
+ * @returns What undo needs
+ */
+export const pushTransform = (g: Element): hstry.BatchCommand => {
+  const batchCmd = new BatchCommand('Push group transform')
+  const transform = g.getAttribute('transform')
+  if (!transform) { return batchCmd }
+  const { matrix } = transformListToTransform(getTransformList(g))
+  const isGroupTurned = getRotationAngle(g) !== 0
+
+  for (const elem of g.children) {
+    const tlist = NOT_DRAWN.has(elem.tagName) || isIdentity(matrix) ? undefined : getTransformList(elem)
+    if (!tlist) { continue }
+    const old = elem.getAttribute('transform')
+    const angle = getRotationAngle(elem)
+    const xform = svgCanvas.getSvgRoot().createSVGTransform()
+    xform.setMatrix(matrix)
+    if (tlist.numberOfItems) {
+      tlist.insertItemBefore(xform, 0)
+    } else {
+      tlist.appendItem(xform)
+    }
+    // The selection box, its grips and the angle field expect the rotation in front.
+    if (isGroupTurned || angle) { splitOffRotation(elem, tlist, turnAngle(angle, matrix)) }
+    batchCmd.addSubCommand(new ChangeElementCommand(elem, { transform: old }))
+  }
+
+  g.removeAttribute('transform')
+  batchCmd.addSubCommand(new ChangeElementCommand(g, { transform }))
+  return batchCmd
+}
+
+/** Takes the transforms off some groups, and undo writes each element as it was, to the order of its attributes. */
+class PushTransformsCommand extends hstry.BatchCommand {
+  /** The attributes of what had a transform before: one that is taken off comes back behind the others. */
+  #attributes: Map<Element, string[]>
+
+  constructor (groups: Element[]) {
+    super('Open group')
+    this.#attributes = new Map(groups.flatMap(group => [group, ...group.children])
+      .filter(elem => elem.hasAttribute('transform'))
+      .map(elem => [elem, elem.getAttributeNames()]))
+    for (const group of groups) {
+      const cmd = pushTransform(group)
+      if (!cmd.isEmpty()) { this.addSubCommand(cmd) }
+    }
+  }
+
+  override unapply (handler: hstry.HistoryEventHandler | null): void {
+    super.unapply(handler)
+    for (const [elem, names] of this.#attributes) {
+      if (elem.getAttributeNames().filter(name => names.includes(name)).join() === names.join()) { continue }
+      for (const name of names.slice(names.indexOf('transform') + 1)) {
+        const attribute = elem.getAttributeNode(name)
+        if (attribute) { elem.setAttributeNode(elem.removeAttributeNode(attribute)) }
+      }
+    }
+  }
+}
+
+/** Whether a group is cut out, masked or filtered. That happens in the coordinates of its own transform. */
+const isDrawnAsOne = (g: Element): boolean => {
+  const style = getComputedStyle(g)
+  return ['clip-path', 'mask', 'filter'].some(name =>
+    ![null, '', 'none'].includes(style.getPropertyValue(name) || g.getAttribute(name)))
+}
+
+/**
+ * Moves the transform of a group, and of each group around it, into the elements in them. Then a shape in the
+ * group has the coordinates of the drawing, as any other has. What is drawn stays as it is.
+ * @param content - the root of the drawing
+ * @returns What takes it back, or null if no group had a transform to move
+ */
+export const pushTransformsAround = (elem: Element, content: Element): hstry.Command | null => {
+  const groups: Element[] = []
+  // The outermost first, as it can give a group inside it a transform to pass on. The last one is the layer.
+  for (let g: Element | null = elem; g && ['g', 'a'].includes(g.tagName); g = g.parentElement) {
+    if (g.parentNode === content) { break }
+    if (!isDrawnAsOne(g)) { groups.unshift(g) }
+  }
+  const cmd = new PushTransformsCommand(groups)
+  return cmd.isEmpty() ? null : cmd
+}
+
+/**
+ * Gives the opacity, the paint and the filter of a group to the elements in it, as the group is about to go.
+ * @returns What undo needs
+ */
+// @preserve audit-flagged:823 — fill/stroke ungroup pushdown preserved as-is
+const pushLook = (g: Element): hstry.BatchCommand => {
+  const batchCmd = new BatchCommand('Push group look')
+  const { undoMgr } = svgCanvas
+  /** Sets one attribute, and records it here and not as an undo step of its own. */
+  const change = (elem: Element, attr: string, value: string | number) => {
+    undoMgr.beginUndoableChange(attr, [elem])
+    svgCanvas.changeSelectedAttributeNoUndo(attr, value, [elem])
+    const cmd = undoMgr.finishUndoableChange()
+    if (!cmd.isEmpty()) { batchCmd.addSubCommand(cmd) }
+  }
+  const [filter, opacity, fill, stroke] = ['filter', 'opacity', 'fill', 'stroke'].map(attr => g.getAttribute(attr))
+  const gblur = Number(svgCanvas.getBlur(g))
+  let gfilter: Element | null = null
+
+  for (const elem of g.children) {
+    if (NOT_DRAWN.has(elem.tagName)) { continue }
+    if (opacity && opacity !== '1') {
+      change(elem, 'opacity', Math.round(Number(elem.getAttribute('opacity') ?? 1) * Number(opacity) * 100) / 100)
+    }
+    if (fill && !elem.getAttribute('fill')) { change(elem, 'fill', fill) }
+    if (stroke && !elem.getAttribute('stroke')) { change(elem, 'stroke', stroke) }
+    if (!filter) { continue }
+
+    const own = Number(svgCanvas.getBlur(elem))
+    if (own) {
+      const ownFilter = getRefElem(elem.getAttribute('filter'))
+      const blurElem = getFeGaussianBlur(ownFilter)
+      if (blurElem) {
+        change(blurElem, 'stdDeviation', own + gblur)
+        svgCanvas.setBlurOffsets(ownFilter!, own + gblur)
+      }
+      continue
+    }
+    if (!gfilter) {
+      // The first element takes over the filter of the group, and the others get copies.
+      gfilter = getRefElem(filter)
+    } else {
+      gfilter = svgCanvas.getDrawing().copyElem(gfilter)
+      findDefs().append(gfilter)
+      gfilter.id = `${elem.id}_${getFeGaussianBlur(gfilter) ? 'blur' : 'filter'}`
+      batchCmd.addSubCommand(new InsertElementCommand(gfilter))
+    }
+    if (gfilter) { change(elem, 'filter', writeUrl(gfilter.id)) }
+  }
+  return batchCmd
+}
+
 /**
  * Pushes all appropriate parent group properties down to its children.
  */
-// @preserve audit-flagged:823 — fill/stroke ungroup pushdown preserved as-is
 const pushGroupProperty = (g: Element, undoable: boolean): hstry.BatchCommand | undefined => {
-  const children = g.childNodes
-  const len = children.length
-  const xform = g.getAttribute('transform')
-
-  const glist = getTransformList(g)
-  const m = glist ? transformListToTransform(glist).matrix : (document.createElementNS('http://www.w3.org/2000/svg', 'svg')).createSVGMatrix()
-
   const batchCmd = new BatchCommand('Push group properties')
-
-  const gangle = getRotationAngle(g)
-
-  const gattrs = {
-    filter: g.getAttribute('filter'),
-    opacity: g.getAttribute('opacity'),
-    fill: g.getAttribute('fill'),
-    stroke: g.getAttribute('stroke')
+  for (const cmd of [pushLook(g), pushTransform(g)]) {
+    if (!cmd.isEmpty()) { batchCmd.addSubCommand(cmd) }
   }
-  let gfilter: Element | null = null
-  let gblur: string | number | null = null
-  let changes: CommandAttributes
-  const drawing = svgCanvas.getDrawing()
-
-  for (let i = 0; i < len; i++) {
-    const elem = children[i] as Element
-
-    if (elem.nodeType !== 1) {
-      continue
-    }
-
-    if (gattrs.opacity !== null && gattrs.opacity !== '1') {
-      const newOpac =
-        Math.round((Number(elem.getAttribute('opacity') ?? 1)) * Number(gattrs.opacity) * 100) /
-        100
-      svgCanvas.changeSelectedAttribute('opacity', newOpac, [elem])
-    }
-
-    if (gattrs.fill && !elem.getAttribute('fill')) {
-      svgCanvas.changeSelectedAttribute('fill', gattrs.fill, [elem])
-    }
-
-    if (gattrs.stroke && !elem.getAttribute('stroke')) {
-      svgCanvas.changeSelectedAttribute('stroke', gattrs.stroke, [elem])
-    }
-
-    if (gattrs.filter) {
-      let cblur: string | number | null = svgCanvas.getBlur(elem)
-      const origCblur = cblur
-      if (!gblur) {
-        gblur = svgCanvas.getBlur(g)
-      }
-      if (cblur) {
-        cblur = Number(gblur) + Number(cblur)
-      } else if (cblur === 0) {
-        cblur = gblur
-      }
-
-      if (!origCblur) {
-        if (!gfilter) {
-          gfilter = getRefElem(gattrs.filter)
-        } else {
-          gfilter = drawing.copyElem(gfilter)
-          if (gfilter) { findDefs().append(gfilter) }
-
-          const blurElem = getFeGaussianBlur(gfilter)
-          const suffix =
-            blurElem?.tagName === 'feGaussianBlur' ? 'blur' : 'filter'
-          if (gfilter) {
-            (gfilter).id = `${elem.id}_${suffix}`
-            svgCanvas.changeSelectedAttribute(
-              'filter',
-              `url(#${(gfilter).id})`,
-              [elem]
-            )
-          }
-        }
-      } else {
-        gfilter = getRefElem(elem.getAttribute('filter'))
-      }
-      const blurElem = getFeGaussianBlur(gfilter)
-
-      if (cblur) {
-        svgCanvas.changeSelectedAttribute('stdDeviation', cblur, [blurElem])
-        svgCanvas.setBlurOffsets(gfilter!, Number(cblur))
-      }
-    }
-
-    let chtlist = getTransformList(elem)
-
-    if (elem.tagName.includes('Gradient')) {
-      chtlist = null as unknown as SVGTransformList
-    }
-
-    if (!chtlist) {
-      continue
-    }
-
-    if (elem.tagName === 'defs') {
-      continue
-    }
-
-    if (glist?.numberOfItems) {
-      if (gangle && glist.numberOfItems === 1) {
-        const rgm = glist.getItem(0).matrix
-
-        let rcm = svgCanvas.getSvgRoot().createSVGMatrix()
-        const cangle = getRotationAngle(elem)
-        if (cangle) {
-          rcm = chtlist.getItem(0).matrix
-        }
-
-        const cbox = utilsGetBBox(elem)
-        if (!cbox) { continue }
-        const ceqm = transformListToTransform(chtlist).matrix
-        const coldc = transformPoint(
-          cbox.x + cbox.width / 2,
-          cbox.y + cbox.height / 2,
-          ceqm
-        )
-
-        const sangle = gangle + cangle
-
-        const r2 = svgCanvas.getSvgRoot().createSVGTransform()
-        r2.setRotate(sangle, coldc.x, coldc.y)
-
-        const trm = matrixMultiply(rgm, rcm, r2.matrix.inverse())
-
-        if (cangle) {
-          chtlist.removeItem(0)
-        }
-
-        if (sangle) {
-          if (chtlist.numberOfItems) {
-            chtlist.insertItemBefore(r2, 0)
-          } else {
-            chtlist.appendItem(r2)
-          }
-        }
-
-        if (trm.e || trm.f) {
-          const tr = svgCanvas.getSvgRoot().createSVGTransform()
-          tr.setTranslate(trm.e, trm.f)
-          if (chtlist.numberOfItems) {
-            chtlist.insertItemBefore(tr, 0)
-          } else {
-            chtlist.appendItem(tr)
-          }
-        }
-      } else {
-        const oldxform = elem.getAttribute('transform')
-        changes = {}
-        changes.transform = oldxform ?? ''
-
-        const newxform = svgCanvas.getSvgRoot().createSVGTransform()
-        newxform.setMatrix(m)
-
-        if (chtlist.numberOfItems) {
-          chtlist.insertItemBefore(newxform, 0)
-        } else {
-          chtlist.appendItem(newxform)
-        }
-
-        if (undoable) {
-          batchCmd.addSubCommand(new ChangeElementCommand(elem, changes))
-        }
-      }
-    }
-  }
-
-  if (xform) {
-    changes = {}
-    changes.transform = xform
-    g.setAttribute('transform', '')
-    g.removeAttribute('transform')
-    batchCmd.addSubCommand(new ChangeElementCommand(g, changes))
-  }
-
-  if (undoable && !batchCmd.isEmpty()) {
-    return batchCmd
-  }
-  return undefined
+  return undoable && !batchCmd.isEmpty() ? batchCmd : undefined
 }
 
 /**
@@ -1067,13 +1072,8 @@ const convertToGroup = (elem: Element): void => {
     $elem.remove()
 
     const svgContent: Element = svgCanvas.getSvgContent()
-    // Count other <use>s still referencing this id WITHOUT interpolating the
-    // (untrusted) id into a CSS selector — a crafted id like `a"]b` breaks out of
-    // the attribute selector and throws a SyntaxError, aborting the ungroup (#50).
-    const uses = svgContent.querySelectorAll('use')
-    const hasMore = elem.id
-      ? Array.prototype.filter.call(uses, (u: Element) => getHref(u) === `#${elem.id}`).length
-      : 0
+    // Whether another <use> still draws it, however that one writes the reference.
+    const hasMore = [...svgContent.querySelectorAll('use')].some((use) => getHrefElem(use) === elem)
 
     const g = svgCanvas.getDOMDocument().createElementNS(NS.SVG, 'g') as Element
     const childs = elem.childNodes
@@ -1182,12 +1182,11 @@ const ungroupSelectedElement = (): void => {
     return
   }
   if (g.tagName === 'use') {
-    const href = getHref(g)
-    if (!href || !href.startsWith('#')) {
+    if (!readHrefIds(getHref(g)).length) {
       warn('Unexpected <use> without local reference:', g, 'selected-elem')
       return
     }
-    const symbol = getElement(href.slice(1))
+    const symbol = getHrefElem(g)
     if (!symbol) {
       warn('Unexpected <use> without resolved reference:', g, 'selected-elem')
       return
@@ -1291,6 +1290,7 @@ const updateCanvas = (w: number, h: number): { x: number; y: number; old_x: numb
     'transform',
     `translate(${x},${y})`
   )
+  svgCanvas.pathActions.zoomAids()
 
   svgCanvas.runExtensions({
     action: 'canvasUpdated',
@@ -1310,6 +1310,7 @@ const updateCanvas = (w: number, h: number): { x: number; y: number; old_x: numb
  * Select the next/previous element within the current layer.
  */
 const cycleElement = (next: boolean | number): void => {
+  svgCanvas.finishDrag()
   const selectedElements: (Element | null)[] = svgCanvas.getSelectedElements()
   const currentGroup: Element | null = svgCanvas.getCurrentGroup()
   let num: number

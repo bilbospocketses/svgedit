@@ -70,3 +70,20 @@ describe('setSvgString / convertGradients — selector injection (#37, #36)', ()
     expect(ok).toBeTruthy()
   })
 })
+
+describe('selecting an element whose id every object has as a name', () => {
+  it.each(['__proto__', 'constructor'])('gives an element named %s a selector of its own, and takes it back', (id) => {
+    const svgCanvas = createSvgCanvasFixture()
+    // Each new drawing starts with a new set of selectors.
+    for (const start of [() => {}, () => { svgCanvas.clear() }]) {
+      start()
+      const manager = svgCanvas.selectorManager
+      const elem = svgCanvas.addSVGElementsFromJson({ element: 'rect', attr: { id, width: 9, height: 9 } })
+      svgCanvas.selectOnly([elem], true)
+      const selector = manager.requestSelector(elem)!
+      expect([selector.selectedElement, selector.locked]).toEqual([elem, true])
+      svgCanvas.clearSelection()
+      expect(selector.locked).toBe(false)
+    }
+  })
+})

@@ -42,4 +42,28 @@ test.describe('Clipboard', () => {
     await expect(page.locator('#svg_1')).toHaveCount(0)
     await expect(page.locator('#svg_2')).toHaveCount(0)
   })
+
+  for (const way of ['a click', 'Enter']) {
+    test(`the menu closes after ${way} on Copy, Paste and Delete, and after Delete the shape is gone`, async ({ page }) => {
+      const menu = page.locator('#cmenu_canvas')
+      const pick = async (entry: string, position?: { x: number, y: number }) => {
+        if (position) await page.locator('#svgroot').click({ position, button: 'right' })
+        else await page.locator('#testCircle').click({ button: 'right' })
+        await expect(menu).toBeVisible()
+        const link = menu.locator(`a[href="#${entry}"]`)
+        if (way === 'Enter') {
+          await link.focus()
+          await page.keyboard.press('Enter')
+        } else await link.click()
+        await expect(menu, `after ${entry}`).toBeHidden()
+      }
+      await pick('copy')
+      await clickCanvas(page, { x: 200, y: 200 })
+      await pick('paste', { x: 200, y: 200 })
+      await expect(page.locator('#svg_1')).toBeVisible()
+      await clickCanvas(page, { x: 20, y: 20 })
+      await pick('delete')
+      await expect(page.locator('#testCircle')).toHaveCount(0)
+    })
+  }
 })

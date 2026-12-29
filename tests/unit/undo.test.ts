@@ -1,11 +1,11 @@
-import { beforeEach, afterEach, describe, expect, it } from 'vitest'
+import { beforeEach, afterEach, describe, expect, it, vi } from 'vitest'
+import { BatchCommand, ChangeElementCommand, InsertElementCommand, type Command } from '../../packages/svgcanvas/core/history.js'
 import { NS } from '../../packages/svgcanvas/core/namespaces.js'
 import { createSvgCanvasFixture } from './helpers/createSvgCanvasFixture'
 
 /**
- * Characterizes the rotation-center relocation that changeSelectedAttributeNoUndo
- * performs after a bbox-affecting attribute change on a rotated element. This is
- * the behaviour shared (and deduped) with history.ts's relocateRotationCenter.
+ * Characterizes how changeSelectedAttributeNoUndo takes the center of a rotation along
+ * with the middle of the element, as undo and redo do with followMiddle of history.ts.
  */
 describe('changeSelectedAttributeNoUndo() rotation-center relocation', () => {
   let svgCanvas: ReturnType<typeof createSvgCanvasFixture>
@@ -26,24 +26,25 @@ describe('changeSelectedAttributeNoUndo() rotation-center relocation', () => {
     return null
   }
 
-  it('relocates the rotation center to the new bbox center on a bbox-affecting attr change', () => {
+  it.each([
+    // The middle goes from 20,50 to 50,50.
+    ['in the middle', 'rotate(45 20 50)', 50, 50],
+    ['elsewhere', 'rotate(45 30 10)', 60, 10]
+  ])('relocates a rotation center %s by as much as the bbox center moves', (_name, transform, x, y) => {
     const svgContent = svgCanvas.getSvgContent()
     const rect = document.createElementNS(NS.SVG, 'rect')
     rect.setAttribute('x', '0')
     rect.setAttribute('y', '0')
     rect.setAttribute('width', '40')
-    rect.setAttribute('height', '40')
-    rect.setAttribute('transform', 'rotate(45 30 30)')
-    // jsdom's getBBox is a zero stub; supply real geometry so the relocation has a
-    // meaningful center (50,50).
-    rect.getBBox = () => ({ x: 0, y: 0, width: 100, height: 100, top: 0, right: 100, bottom: 100, left: 0, toJSON: () => ({}) })
+    rect.setAttribute('height', '100')
+    rect.setAttribute('transform', transform)
     svgContent.append(rect)
 
     svgCanvas.changeSelectedAttributeNoUndo('width', 100, [rect])
 
     const rotate = findRotate(rect)
     const expected = svgCanvas.getSvgRoot().createSVGTransform()
-    expected.setRotate(45, 50, 50)
+    expected.setRotate(45, x, y)
     expect(rotate).not.toBeNull()
     expect(rotate!.angle).toBe(45)
     expect(rotate!.matrix.e).toBeCloseTo(expected.matrix.e, 4)
@@ -72,7 +73,7 @@ describe('changeSelectedAttributeNoUndo() rotation-center relocation', () => {
   })
 })
 
-/** Moving a text also rewrites the x, y and font-size of its tspans. */
+/** Moving a text also rewrites the x and y of its tspans. */
 describe('undoing a move of a text with children', () => {
   const TEXTS: Record<string, string> = {
     'an inline tspan': '<text x="100" y="200">Hello <tspan fill="red">world</tspan></text>',
@@ -220,5 +221,204 @@ describe('undo and redo keep the current layer', () => {
     svgCanvas.setCurrentLayer('Bottom')
     svgCanvas.undoMgr.redo()
     expectCurrent(top, 'redo delete')
+  })
+})
+
+describe('beforeUndoStep', () => {
+  it('lets an extension add to a step before it is stored, so that one undo takes both back', () => {
+    const svgCanvas = createSvgCanvasFixture()
+    const add = (id: string): InsertElementCommand =>
+      new InsertElementCommand(svgCanvas.addSVGElementsFromJson({ element: 'rect', attr: { id } }))
+    const sizes: number[] = []
+    svgCanvas.extensions.test = {
+      beforeUndoStep: ({ cmd }: { cmd: Command }) => {
+        sizes.push(svgCanvas.undoMgr.getUndoStackSize())
+        ;(cmd as BatchCommand).addSubCommand(add('byExtension'))
+      }
+    }
+    const step = new BatchCommand('Draw')
+    step.addSubCommand(add('drawn'))
+    svgCanvas.addCommandToHistory(step)
+    const there = (): string[] => [...svgCanvas.getSvgContent().querySelectorAll('rect')].map(({ id }) => id)
+    expect([sizes, svgCanvas.undoMgr.getUndoStackSize(), there()]).toEqual([[0], 1, ['drawn', 'byExtension']])
+    svgCanvas.undoMgr.undo()
+    expect(there()).toEqual([])
+    svgCanvas.undoMgr.redo()
+    expect(there()).toEqual(['drawn', 'byExtension'])
+    expect(sizes).toHaveLength(1)
+  })
+
+  /** A canvas with one shape, 5 wide, and an extension that answers each step. */
+  const withShape = (answer: (step: BatchCommand, shape: Element) => void) => {
+    const svgCanvas = createSvgCanvasFixture()
+    const shape = svgCanvas.addSVGElementsFromJson({ element: 'rect', attr: { width: 5 } })
+    const told: Command[] = []
+    svgCanvas.extensions.test = {
+      beforeUndoStep: ({ cmd, step }: { cmd: Command, step: BatchCommand }) => {
+        told.push(cmd)
+        answer(step, shape)
+      }
+    }
+    /** Makes the shape 7 wide. */
+    const widen = (): ChangeElementCommand => {
+      const width = shape.getAttribute('width')
+      shape.setAttribute('width', '7')
+      return new ChangeElementCommand(shape, { width }, 'wider')
+    }
+    return { svgCanvas, shape, told, widen, steps: () => svgCanvas.undoMgr.undoStack }
+  }
+  const setHeight = (step: BatchCommand, shape: Element) => {
+    const height = shape.getAttribute('height')
+    shape.setAttribute('height', '9')
+    step.addSubCommand(new ChangeElementCommand(shape, { height }))
+  }
+
+  it('takes a single command as well, and records it bare when nothing is added', () => {
+    const { svgCanvas, told, widen, steps } = withShape(step => { expect(step.stack).toHaveLength(1) })
+    const cmd = widen()
+    svgCanvas.addCommandToHistory(cmd)
+    expect(told).toEqual([cmd])
+    expect(steps()).toEqual([cmd])
+    expect(steps()[0]).toBe(cmd)
+  })
+
+  it('lets an extension add to a single command, under its name', () => {
+    const { svgCanvas, shape, widen, steps } = withShape(setHeight)
+    svgCanvas.addCommandToHistory(widen())
+    const size = () => [shape.getAttribute('width'), shape.getAttribute('height')]
+    expect([steps().length, svgCanvas.undoMgr.getNextUndoCommandText()]).toEqual([1, 'Change rect wider'])
+    svgCanvas.undoMgr.undo()
+    expect(size()).toEqual(['5', null])
+    svgCanvas.undoMgr.redo()
+    expect(size()).toEqual(['7', '9'])
+  })
+
+  it('leaves no step, and nothing to undo or redo, when what is added cancels the change out', () => {
+    let isHeld = false
+    const { svgCanvas, shape, widen, steps } = withShape((step) => {
+      if (!isHeld) return
+      shape.setAttribute('width', '5')
+      step.addSubCommand(new ChangeElementCommand(shape, { width: '7' }))
+    })
+    svgCanvas.addCommandToHistory(widen())
+    svgCanvas.undoMgr.undo()
+    isHeld = true
+    const batch = new BatchCommand()
+    batch.addSubCommand(widen())
+    svgCanvas.addCommandToHistory(batch)
+    // Redo is still there, as nothing has happened.
+    expect([batch.isEmpty(), svgCanvas.undoMgr.getUndoStackSize(), steps().length]).toEqual([true, 0, 1])
+  })
+
+  it('stays a step when its values are equal and no extension adds to it', () => {
+    const { svgCanvas, shape, steps } = withShape(() => { /* adds nothing */ })
+    const same = () => new ChangeElementCommand(shape, { width: '5' })
+    const batch = new BatchCommand()
+    batch.addSubCommand(same())
+    svgCanvas.addCommandToHistory(batch)
+    svgCanvas.addCommandToHistory(same())
+    expect([steps().length, steps()[0], batch.stack.length]).toEqual([2, batch, 1])
+  })
+
+  it('tells `changed` of a move and a turn without a step, as the caller records or previews them', () => {
+    const { svgCanvas, shape, told } = withShape(() => { /* adds nothing */ })
+    let changed = 0
+    svgCanvas.bind('changed', () => { changed++ })
+    svgCanvas.selectOnly([shape])
+    expect(svgCanvas.moveSelectedElements(4, 3, false)).toBeInstanceOf(BatchCommand)
+    expect([changed, told.length]).toEqual([1, 0])
+    svgCanvas.setRotationAngle(30, true)
+    expect([changed, told.length, svgCanvas.getRotationAngle(shape)]).toEqual([1, 0, 30])
+    // jsdom writes no transform list into the attribute, so no step is offered here. It is told of all the same.
+    svgCanvas.setRotationAngle(60)
+    expect(changed).toBe(2)
+  })
+
+  it('makes a step of an empty batch only when something is added to it', () => {
+    let isAdding = false
+    const { svgCanvas, shape, steps } = withShape((step, shape) => { if (isAdding) setHeight(step, shape) })
+    svgCanvas.addCommandToHistory(new BatchCommand())
+    expect(steps()).toHaveLength(0)
+    isAdding = true
+    svgCanvas.addCommandToHistory(new BatchCommand())
+    expect(steps()).toHaveLength(1)
+    svgCanvas.undoMgr.undo()
+    expect(shape.getAttribute('height')).toBeNull()
+  })
+
+  it('is told of a change that ends as it began, but not inside of another one', () => {
+    const { svgCanvas, shape, told } = withShape(() => { /* adds nothing */ })
+    let ended = 0
+    svgCanvas.extensions.test!.noUndoStep = () => { ended++ }
+    const { undoMgr } = svgCanvas
+    undoMgr.beginUndoableChange('width', [shape])
+    undoMgr.beginUndoableChange('height', [shape])
+    undoMgr.finishUndoableChange()
+    expect(ended).toBe(0)
+    undoMgr.finishUndoableChange()
+    expect([ended, told.length]).toEqual([1, 0])
+    undoMgr.beginUndoableChange('width', [shape])
+    shape.setAttribute('width', '7')
+    expect(undoMgr.finishUndoableChange().isEmpty()).toBe(false)
+    expect(ended).toBe(1)
+  })
+
+  for (const [name, answer, height] of [
+    ['before it adds anything', () => { throw new Error('of the test') }, null],
+    ['after it has added a change', (step, shape) => { setHeight(step, shape); throw new Error('of the test') }, '9']
+  ] as [string, (step: BatchCommand, shape: Element) => void, string | null][]) {
+    it.each(['a single command', 'a batch'])(`keeps the step of a tool, %s, when an extension throws ${name}`, (kind) => {
+      const { svgCanvas, shape, told, widen, steps } = withShape(answer)
+      const report = vi.spyOn(console, 'error').mockImplementation(() => { /* counted below */ })
+      const batch = new BatchCommand()
+      const size = () => [shape.getAttribute('width'), shape.getAttribute('height')]
+      try {
+        const cmd = widen()
+        batch.addSubCommand(cmd)
+        svgCanvas.addCommandToHistory(kind === 'a batch' ? batch : cmd)
+        expect([steps().length, told.length]).toEqual([1, 1])
+        expect(size()).toEqual(['7', height])
+        svgCanvas.undoMgr.undo()
+        expect(size()).toEqual(['5', null])
+        svgCanvas.undoMgr.redo()
+        expect(size()).toEqual(['7', height])
+        expect(report.mock.calls.filter(([said]) => said instanceof Error).map(([said]) => (said as Error).message)).toEqual(['of the test'])
+      } finally { report.mockRestore() }
+    })
+  }
+
+  it('keeps what only a later letter takes along, when each letter is a single command', () => {
+    let isAdding = false
+    const { svgCanvas, shape, steps } = withShape((step, shape) => { if (isAdding) setHeight(step, shape) })
+    const text = svgCanvas.addSVGElementsFromJson({ element: 'text', attr: {} })
+    text.textContent = 'a'
+    const type = (letters: string) => {
+      const old = text.textContent
+      text.textContent = letters
+      svgCanvas.addCommandToHistory(new ChangeElementCommand(text, { '#text': old }))
+    }
+    const state = () => [text.textContent, shape.getAttribute('height')]
+    type('ab')
+    isAdding = true
+    type('abc')
+    expect([steps().length, ...state()]).toEqual([1, 'abc', '9'])
+    svgCanvas.undoMgr.undo()
+    expect(state()).toEqual(['a', null])
+    svgCanvas.undoMgr.redo()
+    expect(state()).toEqual(['abc', '9'])
+  })
+})
+
+// The page address gives text.
+describe('the number of undo steps that are kept', () => {
+  it.each([
+    [undefined, 100], [null, 100], [50, 50], ['50', 50], [0, 0], ['0', 0], [-1, 100], ['-1', 100], ['abc', 100], ['', 100],
+    [1.5, 100], ['1.5', 100], [Infinity, 100], ['Infinity', 100], ['1e99', 110]
+  ])('with maxUndoHistory %j is %i', (maxUndoHistory, steps) => {
+    const { undoMgr } = createSvgCanvasFixture({ maxUndoHistory })
+    for (let i = 0; i < 110; i++) {
+      undoMgr.addCommandToHistory(new InsertElementCommand(document.createElementNS(NS.SVG, 'rect')))
+    }
+    expect(undoMgr.getUndoStackSize()).toBe(steps)
   })
 })

@@ -182,7 +182,12 @@ describe('Rotation recalculation on attribute change', function () {
 
       // Change x from 0 to 20 (new bbox center at 70, 50)
       rect.setAttribute('x', '20')
+      rect.setAttribute('transform', 'rotate(45, 70, 50)')
       const change = new history.ChangeElementCommand(rect, { x: '0' })
+
+      change.unapply(null)
+      assert.closeTo((getTransformList(rect)!.getItem(0) as unknown as RotateTransform).cx, 50, 0.01,
+        'undo takes the rotation center back')
 
       // Apply should update the rotation center to (70, 50)
       change.apply(null)
@@ -197,15 +202,15 @@ describe('Rotation recalculation on attribute change', function () {
     })
 
     it('geometric attribute change on compound transform uses only post-rotation transforms for center', function () {
-      // Element with translate(100, 50) rotate(30)
-      // When x changes, the rotation center should be computed from the
-      // bbox center WITHOUT the pre-rotation translate leaking in.
+      // Element with scale(2, 1) rotate(30, 50, 50)
+      // When x changes, the rotation center moves by as much as the bbox center does
+      // WITHOUT the pre-rotation stretch leaking in.
       const rect = createSvgRect({
         x: '0',
         y: '0',
         width: '100',
         height: '100',
-        transform: 'translate(100, 50) rotate(30)'
+        transform: 'scale(2, 1) rotate(30, 50, 50)'
       })
 
       utilities.mock({
@@ -219,31 +224,35 @@ describe('Rotation recalculation on attribute change', function () {
 
       // Change x from 0 to 20
       rect.setAttribute('x', '20')
+      tlistBefore.getItem(1).setRotate(30, 70, 50)
       const change = new history.ChangeElementCommand(rect, { x: '0' })
 
+      change.unapply(null)
+      assert.closeTo((getTransformList(rect)!.getItem(1) as unknown as RotateTransform).cx, 50, 0.01,
+        'undo takes the rotation center back')
       change.apply(null)
       const tlist = getTransformList(rect)!
 
-      // Should still have 2 transforms: translate + rotate
+      // Should still have 2 transforms: scale + rotate
       assert.equal(tlist.numberOfItems, 2,
         'compound transform preserved (2 entries)')
-      assert.equal(tlist.getItem(0).type, 2,
-        'first is still translate')
+      assert.equal(tlist.getItem(0).type, 3,
+        'first is still scale')
       assert.equal(tlist.getItem(1).type, 4,
         'second is still rotate')
 
-      // The translate should be unchanged
-      assert.closeTo(tlist.getItem(0).matrix.e, 100, 0.01,
-        'translate tx unchanged')
-      assert.closeTo(tlist.getItem(0).matrix.f, 50, 0.01,
-        'translate ty unchanged')
+      // The stretch should be unchanged
+      assert.closeTo(tlist.getItem(0).matrix.a, 2, 0.01,
+        'scale sx unchanged')
+      assert.closeTo(tlist.getItem(0).matrix.d, 1, 0.01,
+        'scale sy unchanged')
 
       // The rotation center should be (70, 50) — the new bbox center —
-      // NOT (170, 100) which is what you'd get if the translate leaked in.
+      // NOT (90, 50) which is what you'd get if the stretch leaked in.
       assert.closeTo((tlist.getItem(1) as unknown as RotateTransform).cx, 70, 0.01,
-        'rotation cx = new bbox center, not offset by translate')
+        'rotation cx moved as the bbox center did, not stretched')
       assert.closeTo((tlist.getItem(1) as unknown as RotateTransform).cy, 50, 0.01,
-        'rotation cy = new bbox center, not offset by translate')
+        'rotation cy moved as the bbox center did, not stretched')
     })
 
     it('fill change does not trigger rotation recalculation', function () {

@@ -46,6 +46,15 @@ export class SeCMenuLayersDialog extends CMenuDialogBase {
     }
   }
 
+  // The focus stays where it was when this menu opens, so it hears the key before all others do. The key does its
+  // work here: it is not also for what is being drawn, nor for the tool.
+  private _onKeydown = (e: KeyboardEvent): void => {
+    if (e.key !== 'Escape' || !this.menuOpen) return
+    e.preventDefault()
+    e.stopPropagation()
+    this.menuOpen = false
+  }
+
   private _dispatchMenuChange(action: string): void {
     const triggerEvent = new CustomEvent('change', {
       detail: {
@@ -106,11 +115,17 @@ export class SeCMenuLayersDialog extends CMenuDialogBase {
 
   override connectedCallback(): void {
     super.connectedCallback()
+    document.addEventListener('keydown', this._onKeydown, true)
     if (this.value !== '') {
       this.source = this.value
       this._workarea = $id(this.value)
     }
     this._attachWorkareaListeners()
+  }
+
+  override disconnectedCallback(): void {
+    super.disconnectedCallback()
+    document.removeEventListener('keydown', this._onKeydown, true)
   }
 
   protected _bindWorkareaListeners(workarea: Element): void {

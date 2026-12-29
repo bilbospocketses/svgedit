@@ -1,0 +1,26 @@
+{
+  "schema": 1,
+  "images": [
+    {
+      "ref": "node:24.24.0-bookworm-slim@sha256:57701ab7c5e907b8a28c043c4ae5dad66156fc2016bc05602f07d688cf2c0202",
+      "kind": "pin",
+      "purpose": "base of the app image: both FROM lines in the Dockerfile, the build and runtime stages"
+    },
+    {
+      "ref": "ghcr.io/anchore/grype:v0.124.0@sha256:4a04a5aa499cf7b31034a7a64adc098d642ab35b76535db878503dfacf8e9a77",
+      "kind": "pin",
+      "purpose": "the vulnerability scanner that must pass before an image is published (.github/scripts/docker-scan.sh)"
+    },
+    {
+      "ref": "mcr.microsoft.com/playwright:v1.57.0-noble",
+      "kind": "pin",
+      "purpose": "the container of ci.yml's two browser test jobs, e2e-chromium and e2e-firefox"
+    },
+    {
+      "ref": "svgedit:ci",
+      "kind": "build",
+      "purpose": "the app image docker-publish.yml builds, tests and scans before publishing it as bilbospocketses/svgedit",
+      "dockerfile": "Dockerfile"
+    }
+  ]
+}

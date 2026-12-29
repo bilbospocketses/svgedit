@@ -26,3 +26,6 @@ test-results
 
 # Rust launcher build output
 /launcher/target
+
+# Release build output (scripts/release)
+/out/

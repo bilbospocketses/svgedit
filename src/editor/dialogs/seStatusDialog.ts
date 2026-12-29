@@ -4,9 +4,8 @@ import { customElement, state } from 'lit/decorators.js'
 /**
  * A status-display dialog (formerly sePromptDialog).
  *
- * Shows a message with a Cancel button. Used by ext-opensave to indicate
- * loading state. The `close` attribute is a TOGGLE — setting it alternates
- * the dialog open/closed regardless of value.
+ * Shows its `title` with a Cancel button. Used by ext-opensave to indicate
+ * loading state. `close="false"` opens the dialog, any other value closes it.
  */
 @customElement('se-status-dialog')
 export class SeStatusDialog extends LitElement {
@@ -42,7 +41,7 @@ export class SeStatusDialog extends LitElement {
   `
 
   static get observedAttributes (): string[] {
-    return ['title', 'close']
+    return [...super.observedAttributes, 'title', 'close']
   }
 
   @state() accessor _statusText = ''
@@ -82,32 +81,18 @@ export class SeStatusDialog extends LitElement {
 
   attributeChangedCallback (name: string, oldValue: string | null, newValue: string | null): void {
     super.attributeChangedCallback(name, oldValue, newValue)
-    switch (name) {
-      case 'title': {
+    if (name === 'title') {
+      this._statusText = newValue ?? ''
+    } else if (name === 'close') {
+      void this.updateComplete.then(() => {
         const dlg = this.shadowRoot?.querySelector('dialog')
-        if (dlg?.open) dlg.close()
-        this._statusText = newValue ?? ''
-        void this.updateComplete.then(() => {
-          const d = this.shadowRoot?.querySelector('dialog')
-          if (d && !d.open) d.showModal()
-        })
-        break
-      }
-      case 'close': {
-        // TOGGLE: close if open, open if closed. Regardless of value.
-        const dlg = this.shadowRoot?.querySelector('dialog')
-        if (dlg?.open) {
-          dlg.close()
-        } else {
-          void this.updateComplete.then(() => {
-            const d = this.shadowRoot?.querySelector('dialog')
-            if (d && !d.open) d.showModal()
-          })
+        // What was asked for last counts.
+        if (this.close !== 'false') {
+          dlg?.close()
+        } else if (!dlg?.open) {
+          dlg?.showModal()
         }
-        break
-      }
-      default:
-        break
+      })
     }
   }
 

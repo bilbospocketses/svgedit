@@ -1,5 +1,6 @@
 import { LitElement, html, css } from 'lit'
 import { customElement, property, state } from 'lit/decorators.js'
+import { live } from 'lit/directives/live.js'
 import { getSvgEditor } from '../svgEditorInstance.js'
 
 /**
@@ -19,7 +20,7 @@ export class SeSvgSourceEditorDialog extends LitElement {
   static styles = css`
     dialog {
       background-color: var(--se-border-strong);
-      color: var(--se-on-accent);
+      color: var(--se-text);
       opacity: 1.0;
       text-align: center;
       border: 1px solid var(--se-border);
@@ -56,12 +57,13 @@ export class SeSvgSourceEditorDialog extends LitElement {
 
     #tool_source_back {
       text-align: left;
-      height: 30px;
+      min-height: 30px;
     }
 
     #tool_source_save {
       width: 20%;
       background-color: var(--se-warn);
+      color: var(--se-on-warn);
       margin-left: 30%;
       margin-top: 5px;
     }
@@ -100,6 +102,8 @@ export class SeSvgSourceEditorDialog extends LitElement {
   @state() accessor _textareaValue = ''
   @state() accessor _applysecVisible = true
   @state() accessor _copysecVisible = true
+
+  private _closesWithQuestion = false
 
   /**
    * Sets i18n labels and triggers Lit re-render.
@@ -174,10 +178,28 @@ export class SeSvgSourceEditorDialog extends LitElement {
 
   // --- Event handlers (class-field arrows) ---
 
+  /** The window should close. Whoever hears of it closes it, or asks first about what was typed. */
   private _onCancelClick = (): void => {
+    const ta = this.shadowRoot?.querySelector('textarea')
     this.dispatchEvent(new CustomEvent('change', {
-      detail: { dialog: 'closed' }
+      detail: { value: ta?.value ?? '', dialog: 'closed' }
     }))
+  }
+
+  /** After a few Escapes without another key, the browser closes a question and the window behind it with one. */
+  private _onDialogCancel = (): void => {
+    this._closesWithQuestion = document.querySelector('se-plain-alert-dialog') !== null
+  }
+
+  /**
+   * The browser has closed it, on Escape or another way. A page may not forbid that each time, so the window comes
+   * back, with what was typed, and asks to be closed as its button does.
+   */
+  private _onDialogClose = (): void => {
+    if (this.dialog !== 'open') { return }
+    this.shadowRoot?.querySelector('dialog')?.showModal()
+    this.shadowRoot?.querySelector('textarea')?.focus()
+    if (!this._closesWithQuestion) { this._onCancelClick() }
   }
 
   private _onCopyClick = (): void => {
@@ -196,21 +218,16 @@ export class SeSvgSourceEditorDialog extends LitElement {
 
   private _onToggleDynamic = (e: Event): void => {
     const checked = (e.target as HTMLInputElement).checked
+    const ta = this.shadowRoot?.querySelector('textarea')
     this.dispatchEvent(new CustomEvent('change', {
-      detail: { dynamic: checked, dialog: 'dynamic' }
-    }))
-  }
-
-  private _onDialogClose = (): void => {
-    this.dispatchEvent(new CustomEvent('change', {
-      detail: { dialog: 'closed' }
+      detail: { dynamic: checked, value: ta?.value ?? '', dialog: 'dynamic' }
     }))
   }
 
   render () {
     const dynamicChecked = getSvgEditor().configObj.curConfig.dynamicOutput
     return html`
-      <dialog @close=${this._onDialogClose}>
+      <dialog @cancel=${this._onDialogCancel} @close=${this._onDialogClose}>
         <div id="svg_source_container">
           <div id="tool_source_back" class="toolbar_button"
                style=${this._applysecVisible ? 'display:block' : 'display:none'}>
@@ -228,7 +245,7 @@ export class SeSvgSourceEditorDialog extends LitElement {
           </form>
           <label class="tool_label" for="tool_source_dynamic">
             <input type="checkbox" id="tool_source_dynamic"
-                   ?checked=${dynamicChecked}
+                   .checked=${live(dynamicChecked)}
                    @change=${this._onToggleDynamic}>${this._toggleDynamicLabel}
           </label>
         </div>

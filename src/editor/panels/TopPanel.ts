@@ -9,6 +9,7 @@ import {
   type PathActionsLike
 } from '../typed-events.js'
 import topPanelHTML from './TopPanel.html'
+import { isDialogOpen } from '../common/open-dialog.js'
 import { setDialogVisibility } from '../dialogs/setDialogVisibility.js'
 import { LivePreviewSession } from './LivePreviewSession.js'
 
@@ -19,25 +20,33 @@ const safeClick = (el: HTMLElement | null, handler: EventListenerOrEventListener
   if (el) $click(el, handler)
 }
 
+/** Elements without an `x` and a `y` of their own: the two fields move them. */
+const MOVED_BY_XY = ['g', 'polyline', 'path']
+
 /*
  * register actions for left panel
  */
 class TopPanel {
   editor: Editor
-  // True while a live-preview dimension edit is open (#4): the keystrokes preview
-  // without undo, wrapped in one beginUndoableChange/finishUndoableChange so the
-  // whole edit commits as a single undo entry from the pre-edit value.
-  private _attrUndoOpen = false
+  // Live-preview session for the fields of `attrChanger` (#4): the keystrokes preview
+  // without undo, and the whole edit commits as a single undo entry from the pre-edit value.
+  private readonly attrPreview = new LivePreviewSession(() => this.editor.svgCanvas.undoMgr, { finish: () => { this._finishEdit(MOVED_BY_XY) } })
 
   // Live-preview session for font-size (audit #29 #4): one undo entry per edit,
   // applied live on each keystroke. The arrow defers `this.editor` until first use.
   private readonly fontSizePreview = new LivePreviewSession(() => this.editor.svgCanvas.undoMgr)
+  private readonly letterSpacingPreview = new LivePreviewSession(() => this.editor.svgCanvas.undoMgr, { finish: () => { this._finishEdit(['text']) } })
+  private readonly wordSpacingPreview = new LivePreviewSession(() => this.editor.svgCanvas.undoMgr, { finish: () => { this._finishEdit(['text']) } })
+  private readonly textLengthPreview = new LivePreviewSession(() => this.editor.svgCanvas.undoMgr, { finish: () => { this._finishEdit(['text']) } })
 
-  // Rotation reuses the session (single `transform` attr). Rect-radius can't (it
-  // sets rx+ry together), so it snapshots the originals for one command on commit.
+  // Rotation reuses the session (single `transform` attr), and so does rect-radius (`rx` takes
+  // `ry` along). Blur snapshots the filter itself.
   private readonly rotationPreview = new LivePreviewSession(() => this.editor.svgCanvas.undoMgr)
-  private _rectRadiusOrig: { rx: string | null; ry: string | null } | null = null
-  private _blurPreviewOpen = false
+  private readonly radiusPreview = new LivePreviewSession(() => this.editor.svgCanvas.undoMgr)
+  private readonly blurPreview = new LivePreviewSession(() => this.editor.svgCanvas.undoMgr, {
+    begin: () => { this.editor.svgCanvas.beginBlurPreview() },
+    finish: () => { this.editor.svgCanvas.finishBlurPreview() }
+  })
 
   /**
    * @param editor svgedit handler
@@ -223,8 +232,10 @@ class TopPanel {
       const elname = elem.nodeName
 
       const angle = this.editor.svgCanvas.getRotationAngle(elem)
+      // A drag turns nothing. But it can merge the rotation into a matrix, and the canvas finds none in that.
+      const isDragged = this.editor.svgCanvas.dragStartTransforms?.has(elem) ?? false
       const angleEl = $id('angle') as SeValueElement | null
-      if (angleEl) angleEl.value = angle
+      if (angleEl && !isDragged) angleEl.value = angle
 
       const blurval = Number(this.editor.svgCanvas.getBlur(elem)) * 10
       const blurEl = $id('blur') as SeValueElement | null
@@ -252,7 +263,7 @@ class TopPanel {
           let y
 
           // Get BBox vals for g, polyline and path
-          if (['g', 'polyline', 'path'].includes(elname)) {
+          if (MOVED_BY_XY.includes(elname)) {
             const bb = this.editor.svgCanvas.getStrokedBBox([elem])
             if (bb) {
               ;({ x, y } = bb)
@@ -296,7 +307,7 @@ class TopPanel {
           this.hideTool('tool_reorient')
         }
         const reorientEl = $id('tool_reorient') as SeButtonElement | null
-        if (reorientEl) reorientEl.disabled = angle === 0
+        if (reorientEl && !isDragged) reorientEl.disabled = angle === 0
       } else {
         const point = this.path.getNodePoint()
         const addSubpathEl = $id('tool_add_subpath') as SeButtonElement | null
@@ -481,11 +492,7 @@ class TopPanel {
       )
     }
 
-    // update history buttons
-    const undoEl = $id('tool_undo') as SeButtonElement | null
-    if (undoEl) undoEl.disabled = this.editor.svgCanvas.undoMgr.getUndoStackSize() === 0
-    const redoEl = $id('tool_redo') as SeButtonElement | null
-    if (redoEl) redoEl.disabled = this.editor.svgCanvas.undoMgr.getRedoStackSize() === 0
+    this.updateHistoryButtons()
 
     this.editor.svgCanvas.addedNew = false
 
@@ -505,6 +512,15 @@ class TopPanel {
     } else {
       $id('selLayerNames')?.setAttribute('disabled', 'disabled')
     }
+  }
+
+  /** Turns Undo and Redo on or off, as there are steps for them. */
+  updateHistoryButtons (): void {
+    const { undoMgr } = this.editor.svgCanvas
+    const undoEl = $id('tool_undo') as SeButtonElement | null
+    if (undoEl) undoEl.disabled = undoMgr.getUndoStackSize() === 0
+    const redoEl = $id('tool_redo') as SeButtonElement | null
+    if (redoEl) redoEl.disabled = undoMgr.getRedoStackSize() === 0
   }
 
   /**
@@ -539,19 +555,16 @@ class TopPanel {
   }
 
   clickUndo () {
-    const { undoMgr, textActions } = this.editor.svgCanvas
-    if (undoMgr.getUndoStackSize() > 0) {
-      undoMgr.undo()
-      this.editor.layersPanel.populateLayers()
-      if (this.editor.svgCanvas.getMode() === 'textedit') {
-        textActions.clear()
-      }
-    }
+    // What is in a dialog belongs to the drawing as it is now.
+    if (isDialogOpen()) { return }
+    // Also when there is no step yet: what is still open can become one.
+    this.editor.svgCanvas.undoMgr.undo()
+    this.editor.layersPanel.populateLayers()
   }
 
   clickRedo () {
     const { undoMgr } = this.editor.svgCanvas
-    if (undoMgr.getRedoStackSize() > 0) {
+    if (undoMgr.getRedoStackSize() > 0 && !isDialogOpen()) {
       undoMgr.redo()
       this.editor.layersPanel.populateLayers()
     }
@@ -559,38 +572,11 @@ class TopPanel {
 
   changeRectRadius (e: Event): void {
     const svgCanvas = this.editor.svgCanvas
-    const selected = svgCanvas.getSelectedElements()[0]
-    if (selected?.tagName !== 'rect') { return }
     const val = (e.target as HTMLInputElement).value
-    if (e.type === 'input') {
-      // rx+ry change together, so snapshot the originals once (the undo-trap fix)
-      // and preview without recording a per-keystroke command.
-      if (!this._rectRadiusOrig) {
-        this._rectRadiusOrig = { rx: selected.getAttribute('rx'), ry: selected.getAttribute('ry') }
-      }
-      svgCanvas.setRectRadius(val, true)
-    } else if (this._rectRadiusOrig) {
-      svgCanvas.setRectRadius(val, true)
-      this._finishRectRadius()
-    } else {
-      svgCanvas.setRectRadius(val)
-    }
-  }
-
-  /** Commit an open rect-radius preview into one rx/ry undo command (#4; also focusout). */
-  private _finishRectRadius = (): void => {
-    const orig = this._rectRadiusOrig
-    this._rectRadiusOrig = null
-    if (!orig) { return }
-    const svgCanvas = this.editor.svgCanvas
-    const selected = svgCanvas.getSelectedElements()[0]
-    if (selected?.tagName !== 'rect') { return }
-    const rx = selected.getAttribute('rx')
-    const ry = selected.getAttribute('ry')
-    if (orig.rx === rx && orig.ry === ry) { return }
-    const { ChangeElementCommand } = svgCanvas.history
-    svgCanvas.addCommandToHistory(new ChangeElementCommand(selected, { rx: orig.rx, ry: orig.ry }, 'Radius'))
-    svgCanvas.call('changed', [selected])
+    this.radiusPreview.handle(
+      e.type, 'rx', svgCanvas.getSelectedElements(),
+      (preventUndo) => svgCanvas.setRectRadius(val, preventUndo)
+    )
   }
 
   changeFontSize (e: Event): void {
@@ -602,12 +588,26 @@ class TopPanel {
     )
   }
 
+  /** Puts back what the letters typed so far have changed: each one starts from where the first one did. */
+  private restartTyping (isMove = false): void {
+    const { svgCanvas } = this.editor
+    // A connector follows the shape on its way back too: the next letter need not move it again.
+    if (isMove) { svgCanvas.call('before-move') }
+    for (const elem of svgCanvas.undoMgr.restartUndoableChange()) {
+      svgCanvas.selectorManager.requestSelector(elem)?.resize()
+    }
+    if (isMove) { svgCanvas.call('after-move') }
+  }
+
   changeRotationAngle (e: Event): void {
     const svgCanvas = this.editor.svgCanvas
     const val = (e.target as HTMLInputElement).value
     this.rotationPreview.handle(
       e.type, 'transform', svgCanvas.getSelectedElements(),
-      (preventUndo) => svgCanvas.setRotationAngle(val, preventUndo)
+      (preventUndo) => {
+        if (preventUndo) { this.restartTyping() }
+        svgCanvas.setRotationAngle(val, preventUndo)
+      }
     )
     const reorientEl = $id('tool_reorient')
     if (reorientEl) {
@@ -622,27 +622,18 @@ class TopPanel {
   changeBlur (e: Event): void {
     const svgCanvas = this.editor.svgCanvas
     const val = Number((e.target as HTMLInputElement).value) / 10
-    if (e.type === 'input') {
-      // Live preview: snapshot the original filter state on the first keystroke,
-      // then preview each value with no per-keystroke history (#4).
-      if (!this._blurPreviewOpen) {
-        svgCanvas.beginBlurPreview()
-        this._blurPreviewOpen = true
-      }
-      svgCanvas.setBlurNoUndo(val)
-    } else if (this._blurPreviewOpen) {
-      svgCanvas.setBlurNoUndo(val)
-      this._finishBlur()
-    } else {
-      svgCanvas.setBlur(val, true) // direct commit (no preview ran)
-    }
+    this.blurPreview.handle(
+      e.type, 'filter', svgCanvas.getSelectedElements(),
+      (preventUndo) => preventUndo ? svgCanvas.setBlurNoUndo(val) : svgCanvas.setBlur(val, true)
+    )
   }
 
-  /** Commit an open blur preview into one undo entry (#4; also focusout). */
-  private _finishBlur = (): void => {
-    if (!this._blurPreviewOpen) { return }
-    this._blurPreviewOpen = false
-    this.editor.svgCanvas.finishBlurPreview()
+  /** What was typed into a field so far is a step now, unless it was typed for the elements given. */
+  leaveFields (selected?: (Element | null)[]): void {
+    for (const preview of [
+      this.attrPreview, this.fontSizePreview, this.rotationPreview, this.radiusPreview, this.blurPreview,
+      this.letterSpacingPreview, this.wordSpacingPreview, this.textLengthPreview
+    ]) { preview.leave(selected) }
   }
 
   clickGroup () {
@@ -707,32 +698,30 @@ class TopPanel {
     }
 
     const svgCanvas = this.editor.svgCanvas
-    if (e.type === 'input') {
-      // Live preview: open one undoable change on the first keystroke, then apply
-      // each keystroke without recording a command (#4).
-      if (!this._attrUndoOpen) {
-        svgCanvas.undoMgr.beginUndoableChange(attr, svgCanvas.getSelectedElements())
-        this._attrUndoOpen = true
+    const selected = svgCanvas.getSelectedElements()
+    this.attrPreview.handle(e.type, attr, selected, (preventUndo) => {
+      if (preventUndo) {
+        this.restartTyping(selected.some(elem => elem && MOVED_BY_XY.includes(elem.tagName)))
+        svgCanvas.changeSelectedAttributeNoUndo(attr, val)
+      } else {
+        // No preview ran (path-node inputs, or a programmatic change) — commit directly.
+        svgCanvas.changeSelectedAttribute(attr, val)
       }
-      svgCanvas.changeSelectedAttributeNoUndo(attr, val)
-    } else if (this._attrUndoOpen) {
-      // Commit the previewed edit: apply the final value, then close the undoable
-      // change captured at the first keystroke -> one undo entry (pre-edit -> final).
-      svgCanvas.changeSelectedAttributeNoUndo(attr, val)
-      this._finishAttrEdit()
-    } else {
-      // No preview ran (path-node inputs, or a programmatic change) — commit directly.
-      svgCanvas.changeSelectedAttribute(attr, val)
-    }
+    })
     return true
   }
 
-  /** Close the live-preview undoable change (if open), recording a single command (#4). */
-  private _finishAttrEdit = (): void => {
-    if (!this._attrUndoOpen) return
-    this._attrUndoOpen = false
-    const cmd = this.editor.svgCanvas.undoMgr.finishUndoableChange()
-    if (!cmd.isEmpty()) this.editor.svgCanvas.undoMgr.addCommandToHistory(cmd)
+  /**
+   * Close the live-preview undoable change, recording a single command (#4).
+   * @param told - the kinds of elements whose previews told nothing, so that their change is told now, once
+   */
+  private _finishEdit (told: string[]): void {
+    const { svgCanvas } = this.editor
+    const cmd = svgCanvas.undoMgr.finishUndoableChange()
+    if (cmd.isEmpty()) return
+    svgCanvas.undoMgr.addCommandToHistory(cmd)
+    const changed = cmd.elements().filter(({ tagName }) => told.includes(tagName))
+    if (changed.length) svgCanvas.call('changed', changed)
   }
 
   convertToPath () {
@@ -877,15 +866,24 @@ class TopPanel {
   }
 
   changeLetterSpacing (e: Event): void {
-    this.editor.svgCanvas.setLetterSpacing((e.target as HTMLInputElement).value)
+    const { svgCanvas } = this.editor
+    const { value } = e.target as HTMLInputElement
+    this.letterSpacingPreview.handle(e.type, 'letter-spacing', svgCanvas.getSelectedElements(),
+      preventUndo => svgCanvas.setLetterSpacing(value, preventUndo))
   }
 
   changeWordSpacing (e: Event): void {
-    this.editor.svgCanvas.setWordSpacing((e.target as HTMLInputElement).value)
+    const { svgCanvas } = this.editor
+    const { value } = e.target as HTMLInputElement
+    this.wordSpacingPreview.handle(e.type, 'word-spacing', svgCanvas.getSelectedElements(),
+      preventUndo => svgCanvas.setWordSpacing(value, preventUndo))
   }
 
   changeTextLength (e: Event): void {
-    this.editor.svgCanvas.setTextLength((e.target as HTMLInputElement).value)
+    const { svgCanvas } = this.editor
+    const { value } = e.target as HTMLInputElement
+    this.textLengthPreview.handle(e.type, 'textLength', svgCanvas.getSelectedElements(),
+      preventUndo => svgCanvas.setTextLength(value, preventUndo))
   }
 
   changeLengthAdjust (evt: Event): void {
@@ -1022,10 +1020,10 @@ class TopPanel {
     $id('angle')?.addEventListener('focusout', () => this.rotationPreview.finishIfOpen())
     $id('blur')?.addEventListener('change', this.changeBlur.bind(this))
     $id('blur')?.addEventListener('input', this.changeBlur.bind(this))
-    $id('blur')?.addEventListener('focusout', this._finishBlur)
+    $id('blur')?.addEventListener('focusout', () => this.blurPreview.finishIfOpen())
     $id('rect_rx')?.addEventListener('change', this.changeRectRadius.bind(this))
     $id('rect_rx')?.addEventListener('input', this.changeRectRadius.bind(this))
-    $id('rect_rx')?.addEventListener('focusout', this._finishRectRadius)
+    $id('rect_rx')?.addEventListener('focusout', () => this.radiusPreview.finishIfOpen())
     $id('font_size')?.addEventListener('change', this.changeFontSize.bind(this))
     $id('font_size')?.addEventListener('input', this.changeFontSize.bind(this))
     $id('font_size')?.addEventListener('focusout', () => this.fontSizePreview.finishIfOpen())
@@ -1044,18 +1042,15 @@ class TopPanel {
     $id('tool_text_anchor')?.addEventListener('change', (evt: Event) =>
       this.clickTextAnchor(evt)
     )
-    $id('tool_letter_spacing')?.addEventListener(
-      'change',
-      this.changeLetterSpacing.bind(this)
-    )
-    $id('tool_word_spacing')?.addEventListener(
-      'change',
-      this.changeWordSpacing.bind(this)
-    )
-    $id('tool_text_length')?.addEventListener(
-      'change',
-      this.changeTextLength.bind(this)
-    )
+    $id('tool_letter_spacing')?.addEventListener('change', this.changeLetterSpacing.bind(this))
+    $id('tool_letter_spacing')?.addEventListener('input', this.changeLetterSpacing.bind(this))
+    $id('tool_letter_spacing')?.addEventListener('focusout', () => this.letterSpacingPreview.finishIfOpen())
+    $id('tool_word_spacing')?.addEventListener('change', this.changeWordSpacing.bind(this))
+    $id('tool_word_spacing')?.addEventListener('input', this.changeWordSpacing.bind(this))
+    $id('tool_word_spacing')?.addEventListener('focusout', () => this.wordSpacingPreview.finishIfOpen())
+    $id('tool_text_length')?.addEventListener('change', this.changeTextLength.bind(this))
+    $id('tool_text_length')?.addEventListener('input', this.changeTextLength.bind(this))
+    $id('tool_text_length')?.addEventListener('focusout', () => this.textLengthPreview.finishIfOpen())
     $id('tool_length_adjust')?.addEventListener('change', (evt: Event) =>
       this.changeLengthAdjust(evt)
     )
@@ -1083,7 +1078,7 @@ class TopPanel {
     liveAttrIds.forEach(attrId => {
       $id(attrId)?.addEventListener('input', this.attrChanger.bind(this))
       // focusout closes the undoable change if the user tabs/clicks away without a commit.
-      $id(attrId)?.addEventListener('focusout', this._finishAttrEdit)
+      $id(attrId)?.addEventListener('focusout', () => this.attrPreview.finishIfOpen())
     })
   }
 }

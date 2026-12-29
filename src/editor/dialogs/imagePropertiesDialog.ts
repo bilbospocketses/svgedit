@@ -2,7 +2,7 @@ import { LitElement, html, css } from 'lit'
 import { customElement, property, state, query } from 'lit/decorators.js'
 import SvgCanvas from '@svgedit/svgcanvas'
 
-const { isValidUnit } = SvgCanvas
+const { readLength } = SvgCanvas
 
 /** Dialog for editing document/image properties: title, canvas dimensions, and image-save mode (embed vs. reference). */
 @customElement('se-img-prop-dialog')
@@ -32,9 +32,10 @@ export class SeImgPropDialog extends LitElement {
     }
 
     #svg_docprops_container {
+      display: flow-root; /* the floating fields stay on its background */
       padding: 10px;
       background-color: var(--se-border-strong);
-      color: var(--se-on-accent);
+      color: var(--se-text);
       border: 1px solid var(--se-border);
       opacity: 1.0;
       font-family: var(--se-font-sans);
@@ -133,7 +134,7 @@ export class SeImgPropDialog extends LitElement {
 
   attributeChangedCallback (name: string, oldValue: string | null, newValue: string | null): void {
     super.attributeChangedCallback(name, oldValue, newValue)
-    if (oldValue === newValue) return
+    // Also when it is the same as before: the field can have a canceled entry.
     switch (name) {
       case 'title':
         void this.updateComplete.then(() => {
@@ -270,6 +271,7 @@ export class SeImgPropDialog extends LitElement {
   protected updated (changed: Map<string, unknown>): void {
     if (changed.has('dialog')) {
       if (this.dialog === 'open') {
+        for (const input of [this._canvasWidth, this._canvasHeight]) input.parentElement?.classList.remove('error')
         if (this._dialog && !this._dialog.open) this._dialog.showModal()
       } else {
         if (this._dialog?.open) this._dialog.close()
@@ -310,20 +312,13 @@ export class SeImgPropDialog extends LitElement {
 
   private _onSave = (): void => {
     let saveOpt = ''
-    const w = this._canvasWidth.value
-    const h = this._canvasHeight.value
     let valid = true
-    if (w !== 'fit' && !isValidUnit('width', w)) {
-      this._canvasWidth.parentElement?.classList.add('error')
-      valid = false
-    } else {
-      this._canvasWidth.parentElement?.classList.remove('error')
-    }
-    if (h !== 'fit' && !isValidUnit('height', h)) {
-      this._canvasHeight.parentElement?.classList.add('error')
-      valid = false
-    } else {
-      this._canvasHeight.parentElement?.classList.remove('error')
+    for (const [name, input] of [['width', this._canvasWidth], ['height', this._canvasHeight]] as const) {
+      const text = input.value
+      // The size that the page has now is right, however it is written here.
+      const isWrong = text !== 'fit' && text !== this.getAttribute(name) && isNaN(readLength(name, text))
+      input.parentElement?.classList.toggle('error', isWrong)
+      if (isWrong) { valid = false }
     }
     if (!valid) { return }
     if (this._imageOptEmbed.checked) {
@@ -361,7 +356,7 @@ export class SeImgPropDialog extends LitElement {
 
   render () {
     return html`
-      <dialog id="svg_docprops" aria-label="Image properties" @close=${this._onCancel}>
+      <dialog id="svg_docprops" aria-label=${this._labelImageProps} @close=${this._onCancel}>
         <div id="svg_docprops_container">
           <div id="tool_docprops_back" class="toolbar_button">
             <button id="tool_docprops_save" @click=${this._onSave}>${this._labelOk}</button>

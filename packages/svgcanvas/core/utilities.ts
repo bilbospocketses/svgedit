@@ -5,6 +5,7 @@
  *
  */
 
+import { findById, readHrefIds, readUrlIds } from './used-ids.js'
 import { NS } from './namespaces.js'
 import { getTypeMap, shortFloat } from './units.js'
 import {
@@ -83,6 +84,9 @@ export const toXml = (str: string): string => {
 
   return str.replace(/[&<>"']/g, (char) => xmlEntities[char] ?? char)
 }
+
+/** The text as an input field of one line holds it: without its line breaks. */
+export const toOneLine = (str: string): string => str.replace(/[\r\n]+/g, '')
 
 // This code was written by Tyler Akins and has been placed in the
 // public domain.  It would be nice if you left this header intact.
@@ -850,7 +854,8 @@ export const getBBoxWithTransform = (
 
   const transformAttr = (elem as Element & { getAttribute?: (n: string) => string | null }).getAttribute?.('transform') ?? ''
   const hasMatrixAttr = transformAttr.includes('matrix(')
-  if (transformAttr.includes('rotate(') && !hasMatrixAttr) {
+  // Reads a rotation that stands alone
+  if (transformAttr.includes('rotate(') && !hasMatrixAttr && getTransformList(elem)?.numberOfItems === 1) {
     const nums = transformAttr.match(/-?\d*\.?\d+/g)?.map(Number) || []
     const [angle = 0, cx = 0, cy = 0] = nums
     const rad = angle * Math.PI / 180
@@ -900,10 +905,6 @@ export const getBBoxWithTransform = (
         const f = vals[5] ?? 0
         rotatedBBox = { ...rotatedBBox, x: rotatedBBox.x + e, y: rotatedBBox.y + f }
       }
-      const isRightAngle = Math.abs(angle % 90) < 0.001
-      if (tag !== 'path' && isRightAngle && typeof addSVGElementsFromJson === 'function') {
-        addSVGElementsFromJson({ element: 'path', attr: {} })
-      }
       return rotatedBBox
     }
   }
@@ -912,9 +913,9 @@ export const getBBoxWithTransform = (
   const angle = getRotationAngleFromTransformList(tlist)
   const hasMatrixXForm = hasMatrixTransform(tlist)
 
-  if (angle || hasMatrixXForm) {
+  if (tlist?.numberOfItems) {
     let goodBb: BBoxObject | false = false
-    if (bBoxCanBeOptimizedOverNativeGetBBox(angle, hasMatrixXForm)) {
+    if ((angle || hasMatrixXForm) && bBoxCanBeOptimizedOverNativeGetBBox(angle, hasMatrixXForm)) {
       const elemNames = ['circle', 'ellipse', 'path', 'line', 'polyline', 'polygon']
       if (elemNames.includes(elem.tagName)) {
         const pathBox = getBBoxOfElementAsPath(
@@ -1087,16 +1088,20 @@ export const getStrokedBBoxDefaultVisible = (elems?: Element[] | null): BBoxObje
  * @param toRad - When true returns the value in radians rather than degrees
  * @returns The angle in degrees or radians
  */
-/** Get the rotation angle from a transform list. Returns degrees unless toRad=true. */
+/**
+ * Get the rotation angle from a transform list. Returns degrees unless toRad=true. Only moves may stand
+ * in front of the rotation: behind a stretch or a mirroring its angle is not the one that is seen.
+ */
 export const getRotationAngleFromTransformList = (tlist: SVGTransformList | undefined | null, toRad?: boolean): number => {
   if (!tlist) {
     return 0
   } // <svg> element have no tlist
   for (let i = 0; i < tlist.numberOfItems; ++i) {
-    const xform = tlist.getItem(i)
-    if (xform.type === 4) {
-      return toRad ? (xform.angle * Math.PI) / 180.0 : xform.angle
+    const { type, angle, matrix: { a, b, c, d } } = tlist.getItem(i)
+    if (type === 4) {
+      return toRad ? (angle * Math.PI) / 180.0 : angle
     }
+    if (a !== 1 || b !== 0 || c !== 0 || d !== 1) { break }
   }
   return 0.0
 }
@@ -1109,14 +1114,12 @@ export let getRotationAngle = (elem?: Element | null, toRad?: boolean): number =
   return getRotationAngleFromTransformList(tlist, toRad)
 }
 
-/** Get the reference element associated with the given attribute value. */
-export const getRefElem = (attrVal: string | null | undefined): Element | null => {
-  if (!attrVal) return null
-  const url = getUrlFromAttr(attrVal)
-  if (!url) return null
-  const id = url[0] === '#' ? url.slice(1) : url
-  return getElement(id)
-}
+/** Get the element that the first `url(...)` in the given attribute value refers to. */
+export const getRefElem = (attrVal: string | null | undefined): Element | null =>
+  findById(readUrlIds(attrVal)[0] ?? [], getElement)
+
+/** Get the element that the given element's `href` refers to. */
+export const getHrefElem = (elem: Element): Element | null => findById(readHrefIds(getHref(elem)), getElement)
 
 /**
  * The value a CSS property has on an element in the document, whether it comes from the attribute of
@@ -1230,16 +1233,22 @@ export const cleanupElement = (element: Element): void => {
   })
 }
 
-/**
- * Round value to for snapping.
- * @function module:utilities.snapToGrid
- */
-export const snapToGrid = (value: number): number => {
+/** The distance between two lines of the grid that shapes snap to. */
+export const getSnappingDistance = (): number => {
   const unit: string = svgCanvas.getBaseUnit()
   let stepSize: number = Number(svgCanvas.getSnappingStep())
   if (unit !== 'px') {
     stepSize *= getTypeMap()[unit] ?? 1
   }
+  return stepSize
+}
+
+/**
+ * Round value to for snapping.
+ * @function module:utilities.snapToGrid
+ */
+export const snapToGrid = (value: number): number => {
+  const stepSize = getSnappingDistance()
   return Math.round(value / stepSize) * stepSize
 }
 

@@ -1,6 +1,5 @@
 use anyhow::Result;
-use serde::Deserialize;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 /// `<PROGRAMDATA>\svgedit` (fallback `C:\ProgramData\svgedit`).
 pub fn data_root_for_windows(programdata: Option<&str>) -> PathBuf {
@@ -55,26 +54,9 @@ pub fn data_root_from_env() -> Result<PathBuf> {
     }
 }
 
-#[derive(Deserialize)]
-struct FlatConfig {
-    #[serde(rename = "webPort")]
-    web_port: Option<u16>,
-}
-
-/// Read `webPort` from `<data_root>/config.json`, tolerating a missing or invalid file.
-/// The 0a server persists the bound port here before it begins listening.
-pub fn read_web_port(data_root: &Path) -> Option<u16> {
-    let text = std::fs::read_to_string(data_root.join("config.json")).ok()?;
-    serde_json::from_str::<FlatConfig>(&text)
-        .ok()
-        .and_then(|c| c.web_port)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::fs;
-    use tempfile::tempdir;
 
     #[test]
     fn windows_data_root_uses_programdata_override() {
@@ -107,20 +89,5 @@ mod tests {
                 .join("share")
                 .join("svgedit")
         );
-    }
-
-    #[test]
-    fn read_web_port_extracts_value() {
-        let dir = tempdir().unwrap();
-        fs::write(dir.path().join("config.json"), r#"{"webPort":8137}"#).unwrap();
-        assert_eq!(read_web_port(dir.path()), Some(8137));
-    }
-
-    #[test]
-    fn read_web_port_tolerates_missing_or_garbage() {
-        let dir = tempdir().unwrap();
-        assert_eq!(read_web_port(dir.path()), None); // no file
-        fs::write(dir.path().join("config.json"), "not json").unwrap();
-        assert_eq!(read_web_port(dir.path()), None);
     }
 }

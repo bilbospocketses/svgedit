@@ -8,8 +8,9 @@ import SvgCanvas from '../../../packages/svgcanvas/svgcanvas.js'
  * SvgCanvas instance wired to #svgcanvas. The config object is byte-identical to
  * the per-file `createSvgCanvas` definitions this replaces, so behaviour is
  * unchanged; callers assign the return value to their own `svgCanvas` variable.
+ * @param settings Settings on top of these
  */
-export const createSvgCanvasFixture = () => {
+export const createSvgCanvasFixture = (settings: Record<string, unknown> = {}) => {
   document.body.textContent = ''
   const svgEditor = document.createElement('div')
   svgEditor.id = 'svg_editor'
@@ -42,6 +43,7 @@ export const createSvgCanvasFixture = () => {
     extPath: 'extensions/',
     extensions: [],
     initTool: 'select',
-    wireframe: false
+    wireframe: false,
+    ...settings
   })
 }

@@ -29,6 +29,7 @@ import { EmbedServer } from '../embed/server.js'
 import { setSvgEditor } from './svgEditorInstance.js'
 import { typedDetail } from './typed-events.js'
 import { setDialogVisibility } from './dialogs/setDialogVisibility.js'
+import type { SeSvgSourceEditorDialog } from './dialogs/svgSourceDialog.js'
 import { setPaletteWithErrors } from './components/palette-store.js'
 import { loadExtension } from './extensions/loadExtension.js'
 
@@ -66,7 +67,10 @@ const { $id, $click } = SvgCanvas
 class Editor {
   // --- Properties from Editor ---
   langChanged: boolean
+  /** Whether the drawing holds changes that are not saved. */
   showSaveWarning: boolean
+  /** Goes up with every change. What was changed while a save was writing is not in the file. */
+  changeCount = 0
   storagePromptState: 'ignore' | 'waiting' | 'closed'
   title: string
   $click: typeof $click
@@ -396,7 +400,7 @@ class Editor {
       version: SVGEDIT_VERSION,
       defaultDialogHandlers: {
         alert: (msg) => { seAlert(msg); return Promise.resolve() },
-        confirm: async (msg) => Boolean(await seConfirm(msg)),
+        confirm: async (msg) => (await seConfirm(msg)) === 'Ok',
         // M3 (#13): the in-app SePromptDialog is the default; hosts may still register their own handler.
         prompt: (msg, def) => sePrompt(msg, def ?? '')
       }
@@ -426,7 +430,7 @@ class Editor {
         this.configObj.curConfig.extensions.map(async (extname: string) => {
           try {
             // Vite cannot statically analyze these dynamic extension imports.
-            const imported = await import(/* @vite-ignore */ `${this.configObj.curConfig.extPath}/${encodeURIComponent(extname)}/${encodeURIComponent(extname)}.js`) as { default: { name?: string; init?: (...args: unknown[]) => unknown } }
+            const imported = await import(/* @vite-ignore */ `${this.configObj.extensionFolder()}/${encodeURIComponent(extname)}/${encodeURIComponent(extname)}.js`) as { default: { name?: string; init?: (...args: unknown[]) => unknown } }
             const { name = extname, init: initfn } = imported.default
             // await (not return) so a rejecting init() is isolated to this
             // extension instead of escaping to Promise.all (#36 F3).
@@ -493,7 +497,7 @@ class Editor {
   cancelTool () {
     const mode = this.svgCanvas.getMode()
     // list of modes that are currently save to cancel
-    const modesToCancel = ['zoom', 'rect', 'square', 'circle', 'ellipse', 'line', 'text', 'star', 'polygon', 'shapelib', 'image']
+    const modesToCancel = ['zoom', 'rect', 'square', 'circle', 'ellipse', 'line', 'text', 'star', 'polygon', 'shapelib', 'image', 'connector']
     if (modesToCancel.includes(mode)) {
       this.leftPanel.clickSelect()
     }
@@ -559,11 +563,27 @@ class Editor {
   /**
    * Clear the unsaved-changes warning. Called by save extensions after the
    * document has been successfully persisted (e.g., ext-opensave after
-   * `fileSave` resolves). Any subsequent edit re-arms the warning via
-   * the `elementChanged` handler.
+   * `fileSave` resolves), and after New and Open. Any subsequent edit re-arms the
+   * warning via {@link markChanged}.
    */
   markSaved () {
     this.showSaveWarning = false
+  }
+
+  /** Notes that the drawing holds changes that are not saved. */
+  markChanged (): void {
+    this.changeCount++
+    this.showSaveWarning = true
+  }
+
+  /**
+   * Called for every step that is added to the history, undone or done again, also when the action
+   * behind it sends no `changed` event.
+   * @listens module:svgcanvas.SvgCanvas#event:historychanged
+   */
+  historyChanged (): void {
+    this.markChanged()
+    this.topPanel.updateHistoryButtons()
   }
 
   /**
@@ -605,6 +625,7 @@ class Editor {
       const key = normalizeShortcut(e)
       // return if no shortcut defined for this key
       if (!keyHandler[key]) return
+      this.svgCanvas.finishDrag()
       // launch associated handler and preventDefault if necessary
       keyHandler[key].fn()
       if (keyHandler[key].pd) {
@@ -669,6 +690,9 @@ class Editor {
    * @fires module:svgcanvas.SvgCanvas#event:ext_selectedChanged
    */
   selectedChanged (_win: unknown, elems: Element[]): void {
+    // First, while the panels still show the elements that it was typed for.
+    this.topPanel.leaveFields(this.svgCanvas.getSelectedElements())
+    this.bottomPanel.leaveFields(this.svgCanvas.getSelectedElements())
     const mode = this.svgCanvas.getMode()
     if (mode === 'select') {
       this.leftPanel.clickSelect()
@@ -753,12 +777,13 @@ class Editor {
         }
         // Update selectedElement if element is no longer part of the image.
         // This occurs for the text elements in Firefox
-      } else if (elem && !this.selectedElement?.parentNode) {
+        // With several shapes selected there is none, whatever changed.
+      } else if (elem && !this.multiselected && !this.selectedElement?.parentNode) {
         this.selectedElement = elem
       }
     })
 
-    this.showSaveWarning = true
+    this.markChanged()
 
     // we update the contextual panel with potentially new
     // positional/sizing information (we DON'T want to update the
@@ -962,6 +987,9 @@ class Editor {
   hideSourceEditor (): void {
     const $editorDialog = $id('se-svg-editor-dialog')
     setDialogVisibility($editorDialog, false)
+    // Opening writes the source only if it differs from the last one written, so without this
+    // the dialog would show the typed text again after an undo.
+    $editorDialog?.setAttribute('value', '')
   }
 
   async saveSourceEditor (e: CustomEvent): Promise<void> {
@@ -975,10 +1003,11 @@ class Editor {
     }
 
     if (!this.svgCanvas.setSvgString(typedDetail<{ value: string }>(e).value)) {
-      const ok = await seConfirm(
-        this.i18next.t('notification.QerrorsRevertToSource')
+      const throwAway = this.i18next.t('notification.throwAway')
+      const answer = await seConfirm(
+        this.i18next.t('notification.QerrorsRevertToSource'), [throwAway, this.i18next.t('notification.keepEditing')]
       )
-      if (ok === 'Cancel') {
+      if (answer !== throwAway) {
         return
       }
       saveChanges()
@@ -1000,25 +1029,30 @@ class Editor {
     }
 
     if (editingsource) {
-      const origSource = this.svgCanvas.getSvgString()
-      if (origSource !== typedDetail<{ value: string }>(e).value) {
-        const ok = await seConfirm(
-          this.i18next.t('notification.QignoreSourceChanges')
-        )
-        if (ok !== 'Cancel') {
-          this.hideSourceEditor()
-        }
-      } else {
-        this.hideSourceEditor()
-      }
+      if (await this.maySourceGo(typedDetail<{ value: string }>(e).value)) { this.hideSourceEditor() }
     }
   }
 
-  toggleDynamicOutput (e: Event): void {
-    const detail = typedDetail<{ dynamic: boolean }>(e)
+  /** Whether the text in the source window may go. A text that is not the drawing's own is asked about. */
+  private async maySourceGo (text: string): Promise<boolean> {
+    if (this.svgCanvas.getSvgString() === text) { return true }
+    const throwAway = this.i18next.t('notification.throwAway')
+    const answer = await seConfirm(
+      this.i18next.t('notification.QignoreSourceChanges'), [throwAway, this.i18next.t('notification.keepEditing')]
+    )
+    return answer === throwAway
+  }
+
+  async toggleDynamicOutput (e: Event): Promise<void> {
+    const detail = typedDetail<{ dynamic: boolean, value: string }>(e)
+    const $editorDialog = $id('se-svg-editor-dialog')
+    if (!await this.maySourceGo(detail.value)) {
+      // The box shows the setting again.
+      ;($editorDialog as SeSvgSourceEditorDialog).requestUpdate()
+      return
+    }
     this.configObj.curConfig.dynamicOutput = detail.dynamic
     this.svgCanvas.setConfig(this.configObj.curConfig)
-    const $editorDialog = $id('se-svg-editor-dialog')
     const origSource = this.svgCanvas.getSvgString()
     setDialogVisibility($editorDialog, true)
     $editorDialog?.setAttribute('value', origSource)

@@ -258,7 +258,12 @@ describe('recalculate', function () {
     ['rotate(-20 325 210) matrix(-1 0 0 1 650 0)', [4, 1]],
     ['translate(40 30) rotate(20 325 210)', [2, 4]],
     ['rotate(20 365 240) translate(40 30)', [4, 2]],
-    ['matrix(-1 0 0 1 650 0) rotate(20 325 210) matrix(1 0 0.2 1 -42 0)', [1, 4, 1]]
+    ['matrix(-1 0 0 1 650 0) rotate(20 325 210) matrix(1 0 0.2 1 -42 0)', [1, 4, 1]],
+    // Rotations about another point than the middle of the rect
+    ['rotate(20 100 50)', [4]],
+    ['rotate(20)', [4]],
+    ['rotate(20 100 50) translate(40 30)', [4, 2]],
+    ['rotate(20 100 50) matrix(-1 0 0 1 650 0)', [4, 1]]
   ] as const) {
     it(`recalculateDimensions() only moves a rect with ${transform}`, () => {
       setUpRect()
@@ -275,6 +280,37 @@ describe('recalculate', function () {
       assert.deepEqual([...Array(list.numberOfItems).keys()].map(i => list.getItem(i).type), [...types])
     })
   }
+
+  for (const transform of [
+    'rotate(20 100 50) translate(200 150) scale(1.5 1.25) translate(-200 -150)',
+    'translate(12 -7) rotate(20 100 50) translate(200 150) scale(1.5 1.25) translate(-200 -150)',
+    'rotate(20 100 50) translate(40 30)',
+    'rotate(20 100 50) scale(1.2 0.8)',
+    'translate(12 -7) rotate(20 100 50) scale(1.2 0.8)'
+  ]) {
+    it(`recalculateDimensions() draws a rect with ${transform} where it was`, () => {
+      setUpRect()
+      elem.setAttribute('transform', transform)
+      const before = drawnPoints()
+
+      recalculate.recalculateDimensions(elem)
+
+      drawnPoints().forEach(([x, y], i) => {
+        assert.closeTo(x!, before[i]![0]!, 1e-6)
+        assert.closeTo(y!, before[i]![1]!, 1e-6)
+      })
+    })
+  }
+
+  it('recalculateDimensions() turns a resized rect about its new middle', () => {
+    setUpRect()
+    elem.setAttribute('transform', 'rotate(20 100 50) translate(200 150) scale(1.5 1.25) translate(-200 -150)')
+    recalculate.recalculateDimensions(elem)
+    const [x, y, width, height] = ['x', 'y', 'width', 'height'].map(name => Number(elem.getAttribute(name))) as [number, number, number, number]
+    const middle = transformPoint(x + width / 2, y + height / 2, getMatrix(elem))
+    assert.closeTo(middle.x, x + width / 2, 1e-6)
+    assert.closeTo(middle.y, y + height / 2, 1e-6)
+  })
 
   it('recalculateDimensions() moves the center of a rotation behind a matrix with the shape', () => {
     setUpRect()
@@ -2267,6 +2303,173 @@ describe('recalculate', function () {
       }
     })
   }
+
+  for (const [name, transform] of [
+    ['a move', 'translate(50 30)'],
+    ['a resize', 'translate(200 150) scale(2) translate(-200 -150)']
+  ] as const) {
+    it(`undo restores what ${name} changed in tspans inside other tspans and links`, () => {
+      setUp()
+      const text = document.createElementNS(NS.SVG, 'text')
+      text.innerHTML = '<tspan x="200" y="160">one<tspan x="200" y="180" dx="5 6">two</tspan></tspan>' +
+        '<a href="#"><tspan x="200 210" y="210" dy="7">three</tspan></a>'
+      for (const [attr, value] of Object.entries({ x: '200 220', y: '150', transform })) text.setAttribute(attr, value)
+      svg.append(text)
+      const read = () => [text, ...text.querySelectorAll('tspan')].map(elem =>
+        ['x', 'y', 'dx', 'dy', 'font-size'].map(attr => elem.getAttribute(attr)))
+      const before = read()
+
+      const cmd = recalculate.recalculateDimensions(text)
+      const after = read()
+      after.forEach((attrs, i) => assert.notDeepEqual(attrs, before[i], `element ${i} changed`))
+      for (let cycle = 1; cycle <= 2; cycle++) {
+        cmd!.unapply(null)
+        assert.deepEqual(read(), before, `undo ${cycle}`)
+        cmd!.apply(null)
+        assert.deepEqual(read(), after, `redo ${cycle}`)
+      }
+    })
+  }
+
+  it('undo restores what a resize changed in the distances of a text and the size of a link in it', () => {
+    setUp()
+    const text = document.createElementNS(NS.SVG, 'text')
+    text.innerHTML = 'one<a href="#" font-size="10"><tspan>two</tspan></a>'
+    for (const [attr, value] of Object.entries({
+      x: '200', y: '150', dx: '5 6', dy: '7', 'font-size': '20', transform: 'translate(200 150) scale(2) translate(-200 -150)'
+    })) text.setAttribute(attr, value)
+    svg.append(text)
+    const read = () => [text, ...text.querySelectorAll('*')].map(elem => ['dx', 'dy', 'font-size'].map(attr => elem.getAttribute(attr)))
+    const before = read()
+    const cmd = recalculate.recalculateDimensions(text)
+    const after = [['10 12', '14', '40'], [null, null, '20'], [null, null, null]]
+    assert.deepEqual(read(), after)
+    for (let cycle = 1; cycle <= 2; cycle++) {
+      cmd!.unapply(null)
+      assert.deepEqual(read(), before, `undo ${cycle}`)
+      cmd!.apply(null)
+      assert.deepEqual(read(), after, `redo ${cycle}`)
+    }
+  })
+
+  describe('a shape resized until it turns over', () => {
+    const PAINTS: Record<string, [string, Record<string, string>]> = {
+      transformed: ['linearGradient', { gradientTransform: 'rotate(45)' }],
+      borrowed: ['radialGradient', { href: '#plain' }],
+      'in-place': ['linearGradient', { gradientUnits: 'userSpaceOnUse', x2: '300' }],
+      tiles: ['pattern', { width: '0.5', height: '0.5' }],
+      plain: ['linearGradient', {}]
+    }
+    const RESIZE = 'translate(200 150) scale(-1.5 0.5) translate(-200 -150)'
+
+    /** A defs with every paint, and a rect with the given attributes. */
+    const setUpPainted = (attributes: Record<string, string>) => {
+      setUpRect()
+      const defs = document.createElementNS(NS.SVG, 'defs')
+      for (const [id, [tag, paintAttributes]] of Object.entries(PAINTS)) {
+        const paint = document.createElementNS(NS.SVG, tag)
+        paint.id = id
+        for (const [name, value] of Object.entries(paintAttributes)) paint.setAttribute(name, value)
+        defs.append(paint)
+      }
+      svg.append(defs)
+      for (const [name, value] of Object.entries(attributes)) elem.setAttribute(name, value)
+      return defs
+    }
+    const attributes = () => Object.fromEntries([...elem.attributes].map(({ name, value }) => [name, value]))
+
+    for (const [name, look] of Object.entries<Record<string, string>>({
+      'a gradient in drawing units': { fill: 'url(#in-place)' },
+      'a pattern': { fill: 'url(#tiles)' },
+      'a pattern on its outline': { stroke: 'url(#tiles)' },
+      'a plain gradient and a pattern': { fill: 'url(#plain)', stroke: 'url(#tiles)' },
+      'a filter': { filter: 'url(#soft)' }
+    })) {
+      for (const before of ['rotate(20 325 210)', 'rotate(20 100 50)', 'rotate(20 325 210) scale(1.2 0.8)', 'scale(1.2 0.8)']) {
+        it(`keeps ${name} mirrored with it, after ${before}`, () => {
+          const defs = setUpPainted({ ...look, transform: `${before} ${RESIZE}` })
+          const { transform: _pulled, ...start } = attributes()
+          const drawn = getMatrix(elem)
+
+          const cmd = recalculate.recalculateDimensions(elem)
+
+          const list = getTransformList(elem)!
+          const matrix = getMatrix(elem)
+          for (const key of ['a', 'b', 'c', 'd', 'e', 'f'] as const) assert.closeTo(matrix[key], drawn[key], 1e-6, key)
+          const { transform: resized, ...rest } = attributes()
+          assert.deepEqual(rest, start)
+          assert.equal(defs.children.length, Object.keys(PAINTS).length)
+          assert.deepEqual([...Array(list.numberOfItems).keys()].map(i => list.getItem(i).type), before.startsWith('rotate') ? [4, 1] : [1])
+          if (before.startsWith('rotate')) {
+            // The angle field turns a shape about its middle.
+            const middle = transformPoint(325, 210, list.getItem(1).matrix)
+            const turned = transformPoint(middle.x, middle.y, list.getItem(0).matrix)
+            assert.closeTo(turned.x, middle.x, 1e-6)
+            assert.closeTo(turned.y, middle.y, 1e-6)
+          }
+
+          cmd!.unapply(null)
+          assert.deepEqual(attributes(), start)
+          cmd!.apply(null)
+          assert.deepEqual(attributes(), { ...start, transform: resized! })
+        })
+      }
+    }
+
+    for (const [id, attribute, mirrored] of [
+      ['plain', 'x1', '100%'],
+      ['transformed', 'gradientTransform', 'matrix(-1,0,0,1,1,0) rotate(45)'],
+      ['borrowed', 'gradientTransform', 'matrix(-1,0,0,1,1,0)']
+    ] as const) {
+      it(`gets a new size and a mirrored copy of the gradient, in one undo step: ${id}`, () => {
+        const defs = setUpPainted({ fill: `url(#${id})`, stroke: `url(#${id})`, transform: `rotate(20 325 210) ${RESIZE}` })
+        const { transform: _pulled, ...start } = attributes()
+        const paints = defs.innerHTML
+
+        const cmd = recalculate.recalculateDimensions(elem)
+
+        const resized = attributes()
+        assert.deepEqual(getTransformList(elem)!.numberOfItems, 1)
+        assert.closeTo(Number(resized.width), 375, 1e-9)
+        for (const type of ['fill', 'stroke']) {
+          assert.notEqual(resized[type], `url(#${id})`)
+          assert.equal(utilities.getRefElem(resized[type])!.getAttribute(attribute), mirrored)
+        }
+        assert.ok(defs.innerHTML.startsWith(paints), 'the shared gradient is as it was')
+        cmd!.unapply(null)
+        assert.deepEqual(attributes(), start)
+        cmd!.apply(null)
+        assert.deepEqual(attributes(), resized)
+      })
+    }
+
+    for (const [name, transform] of [
+      ['sideways', 'matrix(-1 0 0 1 500 0)'], ['upside down', 'matrix(1 0 0 -1 0 500)'], ['about its diagonal', 'matrix(0 1 1 0 0 0)']
+    ] as const) {
+      it(`keeps the matrix of a path mirrored ${name} with a pattern, and writes one with a color into its points`, () => {
+        const path = document.createElementNS(NS.SVG, 'path')
+        const start = { d: 'M250,150 L350,150 L250,230 Z', fill: 'url(#tiles)', transform }
+        setUpPainted({}).after(path)
+        for (const [attr, value] of Object.entries(start)) path.setAttribute(attr, value)
+        assert.equal(recalculate.recalculateDimensions(path), null)
+        assert.deepEqual(Object.fromEntries([...path.attributes].map(({ name, value }) => [name, value])), start)
+        assert.equal(getTransformList(path)!.numberOfItems, 1)
+
+        path.setAttribute('fill', 'red')
+        assert.ok(recalculate.recalculateDimensions(path))
+        assert.notEqual(path.getAttribute('d'), start.d)
+        assert.equal(path.hasAttribute('transform'), false)
+      })
+    }
+
+    it('writes a size, not a matrix, when it does not turn over', () => {
+      setUpPainted({ fill: 'url(#tiles)', transform: 'rotate(20 325 210) translate(200 150) scale(1.5 0.5) translate(-200 -150)' })
+      recalculate.recalculateDimensions(elem)
+      assert.equal(getTransformList(elem)!.numberOfItems, 1)
+      assert.closeTo(Number(elem.getAttribute('width')), 375, 1e-9)
+      assert.equal(elem.getAttribute('fill'), 'url(#tiles)')
+    })
+  })
 
   it('recalculateDimensions() never flattens an <a> transform into its children', () => {
     setUp()

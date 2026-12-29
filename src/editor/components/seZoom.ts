@@ -1,6 +1,7 @@
 import { LitElement, html, css } from 'lit'
 import { customElement, property, state } from 'lit/decorators.js'
 import { styleMap } from 'lit/directives/style-map.js'
+import { readTyped } from '@svgedit/svgcanvas/core/units.js'
 import { getSvgEditor } from '../svgEditorInstance.js'
 import { maskImageStyle, seIconMask } from './component-utils.js'
 
@@ -124,7 +125,7 @@ export class SeZoom extends LitElement {
     ::slotted(*) {
       margin: 2px;
       padding: 3px;
-      color: var(--se-on-accent);
+      color: var(--se-text);
     }
     ::slotted(*:hover) {
       background-color: var(--se-accent-subtle);
@@ -319,9 +320,10 @@ export class SeZoom extends LitElement {
 
   private _triggerInputChanged() {
     const inputEl = this.shadowRoot?.querySelector('input') as HTMLInputElement | null
-    if (inputEl) {
-      this.value = inputEl.value
-    }
+    if (!inputEl) return
+    const typed = readTyped(inputEl.value)
+    // What is no number leaves the zoom, and the field shows that again.
+    if (isNaN(typed)) { inputEl.value = this.value } else { this.value = String(typed) }
   }
 
   private _increment = () => {

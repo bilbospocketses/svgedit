@@ -18,8 +18,7 @@ export default {
     const svgEditor = getSvgEditor()
     const svgCanvas = svgEditor.svgCanvas
     await loadExtensionTranslation(name, enLocale)
-    const { ChangeElementCommand } = svgCanvas.history
-    const addToHistory = (cmd: InstanceType<typeof ChangeElementCommand>): void => { svgCanvas.undoMgr.addCommandToHistory(cmd) }
+    const { BatchCommand, ChangeElementCommand } = svgCanvas.history
     const currentStyle: Record<string, string | number | null> = {}
     const { $id, $click } = svgCanvas
 
@@ -155,10 +154,16 @@ export default {
               if (currentStyle.strokeDashArray) {
                 change(target, 'stroke-dasharray', currentStyle.strokeDashArray)
               } else {
+                changes['stroke-dasharray'] = target.getAttribute('stroke-dasharray')
                 target.removeAttribute('stroke-dasharray')
               }
 
-              addToHistory(new ChangeElementCommand(target, changes))
+              // A batch, because extensions add to it what the change takes along, as a line's markers.
+              const cmd = new BatchCommand('Change style')
+              cmd.addSubCommand(new ChangeElementCommand(target, changes))
+              svgCanvas.endChanges({ cmd, elem: target })
+              // With nothing selected, the editor now shows the panel of the changed shape. Take it away.
+              if (!svgCanvas.getSelectedElements().length) { svgCanvas.clearSelection() }
             } else {
               getStyle({ elems: [target] })
             }

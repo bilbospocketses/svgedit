@@ -40,11 +40,8 @@ import { maskImageStyle, seIconMask } from './component-utils.js'
  *     at lines 115, 117; childNodes-iteration at lines 217-229 in the original)
  *     resolve naturally — the Lit version owns the input directly, so
  *     `size`, `style.width`, and the `keyup` listener bind declaratively.
- *   - `svgEditor.$click(this.$input, …)` at original line 235 replaced with
- *     declarative `@click=${this._onChange}`: the helper registered both
- *     `click` and `touchend`, which modern browsers double-fire on tap
- *     because they synthesize `click` from touch natively. Native `@click=`
- *     fires once.
+ *   - A click dispatches nothing. The browser sends `input` and `change` for the
+ *     arrows by itself, so a click that changes no number is no edit.
  *   - The original shared `CustomEvent('change')` allocated once at
  *     constructor is replaced with a fresh `new Event('change', …)` per
  *     dispatch (convention bullet 8).
@@ -121,42 +118,68 @@ export class SESpinInput extends LitElement {
           min=${ifDefined(this.min || undefined)}
           max=${ifDefined(this.max || undefined)}
           step=${ifDefined(this.step || undefined)}
+          @beforeinput=${this._onBeforeInput}
           @input=${this._onInput}
           @change=${this._onChange}
           @keyup=${this._onKeyup}
-          @click=${this._onChange}
+          @blur=${this._onBlur}
         />
       </div>
     `
   }
 
+  /** Whether a number was typed, or picked by an arrow, that no `change` has told of yet. */
+  private _isTyped = false
+
   // Class-field arrows auto-bind `this` (avoids @typescript-eslint/unbound-method
   // false-positive on Lit's `@event=${this._handler}` pattern, which Lit binds itself).
+
+  // Many people type a comma before the decimals, or paste a number with one. A browser set to English drops it, and
+  // 12,5 is 125, or it takes only the 12, or nothing. Every browser takes a dot, and only this command puts one in
+  // where the cursor is. A text that has a dot already, such as 1,234.5, is left to the browser.
+  private _onBeforeInput = (e: InputEvent) => {
+    if (!e.data?.includes(',') || e.data.includes('.')) return
+    e.preventDefault()
+    document.execCommand('insertText', false, e.data.replaceAll(',', '.'))
+  }
 
   // Live preview as the user types: a non-committing `input` (#4). The native `input`
   // is `composed`, so stop it and re-emit one host-level event. The NaN guard keeps
   // transient invalid input (empty / lone '-') from pushing garbage into consumers.
   private _onInput = (e: Event) => {
     e.stopPropagation()
-    const val = (e.target as HTMLInputElement).value
+    this._isTyped = true
+    const input = e.target as HTMLInputElement
+    // The browser gives no value for what is no number yet, such as `-` or `.`. Writing that back would
+    // empty the field while the user types.
+    if (input.validity.badInput) return
+    const val = input.value
     this.value = val
     if (val === '' || isNaN(Number(val))) return
     this.dispatchEvent(new Event('input', { bubbles: true, composed: true }))
   }
 
-  // Commit on blur (native change) and on spin-button click — one undoable `change`.
+  // Commit on blur, on Enter and by the arrows (native change) — one undoable `change`.
   private _onChange = (e: Event) => {
     e.stopPropagation()
-    this.value = (e.target as HTMLInputElement).value
-    this.dispatchEvent(new Event('change', { bubbles: true, composed: true }))
-  }
-
-  // Enter commits without waiting for blur (NaN-guarded like the preview).
-  private _onKeyup = (e: KeyboardEvent) => {
-    if (e.key !== 'Enter') return
+    this._isTyped = false
     const val = (e.target as HTMLInputElement).value
-    if (val === '' || isNaN(Number(val))) return
+    // An emptied field, or one with no number in it, names no value to change to.
+    if (val === '') return
     this.value = val
     this.dispatchEvent(new Event('change', { bubbles: true, composed: true }))
   }
+
+  // The browser tells of a new number at Enter, but not of the shown one typed again. That can be an edit
+  // too: an attribute that the file does not have shows as 0.
+  private _onKeyup = (e: KeyboardEvent) => {
+    if (e.key !== 'Enter' || !this._isTyped) return
+    const val = (e.target as HTMLInputElement).value
+    if (val === '' || isNaN(Number(val))) return
+    this._isTyped = false
+    this.value = val
+    this.dispatchEvent(new Event('change', { bubbles: true, composed: true }))
+  }
+
+  private _onBlur = () => { this._isTyped = false }
 }

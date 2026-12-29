@@ -1091,7 +1091,10 @@ export class Path {
   }
 
   endChanges (text?: string): void {
-    const cmd = new ChangeElementCommand(this.elem, { d: this.last_d ?? null }, text)
+    // With the transform as it stands, or a redo would put the center of a rotation into the new middle.
+    const cmd = new ChangeElementCommand(this.elem, {
+      d: this.last_d ?? null, transform: this.elem.getAttribute('transform')
+    }, text)
     svgCanvas.endChanges({ cmd, elem: this.elem })
   }
 

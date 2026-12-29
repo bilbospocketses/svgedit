@@ -438,6 +438,7 @@ class TextActions {
    * Switches the canvas to text-edit mode and places the cursor, optionally at given screen coordinates.
    */
   toEditMode (x?: number, y?: number): void {
+    svgCanvas.undoMgr.endTyping()
     this.#allowDbl = false
     svgCanvas.setCurrentMode('textedit')
     svgCanvas.selectorManager.requestSelector(this.#curtext as Element)!.showGrips(false)
@@ -496,6 +497,7 @@ class TextActions {
       // No content, so delete
       svgCanvas.deleteSelectedElements()
     }
+    svgCanvas.undoMgr.endTyping()
 
     this.#textinput?.blur()
 
@@ -536,7 +538,7 @@ class TextActions {
     const curtext = this.#curtext
 
     if (!curtext.parentNode) {
-      // Result of the ffClone, need to get correct element
+      // The text has left the drawing, so go on with the one that is selected
       const selectedElements = svgCanvas.getSelectedElements()
       this.#curtext = (selectedElements[0] as SVGTextElement | null | undefined) ?? null
       if (!this.#curtext) return

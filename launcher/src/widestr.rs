@@ -1,8 +1,7 @@
 //! Win32 wide-string helper.
 //!
 //! Converts a `&str` to a NUL-terminated UTF-16 buffer for the `*W` Windows
-//! APIs that take a `PCWSTR`. Extracted from the byte-identical copies that
-//! lived in `install_acl` and `single_instance`.
+//! APIs that take a `PCWSTR`.
 
 use std::ffi::OsStr;
 use std::os::windows::ffi::OsStrExt;

@@ -257,6 +257,45 @@ describe('PathActions', () => {
     })
   })
 
+  describe('Enter and Escape while a path is drawn', () => {
+    /** Presses both keys there, and gives what the path was told and how many keys the page took for itself. */
+    const pressBoth = (target: Element) => {
+      const told: string[] = []
+      vi.spyOn(pathActionsMethod, 'finishPath').mockImplementation(() => { told.push('finish') })
+      vi.spyOn(pathActionsMethod, 'cancelPath').mockImplementation(() => { told.push('cancel') })
+      const taken = ['Enter', 'Escape'].filter(key =>
+        !target.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true, composed: true, cancelable: true })))
+      // Every test before this one has left a listener on the document.
+      return { told: [...new Set(told)], taken }
+    }
+    beforeEach(() => {
+      svgCanvas.getCurrentMode.mockReturnValue('path')
+      svgCanvas.getDrawnPath.mockReturnValue(pathElement)
+    })
+    afterEach(() => { vi.restoreAllMocks() })
+
+    it('finishes and drops the path, but not while a dialog is open', () => {
+      const host = document.createElement('div')
+      document.body.append(host)
+      const root = host.attachShadow({ mode: 'open' })
+      root.innerHTML = '<dialog open><button>Ok</button></dialog>'
+      const button = root.querySelector('button')!
+      expect(pressBoth(button)).toEqual({ told: [], taken: [] })
+      expect(pressBoth(document.body)).toEqual({ told: [], taken: [] })
+      root.querySelector('dialog')!.removeAttribute('open')
+      expect(pressBoth(button)).toEqual({ told: ['finish', 'cancel'], taken: ['Enter', 'Escape'] })
+    })
+
+    it('leaves the keys to a field, also to one in a shadow tree', () => {
+      const host = document.createElement('div')
+      document.body.append(host)
+      host.attachShadow({ mode: 'open' }).innerHTML = '<input><textarea></textarea>'
+      const [input, textarea] = host.shadowRoot!.children
+      expect(pressBoth(input!), 'input').toEqual({ told: [], taken: [] })
+      expect(pressBoth(textarea!), 'textarea').toEqual({ told: [], taken: [] })
+    })
+  })
+
   describe('mouseDown', () => {
     it('should handle mouse down in path mode', () => {
       svgCanvas.getCurrentMode.mockReturnValue('path')

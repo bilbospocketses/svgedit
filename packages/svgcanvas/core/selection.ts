@@ -8,6 +8,7 @@
 import { NS } from './namespaces.js'
 import {
   getBBox,
+  getRotationAngleFromTransformList,
   getStrokedBBoxDefaultVisible
 } from './utilities.js'
 import {
@@ -17,6 +18,7 @@ import {
   getTransformList
 } from './math.js'
 import * as hstry from './history.js'
+import { splitOffRotation } from './selected-elem.js'
 import { getClosest } from '../common/util.js'
 
 const { BatchCommand } = hstry
@@ -320,9 +322,26 @@ const prepareSvg = (newDoc: XMLDocument): void => {
   })
 }
 
+/** Whether a list is at most one rotation, then at most one other transform. */
+const isRotationFirst = (tlist: SVGTransformList): boolean => {
+  const isRotation = Array.from({ length: tlist.numberOfItems }, (_, i) =>
+    tlist.getItem(i).type === SVGTransform.SVG_TRANSFORM_ROTATE)
+  if (isRotation[0]) { isRotation.shift() }
+  return isRotation.length === 0 || (isRotation.length === 1 && !isRotation[0])
+}
+
+/** Whether the rotation at the start of a list leaves the middle of the element where it is. */
+const turnsAboutMiddle = (tlist: SVGTransformList, cx: number, cy: number): boolean => {
+  const middle = tlist.numberOfItems > 1
+    ? transformPoint(cx, cy, transformListToTransform(tlist, 1).matrix)
+    : { x: cx, y: cy }
+  const drawn = transformPoint(middle.x, middle.y, tlist.getItem(0).matrix)
+  return Math.hypot(drawn.x - middle.x, drawn.y - middle.y) < 1e-3
+}
+
 /**
- * Removes any old rotations if present, prepends a new rotation at the
- * transformed center.
+ * Gives the selected element this rotation, about its drawn middle, in place of the one that is shown
+ * for it. The rest of its transform stays behind it.
  */
 const setRotationAngle = (val: string | number, preventUndo?: boolean): void => {
   const selectedElements: (Element | null)[] = svgCanvas.getSelectedElements()
@@ -336,6 +355,10 @@ const setRotationAngle = (val: string | number, preventUndo?: boolean): void => 
   const tlist = getTransformList(elem)
   if (!tlist) { return }
 
+  const shown = getRotationAngleFromTransformList(tlist)
+  if (val === shown) { return }
+  // A file can have moves in front of the shown rotation, and can turn the element about any point.
+  if (!isRotationFirst(tlist) || (shown && !turnsAboutMiddle(tlist, cx, cy))) { splitOffRotation(elem, tlist, shown) }
   if (tlist.numberOfItems > 0) {
     const xform = tlist.getItem(0)
     if (xform.type === 4) {
@@ -362,31 +385,20 @@ const setRotationAngle = (val: string | number, preventUndo?: boolean): void => 
   }
 
   if (!preventUndo) {
-    let newTransform = elem.getAttribute('transform')
-
-    if (newTransform && newTransform.startsWith('rotate(')) {
-      const match = newTransform.match(/^rotate\(([\d.\-e]+)\s+([\d.\-e]+)\s+([\d.\-e]+)\)(.*)/)
-      if (match) {
-        const angle = Number.parseFloat(match[1] ?? '0')
-        const round = (num: string | undefined): number => Math.round(Number(num ?? '0') + Number.EPSILON)
-        const x = round(match[2])
-        const y = round(match[3])
-        const restOfTransform = match[4] ?? ''
-        newTransform = `rotate(${angle} ${x} ${y})${restOfTransform}`
-      }
-    }
-
+    const newTransform = elem.getAttribute('transform')
     if (oldTransform) {
       elem.setAttribute('transform', oldTransform)
     } else {
       elem.removeAttribute('transform')
     }
-    svgCanvas.changeSelectedAttribute(
-      'transform',
-      newTransform as string | number,
-      selectedElements
-    )
-    svgCanvas.call('changed', selectedElements)
+    const { undoMgr } = svgCanvas
+    undoMgr.beginUndoableChange('transform', selectedElements)
+    svgCanvas.changeSelectedAttributeNoUndo('transform', newTransform as string | number, selectedElements)
+    const batchCmd = undoMgr.finishUndoableChange()
+    const isOffered = !batchCmd.isEmpty()
+    if (isOffered) { undoMgr.addCommandToHistory(batchCmd) }
+    // The undo manager empties a step that it drops, as that of a connector line, which its shapes hold.
+    if (!isOffered || !batchCmd.isEmpty()) { svgCanvas.call('changed', selectedElements) }
   }
   const selector = svgCanvas.selectorManager.requestSelector(
     selectedElements[0] ?? null

@@ -81,6 +81,7 @@ export default {
     } = svgEditor.configObj.curConfig
 
     // LOAD STORAGE CONTENT IF ANY
+    let hasStored = false
     if (
       storage && // Cookies do not have enough available memory to hold large documents
       (forceStorage ||
@@ -95,7 +96,25 @@ export default {
         svgEditor.topPanel.updateTitle(storedName)
         svgEditor.layersPanel.populateLayers()
       }
+      hasStored = Boolean(cached)
     }
+
+    /** The drawing and its title. The unit and the form of the page size are settings, so they make no difference. */
+    const readDrawing = (): string => {
+      const { baseUnit, dynamicOutput }: Record<string, unknown> = svgCanvas.getCurConfig()
+      svgCanvas.setConfig({ baseUnit: 'px', dynamicOutput: false })
+      const text = svgCanvas.getSvgString()
+      svgCanvas.setConfig({ baseUnit, dynamicOutput })
+      return JSON.stringify([text, svgEditor.title])
+    }
+
+    // What needs no storing: the stored drawing, as it is loaded by now, or the empty one. While the editor still
+    // waits for a drawing from the address, the empty one stands here too. Without a stored drawing, one from the
+    // address or from the embedding page can be there already, and that one is stored when the tab is left.
+    let kept = hasStored || !svgEditor.changeCount ? readDrawing() : undefined
+
+    // The preferences as they were when the window that asks about storing opened, for the most part the usual ones.
+    let atOpening: Record<string, unknown> = {}
 
     // storageDialog added to DOM
     const storageBox = document.createElement('se-storage-dialog') as HTMLElement & {
@@ -131,7 +150,8 @@ export default {
             detail?.checkbox
           ) {
             setSvgContentStorage('')
-            Object.keys(svgEditor.configObj.curPrefs).forEach(prefName => {
+            const { curPrefs, windowSettings } = svgEditor.configObj
+            ;[...Object.keys(curPrefs), ...windowSettings].forEach(prefName => {
               const storageName = 'svg-edit-' + prefName
               if (svgEditor.storage) {
                 svgEditor.storage.removeItem(storageName)
@@ -166,8 +186,10 @@ export default {
      *   document and preferences into storage:
      * 1. Prevent save warnings (since we're automatically saving unsaved
      *       content into storage)
-     * 2. Use localStorage to set SVG contents (potentially too large to allow in cookies)
-     * 3. Use localStorage (where available) or cookies to set preferences.
+     * 2. Use localStorage to set SVG contents (potentially too large to allow in cookies),
+     *       if the drawing or its title has changed
+     * 3. Use localStorage (where available) or cookies to set preferences. A stored one stays when nobody has
+     *       changed that preference since the window that asks about storing opened.
      */
     const setupBeforeUnloadListener = () => {
       window.addEventListener('beforeunload', function () {
@@ -180,7 +202,12 @@ export default {
           return
         }
         if (/(?:^|;\s*)svgeditstore=prefsAndContent/.test(document.cookie)) {
-          setSvgContentStorage(svgCanvas.getSvgString())
+          // Another tab can have stored a newer drawing, and this one must not take its place without an edit.
+          const now = readDrawing()
+          if (now !== kept) {
+            setSvgContentStorage(svgCanvas.getSvgString())
+            kept = now
+          }
         }
 
         svgEditor.setConfig({ no_save_warning: true }) // No need for explicit saving at all once storage is on
@@ -194,6 +221,9 @@ export default {
           const storageKey = 'svg-edit-' + prefKey
           const valStr = typeof val === 'string' ? val : JSON.stringify(val)
           if (storage) {
+            if (val === atOpening[prefKey] && storage.getItem(storageKey) !== null) {
+              return
+            }
             storage.setItem(storageKey, valStr)
           } else {
             const encoded = encodeURIComponent(valStr)
@@ -247,6 +277,7 @@ export default {
           // Open select-with-checkbox dialog
           // From svg-editor.js
           svgEditor.storagePromptState = 'waiting'
+          atOpening = { ...svgEditor.configObj.curPrefs }
           const $storageDialog = $id('se-storage-dialog')!
           setDialogVisibility($storageDialog, true)
           $storageDialog.setAttribute('storage', String(options))

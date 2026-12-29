@@ -31,7 +31,7 @@ export class SeExportDialog extends LitElement {
     #dialog_content label {
       margin: 10px;
       line-height: 0.3em;
-      color: var(--se-on-accent);
+      color: var(--se-text);
     }
 
     dialog {

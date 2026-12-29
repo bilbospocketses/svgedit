@@ -17,14 +17,14 @@ import {
   cleanupElement,
   findDefs,
   setHref,
-  getHref,
   preventClickDefault,
   toXml,
   getStrokedBBoxDefaultVisible,
-  walkTree,
   getBBox as utilsGetBBox,
   hashCode,
-  cssAttrValue
+  getElement,
+  getHrefElem,
+  getRefElem
 } from './utilities.js'
 import {
   transformPoint,
@@ -37,14 +37,12 @@ import * as pathModule from './path.js'
 import { NS } from './namespaces.js'
 import * as draw from './draw.js'
 import { recalculateDimensions } from './recalculate.js'
+import { findUnusedDefs } from './unused-defs.js'
+import { findById, readHrefIds, readUrlIds, renameUrlIds } from './used-ids.js'
+import { isValueTyped } from './blur-event.js'
 import { getParents, getClosest } from '../common/util.js'
 
-const {
-  InsertElementCommand,
-  RemoveElementCommand,
-  ChangeElementCommand,
-  BatchCommand
-} = history
+const { InsertElementCommand, BatchCommand } = history
 
 import type { ISvgCanvas } from './svgcanvas-types.js'
 
@@ -74,10 +72,10 @@ export const init = (canvas: ISvgCanvas): void => {
  * @function module:svgcanvas.SvgCanvas#svgCanvasToString
  */
 const svgCanvasToString = (): string => {
-  // keep calling it until there are none to remove
-  while (svgCanvas.removeUnusedDefElems() > 0) {}
+  svgCanvas.removeUnusedDefElems()
 
-  svgCanvas.pathActions.clear(true)
+  // A path that is being drawn goes on.
+  if (!svgCanvas.getDrawnPath()) { svgCanvas.pathActions.clear(true) }
 
   // Keep generator comment on top
   const childNodesElems = svgCanvas.getSvgContent().childNodes as NodeList
@@ -87,12 +85,42 @@ const svgCanvasToString = (): string => {
     }
   })
 
-  // Move out of in-group editing mode
   if (svgCanvas.getCurrentGroup()) {
+    // What is being typed for a shape in the group is an edit like any other, and whoever types it goes on.
+    // So does whoever has begun something there.
+    if (isValueTyped(svgCanvas) || getUnfinished().length) { return draw.withoutDisabling(writeContent) }
+    // Move out of in-group editing mode
     draw.leaveContext()
     svgCanvas.selectOnly([svgCanvas.getCurrentGroup()!])
   }
+  return writeContent()
+}
 
+/** What the pen and the tools of extensions have begun and not finished. It is on the screen, but in no text and no picture. */
+const getUnfinished = (): Element[] =>
+  [svgCanvas.getDrawnPath(), ...svgCanvas.runExtensions({ action: 'getUnfinished' }) as (Element | undefined)[] | undefined ?? []]
+    .filter((elem): elem is Element => Boolean(elem?.isConnected))
+
+/** Runs this while nothing unfinished is in the drawing. */
+const withoutUnfinished = <T>(run: () => T): T => {
+  const putBack = getUnfinished().map((elem) => {
+    const { parentNode, nextSibling } = elem
+    elem.remove()
+    return () => parentNode?.insertBefore(elem, nextSibling)
+  })
+  try {
+    return run()
+  } finally {
+    putBack.reverse().forEach(put => put())
+  }
+}
+
+/** A copy of the drawing for a picture. An open group stays open, and what is around it is as strong as in the file. */
+const copyDrawing = (): Element =>
+  draw.withoutDisabling(() => withoutUnfinished(() => svgCanvas.getSvgContent().cloneNode(true) as Element))
+
+/** The drawing as text, as it is now. */
+const writeContent = (): string => {
   const nakedSvgs: Element[] = []
 
   // Unwrap gsvg if it has no special attributes (only id and style)
@@ -112,7 +140,7 @@ const svgCanvasToString = (): string => {
       element.replaceWith(svg)
     }
   })
-  const output = svgCanvas.svgToString(svgCanvas.getSvgContent(), 0)
+  const output = withoutUnfinished(() => svgCanvas.svgToString(svgCanvas.getSvgContent(), 0))
 
   // Rewrap gsvg
   if (nakedSvgs.length) {
@@ -252,7 +280,8 @@ const svgToString = (elem: Element, indent: number): string => {
           const styleName = attr.localName.replace(/-[a-z]/g, (s: string) =>
             (s[1] ?? '').toUpperCase()
           )
-          if (Object.prototype.hasOwnProperty.call((elem as HTMLElement).style, styleName)) {
+          // Not only a property of its own: Firefox has them one level up.
+          if (styleName in (elem as HTMLElement).style) {
             continue
           }
         }
@@ -317,7 +346,7 @@ const svgToString = (elem: Element, indent: number): string => {
             break
           case 3: {
             // text node
-            const str = (child.nodeValue ?? '').replace(/^\s+|\s+$/g, '')
+            const str = (child.nodeValue ?? '').trim()
             if (str !== '') {
               bOneLine = true
               out.push(String(toXml(str)))
@@ -357,6 +386,74 @@ const svgToString = (elem: Element, indent: number): string => {
   return out.join('')
 } // end svgToString()
 
+/** A drawing, and what the canvas keeps about it. */
+interface DrawingState {
+  content: SVGSVGElement
+  drawing: draw.Drawing
+  removedElements: Record<string, Element>
+  removedIds: Set<string>
+  width: number
+  height: number
+}
+
+const readDrawing = (): DrawingState => ({
+  content: svgCanvas.getSvgContent(),
+  drawing: svgCanvas.getCurrentDrawing(),
+  removedElements: svgCanvas.removedElements,
+  removedIds: svgCanvas.removedIds,
+  width: svgCanvas.contentW,
+  height: svgCanvas.contentH
+})
+
+/** Makes the canvas work with this drawing. Its root has to be put in the page as well. */
+const writeDrawing = ({ content, drawing, removedElements, removedIds, width, height }: DrawingState): void => {
+  svgCanvas.setSvgContent(content)
+  svgCanvas.currentDrawing = drawing
+  svgCanvas.removedElements = removedElements
+  svgCanvas.removedIds = removedIds
+  svgCanvas.contentW = width
+  svgCanvas.contentH = height
+}
+
+const announceNonce = (): void => {
+  const nonce = svgCanvas.getCurrentDrawing().getNonce() as string | null
+  if (nonce) svgCanvas.call('setnonce', nonce)
+  else svgCanvas.call('unsetnonce')
+}
+
+/** Puts one whole drawing in the place of another. Undo and redo both swap the two. */
+class SwapDrawingCommand extends history.Command {
+  override type (): string { return 'SwapDrawingCommand' }
+
+  /** The drawing that is not on screen. */
+  #other: DrawingState
+
+  constructor (before: DrawingState, text: string) {
+    super()
+    this.text = text
+    this.elem = svgCanvas.getSvgContent()
+    this.#other = before
+  }
+
+  #swap (): void {
+    const shown = readDrawing()
+    const { content, width, height } = this.#other
+    shown.content.replaceWith(content)
+    writeDrawing(this.#other)
+    // The zoom can have changed while this drawing was off screen.
+    content.setAttribute('width', String(width * svgCanvas.getZoom()))
+    content.setAttribute('height', String(height * svgCanvas.getZoom()))
+    pathModule.clearData()
+    announceNonce()
+    this.#other = shown
+    this.elem = content
+  }
+
+  apply (handler: history.HistoryEventHandler | null): void { super.apply(handler, () => { this.#swap() }) }
+
+  unapply (handler: history.HistoryEventHandler | null): void { super.unapply(handler, () => { this.#swap() }) }
+}
+
 /**
  * This function sets the current drawing as the input SVG XML.
  * @function module:svgcanvas.SvgCanvas#setSvgString
@@ -367,33 +464,29 @@ const svgToString = (elem: Element, indent: number): string => {
  * @fires module:svgcanvas.SvgCanvas#event:unsetnonce
  * @fires module:svgcanvas.SvgCanvas#event:changed
  * @returns This function returns `false` if the set was
- *     unsuccessful, `true` otherwise.
+ *     unsuccessful, `true` otherwise. When unsuccessful, the old drawing stays.
  */
 const setSvgString = (xmlString: string, preventUndo?: boolean): boolean => {
   const curConfig = svgCanvas.getCurConfig() as { show_outside_canvas?: boolean; dimensions?: number[] }
   const dataStorage = svgCanvas.getDataStorage()
+  const before = readDrawing()
+  const { nextSibling } = before.content
+  let isLoaded = false
   try {
     // convert string into XML document
     const newDoc = text2xml(xmlString)
-    if (
-      newDoc.firstElementChild &&
-      newDoc.firstElementChild.namespaceURI !== NS.SVG
-    ) {
+    const root = newDoc.firstElementChild
+    if (root && (root.namespaceURI !== NS.SVG || root.localName !== 'svg')) {
       return false
     }
 
     svgCanvas.prepareSvg(newDoc)
 
-    const batchCmd = new BatchCommand('Change Source')
+    // What is still open ends in the old drawing. Later it would reach into the new one.
+    svgCanvas.endOpenActions()
 
     // remove old svg document
-    const { nextSibling } = svgCanvas.getSvgContent()
-
-    svgCanvas.getSvgContent().remove()
-    const oldzoom = svgCanvas.getSvgContent()
-    batchCmd.addSubCommand(
-      new RemoveElementCommand(oldzoom, nextSibling, svgCanvas.getSvgRoot())
-    )
+    before.content.remove()
 
     // set new svg document
     if (svgCanvas.getDOMDocument().adoptNode) {
@@ -413,13 +506,11 @@ const setSvgString = (xmlString: string, preventUndo?: boolean): boolean => {
       svgCanvas.getSvgContent(),
       svgCanvas.getIdPrefix()
     )
-
-    // retrieve or set the nonce
-    const nonce = svgCanvas.getCurrentDrawing().getNonce() as string | null
-    if (nonce) {
-      svgCanvas.call('setnonce', nonce)
-    } else {
-      svgCanvas.call('unsetnonce')
+    // A shape on the clipboard can still need one, so the new drawing has copies of its own.
+    svgCanvas.removedElements = Object.create(null) as Record<string, Element>
+    svgCanvas.removedIds = new Set()
+    for (const [id, def] of Object.entries(before.removedElements)) {
+      svgCanvas.setRemovedElements(id, def.cloneNode(true) as Element)
     }
 
     // change image href vals if possible
@@ -445,7 +536,7 @@ const setSvgString = (xmlString: string, preventUndo?: boolean): boolean => {
     })
     // Duplicate id replace changes
     const nodes = content.querySelectorAll('[id]')
-    const ids: Record<string, number> = {}
+    const ids = Object.create(null) as Record<string, number>
     const totalNodes = nodes.length
 
     for (let i = 0; i < totalNodes; i++) {
@@ -570,14 +661,11 @@ const setSvgString = (xmlString: string, preventUndo?: boolean): boolean => {
     svgCanvas.contentW = Number(attrs.width)
     svgCanvas.contentH = Number(attrs.height)
 
-    batchCmd.addSubCommand(new InsertElementCommand(svgCanvas.getSvgContent()))
-    // update root to the correct size
-    const width = content.getAttribute('width')
-    const height = content.getAttribute('height')
-    const changes = { width, height }
-    batchCmd.addSubCommand(
-      new ChangeElementCommand(svgCanvas.getSvgRoot(), changes)
-    )
+    // Nothing below depends on the file, so from here on the new drawing stays.
+    isLoaded = true
+
+    // retrieve or set the nonce
+    announceNonce()
 
     // reset zoom
     svgCanvas.setZoom(1)
@@ -586,14 +674,19 @@ const setSvgString = (xmlString: string, preventUndo?: boolean): boolean => {
     pathModule.clearData()
     svgCanvas.getSvgRoot().append(svgCanvas.selectorManager.selectorParentGroup!)
 
-    if (!preventUndo) svgCanvas.addCommandToHistory(batchCmd)
+    if (!preventUndo) svgCanvas.addCommandToHistory(new SwapDrawingCommand(before, 'Change Source'))
     svgCanvas.call('sourcechanged', [svgCanvas.getSvgContent()])
   } catch (e) {
     error('Error setting SVG string', e, 'svg-exec')
-    return false
+    if (!isLoaded) {
+      const newContent = svgCanvas.getSvgContent()
+      if (newContent !== before.content) { newContent.remove() }
+      if (!before.content.isConnected) { svgCanvas.getSvgRoot().insertBefore(before.content, nextSibling) }
+      writeDrawing(before)
+    }
   }
 
-  return true
+  return isLoaded
 }
 
 /**
@@ -764,8 +857,8 @@ const embedImage = (src: string): Promise<string | false> => {
 
 const getIssues = (): { issues: string[]; issueCodes: string[] } => {
   const uiStrings = svgCanvas.getUIStrings()
-  // remove the selected outline before serializing
-  svgCanvas.clearSelection()
+  // remove the selected outline before serializing. A tool that has begun something could end it with that.
+  if (!getUnfinished().length) { svgCanvas.clearSelection() }
 
   const issues: string[] = []
   const issueCodes: string[] = []
@@ -824,6 +917,15 @@ export const convertImagesToBase64 = async (svgElement: Element): Promise<void> 
   await Promise.all(promises)
 }
 
+/** A listener that hands what it throws to `reject`. A promise around it would never end otherwise. */
+const orReject = (reject: (reason: unknown) => void, listener: () => void) => (): void => {
+  try {
+    listener()
+  } catch (err) {
+    reject(err)
+  }
+}
+
 /**
  * Generates a raster image (PNG, JPEG, etc.) from the SVG content.
  * @param [imgType='PNG'] - The image type to generate.
@@ -841,9 +943,7 @@ const rasterExport = (
     const type = imgType === 'ICO' ? 'BMP' : imgType
     const mimeType = `image/${type.toLowerCase()}`
     const { issues, issueCodes } = getIssues()
-    const svgElement = svgCanvas.getSvgContent() as Element
-
-    const svgClone = svgElement.cloneNode(true) as Element
+    const svgClone = copyDrawing()
 
     convertImagesToBase64(svgClone)
       .then(() => {
@@ -867,7 +967,7 @@ const rasterExport = (
         canvas.height = height
 
         const img = new Image()
-        img.onload = () => {
+        img.onload = orReject(reject, () => {
           ctx.drawImage(img, 0, 0, width, height)
           URL.revokeObjectURL(url)
 
@@ -894,13 +994,18 @@ const rasterExport = (
 
           canvas.toBlob(
             (blob: Blob | null) => {
-              blobUrl = URL.createObjectURL(blob!)
+              // The canvas gives none when the page is too large for it.
+              if (!blob) {
+                reject(new Error('The canvas gave no image'))
+                return
+              }
+              blobUrl = URL.createObjectURL(blob)
               onExportComplete(blobUrl)
             },
             mimeType,
             quality
           )
-        }
+        })
 
         img.onerror = (err: Event | string) => {
           // Audit-flagged: console.error vs error() logger consistency (svg-exec.ts:985) — preserve
@@ -927,7 +1032,7 @@ const exportPDF = (
     const res = svgCanvas.getResolution() as { w: number; h: number }
     const orientation = res.w > res.h ? 'landscape' : 'portrait'
     const unit = 'pt'
-    const svgElement = svgCanvas.getSvgContent().cloneNode(true) as Element
+    const svgElement = copyDrawing()
 
     convertImagesToBase64(svgElement)
       .then(() => {
@@ -943,7 +1048,7 @@ const exportPDF = (
         canvas.height = res.h
 
         const img = new Image()
-        img.onload = () => {
+        img.onload = orReject(reject, () => {
           ctx?.drawImage(img, 0, 0, res.w, res.h)
           URL.revokeObjectURL(url)
 
@@ -964,7 +1069,7 @@ const exportPDF = (
 
           svgCanvas.call('exportedPDF', obj)
           resolve(obj)
-        }
+        })
 
         img.onerror = (err: Event | string) => {
           error('Failed to load SVG into image element', err, 'svg-exec')
@@ -978,11 +1083,10 @@ const exportPDF = (
 }
 
 /**
- * Ensure each element has a unique ID.
+ * Gives every element in `g` a new id, and points the references inside `g` at the new ids.
  * @function module:svgcanvas.SvgCanvas#uniquifyElems
  */
 const uniquifyElemsMethod = (g: Element): void => {
-  const ids: Record<string, { elem: Element | null; attrs: Attr[]; hrefs: Element[] }> = {}
   const refElems = [
     'a',
     'filter',
@@ -994,75 +1098,29 @@ const uniquifyElemsMethod = (g: Element): void => {
     'textPath',
     'use'
   ]
+  // Document order: of several elements with one id, browsers take the first.
+  const elems = [g, ...g.querySelectorAll('*')]
 
-  walkTree(g, (n: Node) => {
-    if (n.nodeType === 1) {
-      const el = n as Element
-      if (el.id) {
-        if (!(el.id in ids)) {
-          ids[el.id] = { elem: null, attrs: [], hrefs: [] }
-        }
-         
-        ids[el.id]!.elem = el
-      }
+  const newIds = new Map<string, string>()
+  for (const el of elems) {
+    if (!el.id) continue
+    const newId = svgCanvas.getNextId()
+    if (!newIds.has(el.id)) newIds.set(el.id, newId)
+    el.id = newId
+  }
+  const newIdFor = (ids: string[]): string | undefined => findById(ids, (id) => newIds.get(id)) ?? undefined
 
-      svgCanvas.getRefAttrs().forEach((attr: string) => {
-        const attrnode = el.getAttributeNode(attr)
-        if (attrnode) {
-          const url = svgCanvas.getUrlFromAttr(attrnode.value)
-          const refid = url ? url.slice(1) : null
-          if (refid) {
-            if (!(refid in ids)) {
-              ids[refid] = { elem: null, attrs: [], hrefs: [] }
-            }
-             
-            ids[refid]!.attrs.push(attrnode)
-          }
-        }
-      })
-
-      // Audit-flagged: image/a internal refs not handled (svg-exec.ts:1117) — preserve
-      const href = svgCanvas.getHref(el)
-      if (href && refElems.includes(el.nodeName)) {
-        const refid = href.slice(1)
-        if (refid) {
-          if (!(refid in ids)) {
-            ids[refid] = { elem: null, attrs: [], hrefs: [] }
-          }
-           
-          ids[refid]!.hrefs.push(el)
-        }
-      }
-    }
-  })
-
-  // in ids, we now have a map of ids, elements and attributes, let's re-identify
-  for (const oldid in ids) {
-    if (!oldid) {
-      continue
-    }
-    const idEntry = ids[oldid]
-    if (!idEntry) continue
-    const { elem } = idEntry
-    if (elem) {
-      const newid = svgCanvas.getNextId()
-
-      elem.id = newid
-
-      const { attrs } = idEntry
-      let j = attrs.length
-      while (j--) {
-        const attr = attrs[j]
-        attr?.ownerElement?.setAttribute(attr.name, `url(#${newid})`)
-      }
-
-      // Audit-flagged: symbol-not-removed bug in uniquifyElems (svg-exec.ts:1112) — preserve
-      const hreffers = idEntry.hrefs
-      let k = hreffers.length
-      while (k--) {
-        const hreffer = hreffers[k]
-        if (hreffer) svgCanvas.setHref(hreffer, '#' + newid)
-      }
+  for (const el of elems) {
+    svgCanvas.getRefAttrs().forEach((attr: string) => {
+      const value = el.getAttribute(attr)
+      if (value) el.setAttribute(attr, renameUrlIds(value, newIdFor, true))
+    })
+    const style = el.getAttribute('style')
+    if (style) el.setAttribute('style', renameUrlIds(style, newIdFor))
+    if (el.nodeName === 'style') el.textContent = renameUrlIds(el.textContent ?? '', newIdFor)
+    if (refElems.includes(el.nodeName)) {
+      const newId = newIdFor(readHrefIds(svgCanvas.getHref(el)))
+      if (newId) svgCanvas.setHref(el, '#' + newId)
     }
   }
 }
@@ -1081,12 +1139,7 @@ const setUseDataMethod = (parent: Element): void => {
   // Audit-flagged: setUseData on undo/redo of object addition (svg-exec.ts:516 real bug) — preserve
   Array.prototype.forEach.call(elems, (el: Element) => {
     const dataStorage = svgCanvas.getDataStorage()
-    const href = svgCanvas.getHref(el)
-    if (!href || !href.startsWith('#')) {
-      return
-    }
-    const id = href.slice(1)
-    const refElem = svgCanvas.getElement(id)
+    const refElem = getHrefElem(el)
     if (!refElem) {
       return
     }
@@ -1099,116 +1152,128 @@ const setUseDataMethod = (parent: Element): void => {
 }
 
 /**
- * Looks at DOM elements inside the `<defs>` to see if they are referred to,
- * removes them from the DOM if they are not.
+ * Removes every element inside `<defs>` that nothing refers to, including those that only
+ * other removed elements referred to.
  * @function module:svgcanvas.SvgCanvas#removeUnusedDefElems
  * @returns The number of elements that were removed
  */
 const removeUnusedDefElemsMethod = (): number => {
-  const defs = svgCanvas.getSvgContent().getElementsByTagNameNS(NS.SVG, 'defs') as HTMLCollectionOf<Element>
-  if (!defs || !defs.length) {
-    return 0
+  const unused = findUnusedDefs(svgCanvas.getSvgContent())
+  for (const elem of unused) {
+    // Undo puts a removed def back when it restores an element that uses it.
+    svgCanvas.setRemovedElements(elem.id, elem)
+    elem.remove()
   }
-
-  const defelemUses: string[] = []
-  let numRemoved = 0
-  const attrs = [
-    'fill',
-    'stroke',
-    'filter',
-    'marker-start',
-    'marker-mid',
-    'marker-end'
-  ]
-  const alen = attrs.length
-
-  const allEls = svgCanvas.getSvgContent().getElementsByTagNameNS(NS.SVG, '*') as HTMLCollectionOf<Element>
-  const allLen = allEls.length
-
-  let i: number
-  let j: number
-  for (i = 0; i < allLen; i++) {
-    const el = allEls[i]
-    if (!el) continue
-    for (j = 0; j < alen; j++) {
-      const ref = svgCanvas.getUrlFromAttr(el.getAttribute(attrs[j] ?? ''))
-      if (ref) {
-        defelemUses.push(ref.slice(1))
-      }
-    }
-
-    // gradients can refer to other gradients
-    const href = getHref(el)
-    if (href && href.startsWith('#')) {
-      defelemUses.push(href.slice(1))
-    }
-  }
-
-  Array.prototype.forEach.call(defs, (def: Element, _i: number) => {
-    const defelems = def.querySelectorAll(
-      'linearGradient, radialGradient, filter, marker, svg, symbol'
-    )
-    let idx = defelems.length
-    while (idx--) {
-      const defelem = defelems[idx]
-      if (!defelem) continue
-      const { id } = defelem
-      if (!defelemUses.includes(id)) {
-        // Not found, so remove (but remember)
-        svgCanvas.setRemovedElements(id, defelem)
-        defelem.remove()
-        numRemoved++
-      }
-    }
-  })
-
-  return numRemoved
+  return unused.length
 }
+
+// What a gradient takes from the one its href names, and which of them its place depends on.
+const GRADIENT_NUMBERS: Record<string, string[]> = {
+  linearGradient: ['x1', 'y1', 'x2', 'y2'],
+  radialGradient: ['cx', 'cy', 'r', 'fx', 'fy']
+}
+// Without these a gradient in drawing units goes by the size of the whole drawing.
+const NEEDED_NUMBERS: Record<string, string[]> = { linearGradient: ['x2'], radialGradient: ['cx', 'cy', 'r'] }
+// The shapes that paint only their own box. The ones inside a group, for example, each have another.
+const PAINTS_ONE_BOX = 'rect, circle, ellipse, line, polyline, polygon, path, text'
+
+/** Writes onto the gradient all that it takes from the ones its href names, so that it stands alone. */
+const detachGradient = (grad: Element): void => {
+  const seen = new Set([grad])
+  for (let from = getHrefElem(grad); from && !seen.has(from); from = getHrefElem(from)) {
+    seen.add(from)
+    for (const name of [...(GRADIENT_NUMBERS[grad.tagName] ?? []), 'gradientTransform', 'spreadMethod']) {
+      const value = from.getAttribute(name)
+      if (value !== null && !grad.hasAttribute(name)) grad.setAttribute(name, value)
+    }
+    if (grad.querySelector('stop')) continue
+    for (const stop of from.querySelectorAll('stop')) {
+      const own = stop.cloneNode(true) as Element
+      if (own.id) own.id = svgCanvas.getNextId()
+      grad.append(own)
+    }
+  }
+  grad.removeAttribute('href')
+  grad.removeAttributeNS(NS.XLINK, 'href')
+}
+
+/** Whether the numbers of a gradient in drawing units say where it is, so that they can be converted. */
+const hasOwnPlace = (grad: Element): boolean =>
+  (NEEDED_NUMBERS[grad.tagName] ?? []).every((name) => grad.hasAttribute(name)) &&
+  (GRADIENT_NUMBERS[grad.tagName] ?? []).every((name) => {
+    const value = grad.getAttribute(name)
+    return value === null || (value.trim() !== '' && Number.isFinite(Number(value)))
+  })
 
 /**
  * Converts gradients from userSpaceOnUse to objectBoundingBox.
  * @function module:svgcanvas.SvgCanvas#convertGradients
  */
 const convertGradientsMethod = (elem: Element): void => {
-  const elems = elem.querySelectorAll('linearGradient, radialGradient')
+  const elems = [...elem.querySelectorAll('linearGradient, radialGradient')]
+    .filter((grad) => grad.getAttribute('gradientUnits') === 'userSpaceOnUse')
+  if (!elems.length) return
+
+  // One pass over the drawing, however many gradients it has.
+  const svgContent = svgCanvas.getSvgContent() as Element
+  const paintedWith = new Map<Element, Element[]>()
+  for (const el of svgContent.querySelectorAll('[fill],[stroke]')) {
+    for (const grad of new Set([getRefElem(el.getAttribute('fill')), getRefElem(el.getAttribute('stroke'))])) {
+      if (!grad) continue
+      const shapes = paintedWith.get(grad)
+      if (shapes) shapes.push(el)
+      else paintedWith.set(grad, [el])
+    }
+  }
+  // A rule can paint any shape, so a gradient it names, or a template of one, fits no single box. It
+  // stays as it is, and each shape that names it in an attribute gets a converted copy.
+  const ruled = new Set<Element>()
+  for (const style of svgContent.querySelectorAll('style')) {
+    for (const ids of readUrlIds(style.textContent)) {
+      for (let grad = findById(ids, getElement); grad && !ruled.has(grad); grad = getHrefElem(grad)) ruled.add(grad)
+    }
+  }
+  const firstReferrer = new Map<Element, Element>()
+  for (const el of svgContent.querySelectorAll('[*|href]')) {
+    const target = getHrefElem(el)
+    if (target && !firstReferrer.has(target)) firstReferrer.set(target, el)
+  }
+
+  /** Puts a copy of the gradient into the drawing, beside the one given. Each id in it is new. */
+  const addCopy = (grad: Element, beside = grad): Element => {
+    const copy = grad.cloneNode(true) as Element
+    for (const part of [copy, ...copy.querySelectorAll('[id]')]) part.id = svgCanvas.getNextId()
+    beside.after(copy)
+    return copy
+  }
+
+  // A converted one must not take drawing units from a gradient that keeps them.
+  for (const grad of elems) {
+    if (ruled.has(grad)) continue
+    const seen = new Set([grad])
+    for (let from = getHrefElem(grad); from && !seen.has(from); from = getHrefElem(from)) {
+      seen.add(from)
+      if (!ruled.has(from) || from.getAttribute('gradientUnits') !== 'userSpaceOnUse') continue
+      detachGradient(grad)
+      break
+    }
+  }
+
   Array.prototype.forEach.call(elems, (grad: Element) => {
     if (grad.getAttribute('gradientUnits') === 'userSpaceOnUse') {
-      const svgContent = svgCanvas.getSvgContent() as Element
-      // Escape the (untrusted, imported) gradient id before it goes into a CSS
-      // attribute-value selector, or a quote in the id throws and aborts the
-      // gradient conversion mid-import (#36).
-      const gradSel = cssAttrValue(grad.id)
       // Audit-flagged: multi-element gradient duplication bug (svg-exec.ts:1278) — preserve
-      let fillStrokeElems = svgContent.querySelectorAll(
-        '[fill="url(#' + gradSel + ')"],[stroke="url(#' + gradSel + ')"]'
-      )
+      let fillStrokeElems = paintedWith.get(grad) ?? []
       if (!fillStrokeElems.length) {
-        const tmpFillStrokeElems = svgContent.querySelectorAll(
-          '[*|href="#' + gradSel + '"]'
-        )
-        if (!tmpFillStrokeElems.length) {
+        if (ruled.has(grad)) return
+        const first = firstReferrer.get(grad)
+        if (
+          !first ||
+          !['linearGradient', 'radialGradient'].includes(first.tagName) ||
+          first.getAttribute('gradientUnits') !== 'userSpaceOnUse'
+        ) {
           return
-        } else {
-          const first = tmpFillStrokeElems[0]
-          if (
-            first &&
-            (first.tagName === 'linearGradient' ||
-              first.tagName === 'radialGradient') &&
-            first.getAttribute('gradientUnits') ===
-              'userSpaceOnUse'
-          ) {
-            const firstSel = cssAttrValue(first.id)
-            fillStrokeElems = svgContent.querySelectorAll(
-              '[fill="url(#' +
-                firstSel +
-                ')"],[stroke="url(#' +
-                firstSel +
-                ')"]'
-            )
-          } else {
-            return
-          }
         }
+        fillStrokeElems = paintedWith.get(first) ?? []
       }
       const convertGradForBBox = (g: Element, bb: { x: number; y: number; width: number; height: number }): void => {
         if (g.tagName === 'linearGradient') {
@@ -1237,7 +1302,7 @@ const convertGradientsMethod = (elem: Element): void => {
         } else if (g.tagName === 'radialGradient') {
           const getNum = (value: string | null, fallback: number): number => {
             const num = Number(value)
-            return Number.isFinite(num) ? num : fallback
+            return value !== null && Number.isFinite(num) ? num : fallback
           }
           let cx = getNum(g.getAttribute('cx'), 0.5)
           let cy = getNum(g.getAttribute('cy'), 0.5)
@@ -1267,6 +1332,22 @@ const convertGradientsMethod = (elem: Element): void => {
         }
       }
 
+      if (ruled.has(grad)) {
+        const alone = grad.cloneNode(true) as Element
+        detachGradient(alone)
+        if (!hasOwnPlace(alone)) return
+        for (const el of fillStrokeElems) {
+          const box = el.matches(PAINTS_ONE_BOX) ? utilsGetBBox(el) : null
+          if (!box?.width || !box.height) continue
+          const copy = addCopy(alone, grad)
+          convertGradForBBox(copy, box)
+          for (const attr of ['fill', 'stroke']) {
+            if (getRefElem(el.getAttribute(attr)) === grad) el.setAttribute(attr, `url(#${copy.id})`)
+          }
+        }
+        return
+      }
+
       const firstBb = fillStrokeElems[0] ? utilsGetBBox(fillStrokeElems[0]) : null
       if (!firstBb) return
 
@@ -1276,11 +1357,9 @@ const convertGradientsMethod = (elem: Element): void => {
         if (!el) continue
         const elBb = utilsGetBBox(el)
         if (!elBb) continue
-        const clone = grad.cloneNode(true) as Element
-        clone.id = svgCanvas.getNextId()
-        grad.parentNode?.insertBefore(clone, grad.nextSibling)
+        const clone = addCopy(grad)
         convertGradForBBox(clone, elBb)
-        const attr = el.getAttribute('fill')?.includes(grad.id) ? 'fill' : 'stroke'
+        const attr = getRefElem(el.getAttribute('fill')) === grad ? 'fill' : 'stroke'
         el.setAttribute(attr, `url(#${clone.id})`)
       }
 

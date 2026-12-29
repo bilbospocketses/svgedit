@@ -57,8 +57,31 @@ The `launcher/` crate is svgedit's Velopack `--mainExe` (Rust). It is built
 separately from the JS app (`npm run build:launcher`) and is NOT part of `npm run
 build`, so the editor build needs no Rust toolchain. Tests: `cargo test
 --manifest-path launcher/Cargo.toml`. Static-linked: Windows `+crt-static`
-(`launcher/.cargo/config.toml`), Linux `x86_64-unknown-linux-musl`. Packaging
-(`vpk pack`, seed-Node bundling) is a later #7 milestone.
+(`launcher/.cargo/config.toml`), Linux `x86_64-unknown-linux-musl`.
+
+## Packages and releases
+
+`scripts/release/` builds the Windows MSI and the Linux AppImage, and
+`.github/workflows/{auto-release,release}.yml` run it. [`docs/RELEASING.md`](./docs/RELEASING.md)
+has the flow, the pins to update by hand and the dry run. These scripts run on Node alone, with no
+`npm ci`: they import each other by their real `.ts` names and use no packages.
+
+The packages and the Docker image install only what the server imports. When `src/server` imports a
+new package, add it to `SERVER_DEPENDENCIES` in `scripts/release/stage.ts`; a unit test fails until
+you do. The Dockerfile gets its `package.json` and lockfile from `stage.ts --manifests <folder>`.
+
+## Versions
+
+Never edit a version by hand. The app's version is written in several files; `SITES` in
+`scripts/version.ts` lists them, and CI fails when they differ.
+
+```bash
+npm run version:bump <version>    # set every site and date the changelog's Unreleased notes
+npm run version:check [<tag>]     # fail unless every site matches
+npm run release-notes <version>   # print one version's changelog section
+```
+
+A feature PR does not bump. It adds its notes under `## [Unreleased]`.
 
 ## Two TypeScript versions
 

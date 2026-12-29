@@ -10,13 +10,15 @@ import Paint from './paint.js'
 import { NS } from './namespaces.js'
 import {
   getVisibleElements, getStrokedBBoxDefaultVisible, findDefs,
-  walkTree, getHref, setHref, getElement
+  walkTree, getHref, setHref, getElement, toOneLine
 } from './utilities.js'
 import {
   convertToNum
 } from './units.js'
 import { getParents } from '../common/util.js'
-import { isSafeImageHref } from './sanitize.js'
+import { cssMatches, isSafeImageHref } from './sanitize.js'
+import { findSameGradient } from './same-gradient.js'
+import { writeUrl } from './used-ids.js'
 import { warn } from '../common/logger.js'
 
 import type { ISvgCanvas } from './svgcanvas-types.js'
@@ -78,17 +80,12 @@ export const init = (canvas: ISvgCanvas): void => {
 * @function module:elem-get-set.SvgCanvas#getResolution
 * @returns The current dimensions and zoom level in an object
 */
-const getResolutionMethod = (): { w: number; h: number; zoom: number } => {
-  const zoom: number = svgCanvas.getZoom()
-  const w: number = Number(svgCanvas.getSvgContent().getAttribute('width')) / zoom
-  const h: number = Number(svgCanvas.getSvgContent().getAttribute('height')) / zoom
-
-  return {
-    w,
-    h,
-    zoom
-  }
-}
+const getResolutionMethod = (): { w: number; h: number; zoom: number } => ({
+  // Not the size of the root by the zoom: at many zooms that is no whole number, and it goes into the file.
+  w: svgCanvas.contentW,
+  h: svgCanvas.contentH,
+  zoom: svgCanvas.getZoom()
+})
 
 /**
 * @function module:elem-get-set.SvgCanvas#getTitle
@@ -218,8 +215,7 @@ const setDocumentTitleMethod = (newTitle: string): void => {
 */
 const setResolutionMethod = (x: number | 'fit', y: number): boolean => {
   const { ChangeElementCommand, BatchCommand } = svgCanvas.history
-  const res: { w: number; h: number } = svgCanvas.getResolution()
-  const { w, h } = res
+  const { w, h } = svgCanvas.getResolution()
   let batchCmd: InstanceType<typeof svgCanvas.history.BatchCommand> | undefined
 
   if (x === 'fit') {
@@ -236,7 +232,8 @@ const setResolutionMethod = (x: number | 'fit', y: number): boolean => {
         dy.push(bbox.y * -1)
       })
 
-      const cmd = svgCanvas.moveSelectedElements(dx, dy, false)
+      // A move by nothing can still rewrite a transform, and that is no change that anyone asked for.
+      const cmd = (bbox.x || bbox.y) && svgCanvas.moveSelectedElements(dx, dy, false)
       if (cmd && batchCmd) {
         batchCmd.addSubCommand(cmd)
       }
@@ -267,6 +264,9 @@ const setResolutionMethod = (x: number | 'fit', y: number): boolean => {
 
     svgCanvas.addCommandToHistory(batchCmd)
     svgCanvas.call('changed', [svgContent])
+  } else if (batchCmd && !batchCmd.isEmpty()) {
+    // The page had the right size already, and its shapes have moved. The move has told of them.
+    svgCanvas.addCommandToHistory(batchCmd)
   }
   return true
 }
@@ -439,8 +439,11 @@ const setGradientMethod = (type: 'fill' | 'stroke'): void => {
   const canvas = svgCanvas
   let grad = canvas[type + 'Grad']
   if (!grad) { return }
-  const duplicateGrad = findDuplicateGradient(grad as SVGGradientElement)
   const defs = findDefs()
+  const duplicateGrad = findSameGradient(
+    grad as SVGGradientElement,
+    defs.querySelectorAll<SVGGradientElement>('linearGradient, radialGradient')
+  )
   if (!duplicateGrad) {
     grad = svgCanvas.getDOMDocument().importNode(grad, true)
     defs.append(grad)
@@ -448,87 +451,7 @@ const setGradientMethod = (type: 'fill' | 'stroke'): void => {
   } else {
     grad = duplicateGrad
   }
-  svgCanvas.setColor(type, `url(#${grad.id})`)
-}
-
-/**
-* Check if exact gradient already exists.
-*/
-const findDuplicateGradient = (grad: SVGGradientElement | null): SVGGradientElement | null => {
-  if (!grad) {
-    return null
-  }
-  if (!['linearGradient', 'radialGradient'].includes(grad.tagName)) {
-    return null
-  }
-  const defs = findDefs()
-  const existingGrads = defs.querySelectorAll('linearGradient, radialGradient')
-  let i = existingGrads.length
-  const radAttrs = ['r', 'cx', 'cy', 'fx', 'fy'] as const
-  while (i--) {
-    const og = existingGrads[i]
-    if (!og) { continue }
-    if (og.tagName !== grad.tagName) {
-      continue
-    }
-    if (grad.tagName === 'linearGradient') {
-      if (grad.getAttribute('x1') !== og.getAttribute('x1') ||
-        grad.getAttribute('y1') !== og.getAttribute('y1') ||
-        grad.getAttribute('x2') !== og.getAttribute('x2') ||
-        grad.getAttribute('y2') !== og.getAttribute('y2')
-      ) {
-        continue
-      }
-    } else {
-      const gradAttrs: Record<string, number> = {
-        r: Number(grad.getAttribute('r')),
-        cx: Number(grad.getAttribute('cx')),
-        cy: Number(grad.getAttribute('cy')),
-        fx: Number(grad.getAttribute('fx')),
-        fy: Number(grad.getAttribute('fy'))
-      }
-      const ogAttrs: Record<string, number> = {
-        r: Number(og.getAttribute('r')),
-        cx: Number(og.getAttribute('cx')),
-        cy: Number(og.getAttribute('cy')),
-        fx: Number(og.getAttribute('fx')),
-        fy: Number(og.getAttribute('fy'))
-      }
-
-      let diff = false
-      radAttrs.forEach((attr) => {
-        if (gradAttrs[attr] !== ogAttrs[attr]) { diff = true }
-      })
-
-      if (diff) { continue }
-    }
-
-    const stops = grad.getElementsByTagNameNS(NS.SVG, 'stop')
-    const ostops = og.getElementsByTagNameNS(NS.SVG, 'stop')
-
-    if (stops.length !== ostops.length) {
-      continue
-    }
-
-    let j = stops.length
-    while (j--) {
-      const stop = stops[j]
-      const ostop = ostops[j]
-      if (!stop || !ostop) { break }
-
-      if (stop.getAttribute('offset') !== ostop.getAttribute('offset') ||
-        stop.getAttribute('stop-opacity') !== ostop.getAttribute('stop-opacity') ||
-        stop.getAttribute('stop-color') !== ostop.getAttribute('stop-color')) {
-        break
-      }
-    }
-
-    if (j === -1) {
-      return og as SVGGradientElement
-    }
-  }
-
-  return null
+  svgCanvas.setColor(type, writeUrl(grad.id))
 }
 
 /**
@@ -614,13 +537,14 @@ const notifyTextChange = (textElements: Element[]): void => {
  * reset the text cursor when no selected element has content, then notify
  * listeners. `curTextKey` is set for font family/colour/size; `setCursor` is
  * suppressed for text-anchor and font-colour (matching prior per-method code).
+ * `notify` is off while a number is still being typed: whoever records the step then tells of it.
  */
 const applyTextAttr = (
   attr: string,
   value: string | number,
-  opts: { curTextKey?: string; setCursor?: boolean; preventUndo?: boolean } = {}
+  opts: { curTextKey?: string; setCursor?: boolean; preventUndo?: boolean; notify?: boolean } = {}
 ): void => {
-  const { curTextKey, setCursor = true, preventUndo = false } = opts
+  const { curTextKey, setCursor = true, preventUndo = false, notify = true } = opts
   const textElements = getSelectedTextElements()
   const changedTextElements = getChangedTextElements(textElements, attr, value)
   if (curTextKey) { svgCanvas.setCurText(curTextKey, value) }
@@ -634,7 +558,7 @@ const applyTextAttr = (
   if (setCursor && !textElements.some(el => el.textContent)) {
     svgCanvas.textActions.setCursor()
   }
-  notifyTextChange(changedTextElements)
+  if (notify) { notifyTextChange(changedTextElements) }
 }
 
 /**
@@ -671,8 +595,8 @@ const addTextDecorationMethod = (value: string): void => {
   textElements.forEach((elem: Element) => {
     const oldValue = elem.getAttribute('text-decoration') ?? ''
     if (!oldValue.includes(value)) {
-      batchCmd.addSubCommand(new ChangeElementCommand(elem, { 'text-decoration': oldValue }))
       svgCanvas.changeSelectedAttributeNoUndo('text-decoration', `${oldValue} ${value}`.trim(), [elem])
+      batchCmd.addSubCommand(new ChangeElementCommand(elem, { 'text-decoration': oldValue }))
     }
   })
   if (!batchCmd.isEmpty()) {
@@ -694,8 +618,8 @@ const removeTextDecorationMethod = (value: string): void => {
   const batchCmd = new BatchCommand()
   textElements.forEach((elem: Element) => {
     const actualValues = elem.getAttribute('text-decoration') ?? ''
-    batchCmd.addSubCommand(new ChangeElementCommand(elem, { 'text-decoration': actualValues }))
     svgCanvas.changeSelectedAttributeNoUndo('text-decoration', actualValues.replace(value, '').trim(), [elem])
+    batchCmd.addSubCommand(new ChangeElementCommand(elem, { 'text-decoration': actualValues }))
   })
   if (!batchCmd.isEmpty()) {
     svgCanvas.undoMgr.addCommandToHistory(batchCmd)
@@ -731,22 +655,22 @@ const setTextAnchorMethod = (value: string): void => {
 /**
  * Set the new letter spacing.
  */
-const setLetterSpacingMethod = (value: string): void => {
-  applyTextAttr('letter-spacing', value)
+const setLetterSpacingMethod = (value: string, preventUndo = false): void => {
+  applyTextAttr('letter-spacing', value, { preventUndo, notify: !preventUndo })
 }
 
 /**
  * Set the new word spacing.
  */
-const setWordSpacingMethod = (value: string): void => {
-  applyTextAttr('word-spacing', value)
+const setWordSpacingMethod = (value: string, preventUndo = false): void => {
+  applyTextAttr('word-spacing', value, { preventUndo, notify: !preventUndo })
 }
 
 /**
  * Set the new text length.
  */
-const setTextLengthMethod = (value: string): void => {
-  applyTextAttr('textLength', value)
+const setTextLengthMethod = (value: string, preventUndo = false): void => {
+  applyTextAttr('textLength', value, { preventUndo, notify: !preventUndo })
 }
 
 /**
@@ -799,7 +723,11 @@ const getTextMethod = (): string => {
  * Updates the text element with the given string.
  */
 const setTextContentMethod = (val: string): void => {
-  svgCanvas.changeSelectedAttribute('#text', val)
+  // The field of the editor holds a single line. A text with line breaks has not changed for that.
+  const changed = svgCanvas.getSelectedElements().filter((elem) => elem && toOneLine(elem.textContent ?? '') !== val)
+  if (changed.length > 0) { svgCanvas.changeSelectedAttribute('#text', val, changed) }
+  // Typing the old text again brings its elements back. A save may have dropped the defs they use.
+  changed.forEach((elem) => { if (elem?.firstElementChild) { svgCanvas.restoreRefElements(elem) } })
   svgCanvas.textActions.init(val)
   svgCanvas.textActions.setCursor()
 }
@@ -971,7 +899,7 @@ const setBackgroundMethod = (color: string, url: string): void => {
   let bgImg: Element | null = getElement('background_image')
   let bgPattern: Element | null = getElement('background_pattern')
   const fillVal = color === 'chessboard' ? '#fff' : color
-  if (UNSAFE_PAINT.test(fillVal)) {
+  if (cssMatches(UNSAFE_PAINT, fillVal)) {
     warn(`unsafe background color ignored (${fillVal})`, null, 'elem-get-set')
   } else {
     border.setAttribute('fill', fillVal)

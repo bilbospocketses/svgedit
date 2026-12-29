@@ -7,7 +7,7 @@ vi.mock('@svgedit/svgcanvas', () => ({
     $id: (id: string) => document.getElementById(id),
     $click: (el: HTMLElement | null, fn: EventListener) => el?.addEventListener('click', fn),
     convertUnit: (val: number) => Number(val),
-    isValidUnit: (_attr: string, val: string) => val !== 'bad'
+    readLength: (_attr: string, val: string) => Number(val)
   }
 }))
 
@@ -49,7 +49,7 @@ interface EditorMock {
   i18next: { t: (key: string) => string }
   $svgEditor: HTMLElement | null
   docprops: boolean
-  rulers: { updateRulers: Mock }
+  rulers: { updateRulers: Mock, display: Mock, manageScroll: Mock }
   setBackground: Mock
   updateCanvas: Mock
   customExportPDF: boolean
@@ -106,7 +106,7 @@ describe('MainMenu', () => {
       i18next: { t: (key: string) => key },
       $svgEditor: document.getElementById('app'),
       docprops: false,
-      rulers: { updateRulers: vi.fn() },
+      rulers: { updateRulers: vi.fn(), display: vi.fn(), manageScroll: vi.fn() },
       setBackground: vi.fn(),
       updateCanvas: vi.fn(),
       customExportPDF: false,
@@ -218,6 +218,18 @@ describe('MainMenu', () => {
 
     await menu.clickExport({ detail: { trigger: 'ok', imgType: 'PDF' } } as unknown as CustomEvent)
     expect(editor.svgCanvas.exportPDF).toHaveBeenCalled()
+    expect(globalThis.seAlert).not.toHaveBeenCalled()
+  })
+
+  it.each(['PNG', 'PDF'])('says once that an export as %s failed', async (imgType) => {
+    const failed = new Error('No canvas')
+    const log = vi.spyOn(console, 'error').mockImplementation(() => {})
+    editor.svgCanvas.rasterExport.mockRejectedValue(failed)
+    editor.svgCanvas.exportPDF.mockRejectedValue(failed)
+    await menu.clickExport({ detail: { trigger: 'ok', imgType, quality: 100 } })
+    expect(vi.mocked(globalThis.seAlert).mock.calls).toEqual([['notification.exportFailed']])
+    expect(log).toHaveBeenCalledExactlyOnceWith(failed)
+    log.mockRestore()
   })
 
   it('creates menu entries and wires click handlers in init', () => {

@@ -6,6 +6,10 @@
  *
  */
 
+import { error } from '@svgedit/svgcanvas/common/logger.js'
+import type { ChangeElementCommand as Change, Command } from '@svgedit/svgcanvas/core/history.js'
+import { getMatrix, matrixMultiply, transformBox } from '@svgedit/svgcanvas/core/math.js'
+import { isConnector } from '@svgedit/svgcanvas/core/namespaces.js'
 import { getSvgEditor } from '../../svgEditorInstance.js'
 import { loadExtensionTranslation } from '../loadExtensionTranslation.js'
 import enLocale from './locale/en.js'
@@ -14,15 +18,6 @@ const name = 'connector'
 
 /** Bounding-box shape used throughout the connector extension. */
 interface ConnBB { x: number; y: number; width: number; height: number }
-
-/** Describes one end of a connection between two elements. */
-interface Connection {
-  elem: Element
-  connector: SVGPolylineElement
-  is_start: boolean
-  start_x: number
-  start_y: number
-}
 
 export default {
   name,
@@ -34,14 +29,20 @@ export default {
     const seNs = svgCanvas.getEditorNS()
     await loadExtensionTranslation(name, enLocale)
 
-    let startX: number | undefined
-    let startY: number | undefined
-    let curLine: SVGPolylineElement
-    let startElem: Element
-    let endElem: Element
+    const { BatchCommand, ChangeElementCommand } = svgCanvas.history
 
-    let started = false
-    let connections: Connection[] = []
+    /** The line that is begun, until it is finished or dropped, and the shape that it starts at. */
+    let curLine: SVGPolylineElement | undefined
+    let startElem: Element | undefined
+    /** Whether the button is pressed for the second time since the line was begun. */
+    let isSecondPress = false
+
+    type Place = Record<'points' | 'transform', string | null>
+    /**
+     * What each line had before the edit that is going on, for its undo step. Every edit empties this at its
+     * end, with a step or without one, so that no later step takes it.
+     */
+    const oldValues = new Map<Element, Place>()
 
     // svgCanvas event-bus subscription replaces the historical monkey-patching of
     // svgCanvas.groupSelectedElements + svgCanvas.moveSelectedElements (audit input #1,
@@ -52,22 +53,30 @@ export default {
     const prevBeforeGroup: BusHandler | undefined = svgCanvas.bind('before-group', (...args: unknown[]) => {
       if (prevBeforeGroup) prevBeforeGroup(...args)
       // Remove connectors from selection so they're not pulled into the group
-      svgCanvas.removeFromSelection(Array.from(svgCanvas.getSvgContent().querySelectorAll('[id^="conn_"]')))
+      svgCanvas.removeFromSelection(svgCanvas.getSelectedElements().filter((elem): elem is Element => !!elem && isConnector(elem)))
+    })
+    const prevBeforeMove: BusHandler | undefined = svgCanvas.bind('before-move', (...args: unknown[]) => {
+      if (prevBeforeMove) prevBeforeMove(...args)
+      // A selected line moves itself, so afterwards it is too late to ask where it was.
+      for (const elem of svgCanvas.getSelectedElements()) if (elem && isConnector(elem)) remember(elem)
     })
     const prevAfterMove: BusHandler | undefined = svgCanvas.bind('after-move', (...args: unknown[]) => {
       if (prevAfterMove) prevAfterMove(...args)
-      // Update connector geometry now that selected elements have settled at new positions
-      updateConnectors(svgCanvas.getSelectedElements().filter((e): e is Element => e !== null))
+      const [, moved] = args
+      const isGoingOn = Boolean(svgCanvas.dragStartTransforms) || svgCanvas.undoMgr.isChangeOpen()
+      // Otherwise the lines have come along with the step already, or nothing has moved.
+      if (isGoingOn || moved instanceof BatchCommand) followShapes(svgCanvas.getSelectedElements())
+      // The caller makes these changes part of a step of its own, or of none.
+      if (moved instanceof BatchCommand) addLines(moved)
+      // Without a drag or an open change, the step has come already or never comes.
+      if (!isGoingOn) oldValues.clear()
     })
 
     const getBBintersect = (x: number, y: number, bb: ConnBB, offset?: number) => {
       // Adjust bounding box if offset is provided
       if (offset) {
-        bb = { ...bb } // Create a shallow copy
-        bb.width += offset
-        bb.height += offset
-        bb.x -= offset / 2
-        bb.y -= offset / 2
+        // Not a spread: the box can be an SVGRect, which has no fields of its own to copy.
+        bb = { x: bb.x - offset / 2, y: bb.y - offset / 2, width: bb.width + offset, height: bb.height + offset }
       }
 
       // Calculate center of bounding box
@@ -132,7 +141,7 @@ export default {
       // Update the content of <style> element to either hide or show certain elements.
       connRules.textContent = !on
         ? ''
-        : '#tool_clone, #tool_topath, #tool_angle, #xy_panel { display: none !important; }'
+        : '#tool_clone, #tool_topath { display: none !important; }'
 
       // Update the display property of the <style> element itself based on the 'on' value.
       connRules.style.display = on ? 'block' : 'none'
@@ -164,205 +173,179 @@ export default {
       }
     }
 
-    const updatePoints = (line: SVGPolylineElement, conn: Connection, bb: ConnBB, altBB: ConnBB, pre: string, altPre: string) => {
-      const srcX = altBB.x + altBB.width / 2
-      const srcY = altBB.y + altBB.height / 2
+    const isInDrawing = (id: string) => getElement(id) !== null
 
-      const pt = getBBintersect(srcX, srcY, bb, getOffset(pre, line))
-      setPoint(line, conn.is_start ? 0 : 'end', pt.x, pt.y, true)
-
-      const pt2 = getBBintersect(pt.x, pt.y, altBB, getOffset(altPre, line))
-      setPoint(line, conn.is_start ? 'end' : 0, pt2.x, pt2.y, true)
+    /**
+     * The ids of the two shapes that the mark of a line names. They stand side by side, with a space between them. An
+     * id can have a space in it as well, so they are parted where both are known, or else one.
+     */
+    const partEnds = (mark: string, isKnown = isInDrawing): string[] => {
+      const words = mark.split(' ')
+      const pairs = words.slice(1).map((_, i) => [words.slice(0, i + 1).join(' '), words.slice(i + 1).join(' ')])
+      return pairs.find(ends => ends.every(isKnown)) ?? pairs.find(ends => ends.some(isKnown)) ?? pairs[0] ?? words
     }
 
-    const updateLine = (diffX: number, diffY: number) => {
-      const dataStorage = svgCanvas.getDataStorage()
+    /** The two shapes that a line connects. One that is gone is null. */
+    const shapesOf = (line: Element) =>
+      partEnds(line.getAttributeNS(seNs, 'connector') ?? '').map(id => id ? getElement(id) : null)
 
-      for (const conn of connections) {
-        const {
-          connector: line,
-          is_start: isStart,
-          start_x: connStartX,
-          start_y: connStartY
-        } = conn
+    const placeOf = (line: Element): Place =>
+      ({ points: line.getAttribute('points'), transform: line.getAttribute('transform') || null })
 
-        const pre = isStart ? 'start' : 'end'
-        const altPre = isStart ? 'end' : 'start'
+    const remember = (line: Element, old?: Partial<Place>) => {
+      if (oldValues.has(line)) return
+      // A drag of the line has moved it already.
+      const transform = svgCanvas.dragStartTransforms?.get(line)
+      oldValues.set(line, { ...placeOf(line), ...transform !== undefined && { transform: transform || null }, ...old })
+    }
 
-        // Update bbox for this element
-        const bb: ConnBB = { ...(dataStorage.get(line, `${pre}_bb`) as ConnBB) }
-        bb.x = connStartX + diffX
-        bb.y = connStartY + diffY
-
-        dataStorage.put(line, `${pre}_bb`, bb)
-
-        // Get center point of connected element
-        const altBB = dataStorage.get(line, `${altPre}_bb`) as ConnBB
-
-        updatePoints(line, conn, bb, altBB, pre, altPre)
+    /** Gives a line back what it had before the edit, if anything has changed it. */
+    const putBack = (line: Element) => {
+      for (const [name, value] of Object.entries(oldValues.get(line) ?? {})) {
+        if (value === null) { line.removeAttribute(name) } else { line.setAttribute(name, value) }
       }
     }
 
-    // Finds connectors associated with selected elements
-    const findConnectors = (elems: Element[] = []) => {
-      // Fetch data storage object from svgCanvas
-      const dataStorage = svgCanvas.getDataStorage()
+    /** The edit that is going on leaves everything as it was. So each line gets back what it had. */
+    const giveBack = () => {
+      for (const line of oldValues.keys()) putBack(line)
+      oldValues.clear()
+    }
 
-      // Query connector elements (id^=conn_) scoped to svgcontent rather than the
-      // whole document — a smaller DOM scan on the connector-update path; all
-      // connectors live in svgcontent (audit #29 #78/#82).
-      const connectors = svgCanvas.getSvgContent().querySelectorAll('[id^="conn_"]')
-      // Reset connections array
-      connections = []
+    /** The changes of attributes in a step, in their order. */
+    const changesIn = (step: Command): Change[] => step instanceof BatchCommand
+      ? step.stack.flatMap(changesIn)
+      : step instanceof ChangeElementCommand ? [step] : []
 
-      // Loop through each connector
-      for (const connector of connectors) {
-        let addThis = false // Flag to indicate whether to add this connector
-        const parts: (Element | null)[] = [] // To hold the starting and ending elements connected by the connector
+    /** The matrix from the inside of a layer, a group or a text to the drawing. */
+    const matrixInside = (parent: Element | null): SVGMatrix => parent && parent !== svgCanvas.getSvgContent()
+      ? matrixMultiply(matrixInside(parent.parentElement), getMatrix(parent))
+      : svgroot.createSVGMatrix()
 
-        // Loop through the connector ends ("start" and "end")
-        for (const [i, pos] of ['start', 'end'].entries()) {
-          // Fetch connected element and its bounding box
-          const partId = dataStorage.get(connector, `c_${pos}`) as string | null
+    /** The box of a shape in the coordinates of a line, whatever is around either of them. */
+    const boxFor = (line: Element, shape: Element): ConnBB | null => {
+      const bb = svgCanvas.getStrokedBBox([shape]) || null
+      if (!bb || shape.parentElement === line.parentElement) return bb
+      const toLine = matrixMultiply(matrixInside(line.parentElement).inverse(), matrixInside(shape.parentElement))
+      if (shape instanceof SVGGeometryElement) {
+        // The box of a box is too big for what is round or turned. So a copy beside the line is measured.
+        const copy = shape.cloneNode() as Element
+        copy.removeAttribute('id')
+        const { a, b, c, d, e, f } = matrixMultiply(toLine, getMatrix(shape))
+        copy.setAttribute('transform', `matrix(${[a, b, c, d, e, f].join(' ')})`)
+        try {
+          line.parentElement!.append(copy)
+          const tight = svgCanvas.getStrokedBBox([copy])
+          if (tight) return tight
+        } finally { copy.remove() }
+      }
+      return transformBox(bb.x, bb.y, bb.width, bb.height, toLine).aabox
+    }
 
-          // If part is null or undefined, fetch it and store it
-          if (!partId) {
-            const seConnAttr = connector.getAttributeNS(seNs, 'connector')
-            const partElem = $id(
-              (seConnAttr ?? '').split(' ')[i] ?? ''
-            )
-            if (partElem) {
-              dataStorage.put(connector, `c_${pos}`, partElem.id)
-              dataStorage.put(
-                connector,
-                `${pos}_bb`,
-                svgCanvas.getStrokedBBox([partElem])
-              )
-            }
-            parts.push(partElem)
-          } else {
-            // If part is already stored, fetch it by ID
-            parts.push($id(partId))
-          }
-        }
+    /** Draws a line anew between its shapes, where they are now. */
+    const drawLine = (line: SVGPolylineElement) => {
+      // A file can have a line without a middle.
+      if (line.points.numberOfItems < 3) return
+      const [start, end] = shapesOf(line)
+      const startBB = start && boxFor(line, start)
+      const endBB = end && boxFor(line, end)
+      if (!startBB || !endBB) return
+      remember(line)
+      // It is drawn from shape to shape, so it cannot be moved itself.
+      line.removeAttribute('transform')
+      const from = getBBintersect(endBB.x + endBB.width / 2, endBB.y + endBB.height / 2, startBB, getOffset('start', line))
+      setPoint(line, 0, from.x, from.y)
+      const to = getBBintersect(from.x, from.y, endBB, getOffset('end', line))
+      setPoint(line, 'end', to.x, to.y, true)
+      // A file rounds its numbers. A line that was at its place before stays as it is written there.
+      const { points, transform } = oldValues.get(line)!
+      const [was, is] = [points, line.getAttribute('points')].map(text => (text ?? '').trim().split(/[\s,]+/).map(Number)) as [number[], number[]]
+      if (points && !transform && was.length === is.length && was.every((n, i) => Math.abs(n - is[i]!) < 0.01)) line.setAttribute('points', points)
+      if (svgCanvas.getSelectedElements().includes(line)) selectorManager.requestSelector(line)?.resize()
+    }
 
-        // Loop through the starting and ending elements connected by the connector
-        for (let i = 0; i < 2; i++) {
-          const cElem = parts[i]
-          if (!cElem) continue
-          const parents = svgCanvas.getParents(cElem.parentNode) ?? []
+    /** What the changes of a step have made of a line themselves, or what it was before them. */
+    const placeIn = (changes: Change[], line: Element, values: 'oldValues' | 'newValues'): Partial<Place> => {
+      const place: Partial<Place> = {}
+      for (const cmd of values === 'oldValues' ? [...changes].reverse() : changes) {
+        if (cmd.elem !== line) continue
+        for (const name of ['points', 'transform'] as const) if (name in cmd[values]) place[name] = cmd[values][name] || null
+      }
+      return place
+    }
 
-          // Check if the element is part of a selected group
-          for (const el of parents) {
-            if (elems.includes(el as Element)) {
-              addThis = true
-              break
-            }
-          }
+    /** Adds to a step what has become of the lines since the edit began. */
+    const addLines = (step: InstanceType<typeof BatchCommand>, changes = changesIn(step)) => {
+      for (const [line, old] of oldValues) {
+        // This comes after the step's own changes, so it starts from what they have made of the line.
+        const from: Place = { ...old, ...placeIn(changes, line, 'newValues') }
+        const { points, transform } = placeOf(line)
+        if (line.isConnected && (points !== from.points || transform !== from.transform)) step.addSubCommand(new ChangeElementCommand(line, from))
+      }
+    }
 
-          // If parent is null, remove the connector
-          if (!cElem.parentNode) {
-            connector.remove()
-            continue
-          }
-
-          // If element is in the selection or part of a selected group
-          if (elems.includes(cElem) || addThis) {
-            const bb = svgCanvas.getStrokedBBox([cElem]) as ConnBB | null
-            if (!bb) continue
-
-            // Add connection information to the connections array
-            connections.push({
-              elem: cElem,
-              connector: connector as unknown as SVGPolylineElement,
-              is_start: i === 0,
-              start_x: bb.x,
-              start_y: bb.y
-            })
-          }
-        }
+    /** The lines of a shape that gets another id name that one, in the same step. */
+    const renameEnds = (step: InstanceType<typeof BatchCommand>, changes: Change[]) => {
+      // All at once, as one shape can get the id that another one had.
+      const names = new Map<string, string>()
+      for (const { elem, oldValues: { id } } of changes) if (id && elem.id) names.set(String(id), elem.id)
+      if (!names.size) return
+      for (const line of svgCanvas.getSvgContent().querySelectorAll('[id^="conn_"]')) {
+        const ends = line.getAttributeNodeNS(seNs, 'connector')
+        if (!ends) continue
+        const old = ends.value
+        ends.value = partEnds(old, id => names.has(id) || isInDrawing(id)).map(id => names.get(id) ?? id).join(' ')
+        if (ends.value !== old) step.addSubCommand(new ChangeElementCommand(line, { [ends.name]: old }))
       }
     }
 
     /**
-     * Updates the connectors based on selected elements.
+     * The id for a line that gets another one. It is known by how its id begins, as a copy has the same mark. If it
+     * is emptied, the line keeps the one it had.
      */
-    const updateConnectors = (elems?: Element[]) => {
-      const dataStorage = svgCanvas.getDataStorage()
+    const idForLine = (line: Element, oldId: string, typed: string): string => {
+      if (!oldId.startsWith('conn_') || !line.hasAttributeNS(seNs, 'connector') || typed.startsWith('conn_')) return typed
+      if (!typed) return oldId
+      let id = `conn_${typed}`
+      while (getElement(id)) id += '_'
+      return id
+    }
 
-      // Find connectors associated with selected elements
-      findConnectors(elems)
+    /** The id for a shape whose id is emptied. It keeps one that a line names, or the line would lose it. */
+    const idForEmptied = (oldId: string): string => {
+      const isNamed = [...svgCanvas.getSvgContent().querySelectorAll('[id^="conn_"]')].some(line =>
+        partEnds(line.getAttributeNS(seNs, 'connector') ?? '', id => id === oldId || isInDrawing(id)).includes(oldId))
+      return isNamed ? oldId : ''
+    }
 
-      if (connections.length) {
-        // Iterate through each connection to update its state
-        for (const conn of connections) {
-          const {
-            connector: line,
-            is_start: isStart,
-            start_x: connStartX,
-            start_y: connStartY
-          } = conn
-
-          // Determine whether the connection starts or ends with this element
-          const pre = isStart ? 'start' : 'end'
-
-          // Update the bounding box for this element
-          const bb = svgCanvas.getStrokedBBox([conn.elem]) as ConnBB
-          bb.x = connStartX
-          bb.y = connStartY
-          dataStorage.put(line, `${pre}_bb`, bb)
-
-          // Determine the opposite end ('start' or 'end') of the connection
-          const altPre = isStart ? 'end' : 'start'
-
-          // Retrieve the bounding box for the connected element at the opposite end
-          const bb2 = dataStorage.get(line, `${altPre}_bb`) as ConnBB | undefined
-          if (!bb2) continue
-
-          // Calculate the center point of the connected element
-          const srcX = bb2.x + bb2.width / 2
-          const srcY = bb2.y + bb2.height / 2
-
-          // Update the point of the element being moved
-          const pt = getBBintersect(srcX, srcY, bb, getOffset(pre, line))
-          setPoint(line, isStart ? 0 : 'end', pt.x, pt.y, true)
-
-          // Update the point of the connected element at the opposite end
-          const pt2 = getBBintersect(
-            pt.x,
-            pt.y,
-            dataStorage.get(line, `${altPre}_bb`) as ConnBB,
-            getOffset(altPre, line)
-          )
-          setPoint(line, isStart ? 'end' : 0, pt2.x, pt2.y, true)
+    /** Draws each line anew that is one of these elements or connects one of them, or a shape in one. */
+    const followShapes = (elems: (Element | null)[]) => {
+      const content = svgCanvas.getSvgContent()
+      // Not a path or a plain line that a file gives such an id: they have no points to draw.
+      for (const line of content.querySelectorAll<SVGPolylineElement>('polyline[id^="conn_"]')) {
+        const parts = [line, ...shapesOf(line)]
+        if (!elems.some(elem => elem && elem !== content && parts.some(part => part && elem.contains(part)))) continue
+        try { drawLine(line) } catch (err) {
+          // The shapes have moved, so their step must come, and the other lines go on.
+          putBack(line)
+          error('A connector line could not be drawn', err, name)
         }
       }
     }
 
-    /**
-     * Do on reset.
-     */
-    const reset = () => {
-      const dataStorage = svgCanvas.getDataStorage()
-      // Make sure all connectors have data set
-      const svgContent = svgCanvas.getSvgContent()
-      const elements = svgContent.querySelectorAll('*')
-      elements.forEach((element: Element) => {
-        const conn = element.getAttributeNS(seNs, 'connector')
-        if (conn) {
-          const connData = conn.split(' ')
-          const sbb = svgCanvas.getStrokedBBox([getElement(connData[0] ?? '')!]) as ConnBB
-          const ebb = svgCanvas.getStrokedBBox([getElement(connData[1] ?? '')!]) as ConnBB
-          dataStorage.put(element, 'c_start', connData[0])
-          dataStorage.put(element, 'c_end', connData[1])
-          dataStorage.put(element, 'start_bb', sbb)
-          dataStorage.put(element, 'end_bb', ebb)
-          svgCanvas.getEditorNS(true)
-        }
-      })
+    /** Takes a line away that is begun and not finished. */
+    const dropLine = () => {
+      if (!curLine) return
+      curLine.remove()
+      curLine = undefined
+      svgCanvas.setStarted(false)
     }
 
-    reset()
+    /** The line that is begun. It is dropped here if another drawing has taken the place of its own. */
+    const getBegunLine = () => {
+      if (!curLine?.isConnected) dropLine()
+      return curLine
+    }
 
     return {
       name: svgEditor.i18next.t(`${name}:name`),
@@ -379,321 +362,146 @@ export default {
             svgCanvas.setMode('connector')
           }
         })
+        document.addEventListener('modeChange', () => {
+          if (svgCanvas.getMode() !== 'connector') dropLine()
+        })
       },
-      mouseDown (opts: { event: MouseEvent; start_x: number; start_y: number; selectedElements: Element[] }) {
-        // Retrieve necessary data from the SVG canvas and the event object
-        const dataStorage = svgCanvas.getDataStorage()
-        const svgContent = svgCanvas.getSvgContent()
-        const { event: e, start_x: optsStartX, start_y: optsStartY } = opts
-        const mode = svgCanvas.getMode()
-        const {
-          curConfig: { initStroke }
-        } = svgEditor.configObj
+      mouseDown (opts: { event: MouseEvent; start_x: number; start_y: number }) {
+        if (svgCanvas.getMode() !== 'connector') return undefined
+        // The release of this press ends the line.
+        isSecondPress = getBegunLine() !== undefined
+        if (isSecondPress) return undefined
 
-        if (mode === 'connector') {
-          // Return if the line is already started
-          if (started) return undefined
+        const mouseTarget = opts.event.target as Element
+        const parents = svgCanvas.getParents(mouseTarget.parentNode) ?? []
+        if (!parents.includes(svgCanvas.getSvgContent())) return undefined
 
-          const mouseTarget = e.target as Element
-          const parents = svgCanvas.getParents(mouseTarget.parentNode) ?? []
+        // Identify the connectable element, considering foreignObject elements
+        startElem = svgCanvas.getClosest(mouseTarget.parentNode as Element, 'foreignObject') || mouseTarget
+        if (isConnector(startElem)) return undefined
 
-          // Check if the target is a child of the main SVG content
-          if (parents.includes(svgContent)) {
-            // Identify the connectable element, considering foreignObject elements
-            const fo = svgCanvas.getClosest(
-              mouseTarget.parentNode as Element,
-              'foreignObject'
-            )
-            startElem = fo || mouseTarget
+        // The number is free, but a line from an opened file can have it with its own prefix.
+        let id: string
+        do { id = 'conn_' + svgCanvas.getNextId() } while (getElement(id))
 
-            // Retrieve the bounding box and calculate the center of the start element
-            const bb = svgCanvas.getStrokedBBox([startElem]) as ConnBB
-            const x = bb.x + bb.width / 2
-            const y = bb.y + bb.height / 2
-
-            // Set the flag to indicate the line has started
-            started = true
-
-            // Create a new polyline element
-            curLine = addSVGElementsFromJson({
-              element: 'polyline',
-              attr: {
-                id: 'conn_' + svgCanvas.getNextId(),
-                points: `${x},${y} ${x},${y} ${optsStartX},${optsStartY}`,
-                stroke:
-                  initStroke.color === 'none'
-                    ? 'none'
-                    : `#${initStroke.color}`,
-                'stroke-width':
-                  !startElem.getAttribute('stroke-width') || startElem.getAttribute('stroke-width') === '0'
-                    ? initStroke.width
-                    : Number(startElem.getAttribute('stroke-width')),
-                fill: 'none',
-                opacity: initStroke.opacity,
-                style: 'pointer-events:none'
-              }
-            }) as unknown as SVGPolylineElement
-
-            // Store the bounding box of the start element
-            dataStorage.put(curLine, 'start_bb', bb)
+        const { initStroke } = svgEditor.configObj.curConfig
+        const strokeWidth = Number(startElem.getAttribute('stroke-width'))
+        curLine = addSVGElementsFromJson({
+          element: 'polyline',
+          attr: {
+            id,
+            points: Array(3).fill(`${opts.start_x},${opts.start_y}`).join(' '),
+            stroke: initStroke.color === 'none' ? 'none' : `#${initStroke.color}`,
+            'stroke-width': strokeWidth || initStroke.width,
+            fill: 'none',
+            opacity: initStroke.opacity,
+            style: 'pointer-events:none'
           }
-
-          return {
-            started: true
-          }
-        }
-
-        if (mode === 'select') {
-          // Find connectors if the mode is 'select'
-          findConnectors(opts.selectedElements)
-        }
-
-        return undefined
+        }) as unknown as SVGPolylineElement
+        // The line starts in the middle of the shape
+        const bb = boxFor(curLine, startElem)
+        if (bb) setPoint(curLine, 0, bb.x + bb.width / 2, bb.y + bb.height / 2, true)
+        return { started: true }
       },
       mouseMove (opts: { mouse_x: number; mouse_y: number }) {
-        // Exit early if there are no connectors
-        if (connections.length === 0) return
-
-        const dataStorage = svgCanvas.getDataStorage()
+        const line = getBegunLine()
+        const bb = line && startElem && boxFor(line, startElem)
+        if (!line || !bb) return
         const zoom = svgCanvas.getZoom()
         const x = opts.mouse_x / zoom
         const y = opts.mouse_y / zoom
-        // startX/startY are unset until the first connector mouseMove; guard on
-        // `undefined` (not falsy) so a legitimate 0 coordinate is not rejected (#19a).
-        if (startX === undefined || startY === undefined) return
-
-        const diffX = x - startX
-        const diffY = y - startY
-
-        const mode = svgCanvas.getMode()
-        if (mode === 'connector' && started) {
-          // Set start point (adjusts based on bb)
-          const pt = getBBintersect(
-            x,
-            y,
-            dataStorage.get(curLine, 'start_bb') as ConnBB,
-            getOffset('start', curLine)
-          )
-          startX = pt.x
-          startY = pt.y
-
-          setPoint(curLine, 0, pt.x, pt.y, true)
-
-          // Set end point
-          setPoint(curLine, 'end', x, y, true)
-        } else if (mode === 'select') {
-          for (const elem of svgCanvas.getSelectedElements()) {
-            if (elem && dataStorage.has(elem, 'c_start')) {
-              svgCanvas.removeFromSelection([elem])
-              ;(elem as SVGGraphicsElement).transform.baseVal.clear()
-            }
-          }
-          if (connections.length) {
-            updateLine(diffX, diffY)
-          }
-        }
+        const pt = getBBintersect(x, y, bb, getOffset('start', line))
+        setPoint(line, 0, pt.x, pt.y)
+        setPoint(line, 'end', x, y, true)
       },
       mouseUp (opts: { event: MouseEvent }) {
-        // Get necessary data and initial setups
-        const dataStorage = svgCanvas.getDataStorage()
-        const svgContent = svgCanvas.getSvgContent()
-        const { event: e } = opts
-        let mouseTarget = e.target as Element
-
-        // Early exit if not in connector mode
         if (svgCanvas.getMode() !== 'connector') return undefined
+        const nothing = { keep: false, element: null, started: false }
+        const line = getBegunLine()
+        if (!line || !startElem) return nothing
 
-        // Check for a foreignObject parent and update mouseTarget if found
-        const fo = svgCanvas.getClosest(mouseTarget.parentNode as Element, 'foreignObject')
-        if (fo) mouseTarget = fo
+        const target = opts.event.target as Element
+        const endElem = svgCanvas.getClosest(target.parentNode as Element, 'foreignObject') || target
+        // The line was begun by a click, and goes on until the next one.
+        if (endElem === startElem && !isSecondPress) return { keep: true, element: null, started: true }
 
-        // Check if the target is a child of the main SVG content
-        const parents = svgCanvas.getParents(mouseTarget.parentNode) ?? []
-        const isInSvgContent = parents.includes(svgContent)
-
-        if (mouseTarget === startElem) {
-          // Case: Started drawing line via click
-          started = true
-          return {
-            keep: true,
-            element: null,
-            started
-          }
+        const svgContent = svgCanvas.getSvgContent()
+        const isShape = (svgCanvas.getParents(endElem.parentNode) ?? []).includes(svgContent)
+        const pairs = [`${startElem.id} ${endElem.id}`, `${endElem.id} ${startElem.id}`]
+        const isConnected = [...svgContent.querySelectorAll('[id^="conn_"]')]
+          .some(line => pairs.includes(line.getAttributeNS(seNs, 'connector') ?? ''))
+        if (endElem === startElem || !isShape || isConnector(endElem) || isConnected) {
+          dropLine()
+          return nothing
         }
 
-        if (!isInSvgContent) {
-          // Case: Invalid target element; remove the line
-          curLine?.remove()
-          started = false
-          return {
-            keep: false,
-            element: null,
-            started
-          }
+        curLine = undefined
+        line.setAttributeNS(seNs, 'se:connector', pairs[0]!)
+        drawLine(line)
+        // Its undo step puts it back as it is here: finished, and behind the shapes.
+        oldValues.delete(line)
+        line.setAttribute('opacity', '1')
+        const layer = line.parentNode as Element
+        layer.insertBefore(line, [...layer.children].find(({ tagName }) => !['title', 'defs', 'metadata', 'desc'].includes(tagName)) ?? null)
+        svgCanvas.addToSelection([line])
+        selectorManager.requestSelector(line)?.showGrips(false)
+        return { keep: true, element: line, started: false }
+      },
+      getUnfinished: () => curLine,
+      elementTransition (opts: { elems: (Element | null)[] }) {
+        const starts = svgCanvas.dragStartTransforms
+        if (!starts || opts.elems.some(elem => elem && starts.get(elem) !== (elem.getAttribute('transform') ?? ''))) {
+          followShapes(opts.elems)
+          return
         }
-
-        // Valid target element for the end of the line
-        endElem = mouseTarget
-
-        const startId = startElem?.id || ''
-        const endId = endElem?.id || ''
-        const connStr = `${startId} ${endId}`
-        const altStr = `${endId} ${startId}`
-
-        // Prevent duplicate connectors
-        const dupe = Array.from(
-          svgCanvas.getSvgContent().querySelectorAll('[id^="conn_"]')
-        ).filter(
-          conn =>
-            conn.getAttributeNS(seNs, 'connector') === connStr ||
-            conn.getAttributeNS(seNs, 'connector') === altStr
-        )
-
-        if (dupe.length) {
-          curLine.remove()
-          return {
-            keep: false,
-            element: null,
-            started: false
-          }
-        }
-
-        // Update the end point of the connector
-        const bb = svgCanvas.getStrokedBBox([endElem]) as ConnBB
-        // startX/startY are set by the connector mouseMove that always precedes this
-        // mouseUp; capture + guard on `undefined` (not falsy) to keep a 0 coordinate
-        // valid (#19a). Local consts let TS narrow them (a closure `let` is not narrowed).
-        const sx = startX
-        const sy = startY
-        if (sx === undefined || sy === undefined) return undefined
-        const pt = getBBintersect(
-          sx,
-          sy,
-          bb,
-          getOffset('start', curLine)
-        )
-        setPoint(curLine, 'end', pt.x, pt.y, true)
-
-        // Save metadata to the connector
-        dataStorage.put(curLine, 'c_start', startId)
-        dataStorage.put(curLine, 'c_end', endId)
-        dataStorage.put(curLine, 'end_bb', bb)
-        curLine.setAttributeNS(seNs, 'se:connector', connStr)
-        curLine.setAttribute('opacity', '1')
-
-        // Finalize the connector
-        svgCanvas.addToSelection([curLine])
-        svgCanvas.moveToBottomSelectedElement()
-        selectorManager.requestSelector(curLine)?.showGrips(false)
-
-        started = false
-        return {
-          keep: true,
-          element: curLine,
-          started
-        }
+        // The shapes are back where the drag began, which makes no step.
+        giveBack()
+      },
+      noUndoStep () {
+        giveBack()
+        // No `changed` comes, so the fields would still show what was typed for the line.
+        if (svgCanvas.getSelectedElements().some(elem => elem && isConnector(elem))) svgEditor.topPanel.updateContextPanel()
+      },
+      beforeUndoStep ({ step }: { step: InstanceType<typeof BatchCommand> }) {
+        try {
+          const changes = changesIn(step)
+          renameEnds(step, changes)
+          for (const { elem } of changes) if (isConnector(elem)) remember(elem, placeIn(changes, elem, 'oldValues'))
+          followShapes(step.elements())
+          addLines(step, changes)
+        } finally { oldValues.clear() }
       },
       selectedChanged (opts: { elems: (Element | null)[]; selectedElement?: Element | null; multiselected?: boolean }) {
-        // Get necessary data storage and SVG content
-        const dataStorage = svgCanvas.getDataStorage()
-        const svgContent = svgCanvas.getSvgContent()
+        const { elems, selectedElement, multiselected } = opts
+        // Only a connector that is selected alone hides controls. Whatever else is selected, or nothing, brings them back.
+        showPanel(!!selectedElement && !multiselected && isConnector(selectedElement))
 
         // Exit early if there are no connectors
-        if (!svgContent.querySelectorAll('[id^="conn_"]').length) return
+        if (!svgCanvas.getSvgContent().querySelector('[id^="conn_"]')) return
 
         // If the current mode is 'connector', switch to 'select'
         if (svgCanvas.getMode() === 'connector') {
           svgCanvas.setMode('select')
         }
 
-        // Get currently selected elements
-        const { elems: selElems } = opts
-
-        // Iterate through selected elements
-        for (const elem of selElems) {
-          // If the element has a connector start, handle it
-          if (elem && dataStorage.has(elem, 'c_start')) {
-            selectorManager.requestSelector(elem)?.showGrips(false)
-
-            // Show panel depending on selection state
-            showPanel(!!opts.selectedElement && !opts.multiselected)
-          } else {
-            // Hide panel if no connector start
-            showPanel(false)
-          }
+        for (const elem of elems) {
+          if (elem && isConnector(elem)) selectorManager.requestSelector(elem)?.showGrips(false)
         }
 
-        // Update connectors based on selected elements
-        updateConnectors(svgCanvas.getSelectedElements().filter((e): e is Element => e !== null))
       },
-      elementChanged (opts: { elems: (Element | null)[] }) {
-        // Get the necessary data storage
-        const dataStorage = svgCanvas.getDataStorage()
-
-        // Get the first element from the options; exit early if it's null
-        let [elem] = opts.elems
-        if (!elem) return
-
-        // Reinitialize if it's the main SVG content
-        if (elem.tagName === 'svg' && elem.id === 'svgcontent') {
-          reset()
-        }
-
-        // Check for marker attributes and update offsets
-        const markerStart = elem.getAttribute('marker-start')
-        const markerMid = elem.getAttribute('marker-mid')
-        const markerEnd = elem.getAttribute('marker-end')
-        if (markerStart || markerMid || markerEnd) {
-          curLine = elem as SVGPolylineElement
-          dataStorage.put(elem, 'start_off', Boolean(markerStart))
-          dataStorage.put(elem, 'end_off', Boolean(markerEnd))
-
-          // Convert lines to polyline if there's a mid-marker
-          if (elem.tagName === 'line' && markerMid) {
-            const x1 = elem.getAttribute('x1') ?? '0'
-            const x2 = elem.getAttribute('x2') ?? '0'
-            const y1 = elem.getAttribute('y1') ?? '0'
-            const y2 = elem.getAttribute('y2') ?? '0'
-            const id = elem.id
-
-            const midPt = `${(Number(x1) + Number(x2)) / 2},${
-              (Number(y1) + Number(y2)) / 2
-            }`
-            const pline = addSVGElementsFromJson({
-              element: 'polyline',
-              attr: {
-                points: `${x1},${y1} ${midPt} ${x2},${y2}`,
-                stroke: elem.getAttribute('stroke') ?? 'none',
-                'stroke-width': elem.getAttribute('stroke-width') ?? 1,
-                'marker-mid': markerMid,
-                fill: 'none',
-                opacity: elem.getAttribute('opacity') || 1
-              }
-            })
-
-            elem.insertAdjacentElement('afterend', pline)
-            elem.remove()
-            svgCanvas.clearSelection()
-            pline.id = id
-            svgCanvas.addToSelection([pline])
-            elem = pline
-          }
-        }
-
-        // Update connectors based on the current element
-        if (elem?.id.startsWith('conn_')) {
-          const start = getElement(dataStorage.get(elem, 'c_start') as string)
-          if (start) updateConnectors([start])
-        } else {
-          updateConnectors(svgCanvas.getSelectedElements().filter((e): e is Element => e !== null))
-        }
+      elementRenamed ({ renameObj: { elem, oldId, newId } }: { renameObj: { elem: Element; oldId: string; newId: string } }) {
+        const id = idForLine(elem, oldId, newId) || idForEmptied(oldId)
+        if (id === newId) return
+        // The selection knows its elements by their ids.
+        svgCanvas.clearSelection()
+        elem.id = id
+        svgCanvas.addToSelection([elem])
       },
       IDsUpdated (input: { elems: Array<{ attr: Record<string, string> }>; changes: Record<string, string> }) {
         const remove: string[] = []
         input.elems.forEach(function (elem) {
           if ('se:connector' in elem.attr) {
-            elem.attr['se:connector'] = elem.attr['se:connector']
-              .split(' ')
+            elem.attr['se:connector'] = partEnds(elem.attr['se:connector'], id => id in input.changes || isInDrawing(id))
               .map(function (oldID) {
                 return input.changes[oldID] ?? oldID
               })

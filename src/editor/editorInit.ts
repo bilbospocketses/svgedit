@@ -23,6 +23,7 @@ import { setDialogVisibility } from './dialogs/setDialogVisibility.js'
 import { applyInitialTheme } from './styles/theme.js'
 import { registerForeignHtml } from './foreignHtml.js'
 import { moveSelectedToLayerWithConfirm } from './layerMove.js'
+import { getFocusedField } from './common/focused-field.js'
 
 const { $id, $click, convertUnit } = SvgCanvas
 
@@ -153,6 +154,7 @@ export async function initEditor (editor: Editor): Promise<void> {
   editor.svgCanvas.bind('selected', editor.selectedChanged.bind(editor))
   editor.svgCanvas.bind('transition', editor.elementTransition.bind(editor))
   editor.svgCanvas.bind('changed', editor.elementChanged.bind(editor))
+  editor.svgCanvas.bind('historychanged', editor.historyChanged.bind(editor))
   editor.svgCanvas.bind('exported', editor.exportHandler.bind(editor))
   editor.svgCanvas.bind('exportedPDF', editor.exportManager.handleExportedPDF.bind(editor.exportManager))
   editor.svgCanvas.bind('zoomed', editor.zoomChanged.bind(editor))
@@ -214,12 +216,13 @@ export async function initEditor (editor: Editor): Promise<void> {
     editor.svgCanvas.setSegType(Number(typedDetail<SeChangeDetail>(evt).value))
   })
 
-  const addListenerMulti = (element: HTMLElement, eventNames: string, listener: EventListener) => {
-    eventNames.split(' ').forEach((eventName) => element.addEventListener(eventName, listener, false))
-  }
-
-  addListenerMulti($id('text') as HTMLElement, 'keyup input', (evt: Event) => {
+  $id('text')?.addEventListener('input', (evt: Event) => {
     editor.svgCanvas.setTextContent((evt.currentTarget as HTMLInputElement).value)
+  })
+  // Keys that type nothing only move the cursor.
+  $id('text')?.addEventListener('keyup', () => {
+    editor.svgCanvas.textActions.init()
+    editor.svgCanvas.textActions.setCursor()
   })
 
   $id('link_url')?.addEventListener('change', (evt) => {
@@ -236,35 +239,29 @@ export async function initEditor (editor: Editor): Promise<void> {
   })
 
   let lastX = 0; let lastY = 0
-  let panning = false; let keypan = false
-  let previousMode = 'select'
+  /** The button that moves the view while it is held. The tool stays the same, with all that it has begun. */
+  let panButton: number | null = null
+  let keypan = false
 
-  // Pan the workarea by the pointer delta while a pan is active. Shared by the
-  // mouseup and mousemove listeners; only mouseup also ends the pan. (The old
-  // `if (evt.type === 'mouseup')` inside each copy was dead code in mousemove and
-  // always-true in mouseup — replaced by the explicit `panning = false` below.)
+  // Pan the workarea by the pointer delta while a pan is active. The mouseup on the window ends it.
   const doPan = (evt: MouseEvent): boolean => {
-    if (panning === false) { return true }
+    if (panButton === null) { return true }
     editor.workarea.scrollLeft -= (evt.clientX - lastX)
     editor.workarea.scrollTop -= (evt.clientY - lastY)
     lastX = evt.clientX
     lastY = evt.clientY
     return false
   }
-  $id('svgcanvas')?.addEventListener('mouseup', (evt) => {
-    const handled = doPan(evt)
-    panning = false
-    return handled
-  })
+  $id('svgcanvas')?.addEventListener('mouseup', doPan)
   $id('svgcanvas')?.addEventListener('mousemove', doPan)
   $id('svgcanvas')?.addEventListener('mousedown', (evt) => {
     editor.enableToolCancel = false
     if (evt.button === 1 || keypan === true) {
       // prDefault to avoid firing of browser's panning on mousewheel
       evt.preventDefault()
-      panning = true
-      previousMode = editor.svgCanvas.getMode()
-      editor.svgCanvas.setMode('ext-panning')
+      panButton = evt.button
+      // The panning tool hears of its own press, and has to hear of the release.
+      if (evt.button === 1 || editor.svgCanvas.getMode() !== 'ext-panning') { editor.svgCanvas.viewButton = evt.button }
       editor.workarea.style.cursor = 'grab'
       lastX = evt.clientX
       lastY = evt.clientY
@@ -282,11 +279,35 @@ export async function initEditor (editor: Editor): Promise<void> {
 
   window.addEventListener('mouseup', (evt) => {
     editor.enableToolCancel = true
-    if (evt.button === 1) {
-      editor.svgCanvas.setMode(previousMode ?? 'select')
-    }
-    panning = false
+    if (evt.button !== panButton) { return }
+    panButton = null
+    editor.svgCanvas.viewButton = undefined
+    // The drawing is at another place of the screen now, also for a path that goes on.
+    const place = editor.svgCanvas.getSvgContent().querySelector('g')?.getScreenCTM()
+    if (place) { editor.svgCanvas.setRootSctm(place.inverse()) }
+    // The cursor of the tool comes back.
+    editor.modeListener(evt)
   })
+
+  // A press can begin to drag the very shape that a number is being typed for. So the number is a step of
+  // its own first: this runs on the way down, before the canvas hears of the press.
+  editor.workarea.addEventListener('mousedown', () => {
+    editor.topPanel.leaveFields()
+    editor.bottomPanel.leaveFields()
+    // Enter and Escape are for the path now. With another tool the keyboard stays in the field: what is typed
+    // after a drag, or in the middle of it, is for that field.
+    if (editor.svgCanvas.getMode() === 'path') { getFocusedField()?.blur() }
+  }, true)
+
+  // The keyboard stays in the field during that drag. A key typed there ends the drag first, before the
+  // field hears of it: what the field still tells after the release would undo the drag.
+  editor.$container.addEventListener('input', ({ target }) => {
+    const field = target as HTMLInputElement
+    const { value } = field
+    editor.svgCanvas.finishDrag()
+    // The end of a drag shows the new numbers in the fields, but not in the one that is being typed into.
+    if (field.value !== value) { field.value = value }
+  }, true)
 
   // Allows quick change to the select mode while panning mode is active
   editor.workarea.addEventListener('dblclick', (_evt) => {
@@ -320,7 +341,6 @@ export async function initEditor (editor: Editor): Promise<void> {
     if ((e.target as Element)?.nodeName !== 'BODY') return
     if (e.code.toLowerCase() === 'space') {
       editor.svgCanvas.spaceKey = keypan = false
-      editor.svgCanvas.setMode(previousMode === 'ext-panning' ? 'select' : previousMode ?? 'select')
       e.preventDefault()
     } else if ((e.key.toLowerCase() === 'shift') && (editor.svgCanvas.getMode() === 'zoom')) {
       editor.workarea.style.cursor = zoomInIcon
@@ -431,12 +451,10 @@ export async function initEditor (editor: Editor): Promise<void> {
 
   $id('se-svg-editor-dialog')?.addEventListener('change', (e: Event) => {
     const detail = typedDetail<SeSvgSourceDetail>(e)
-    if (detail && 'copy' in detail && detail.copy === 'click') {
+    if (detail && (('copy' in detail && detail.copy === 'click') || ('dialog' in detail && detail.dialog === 'closed'))) {
       void editor.cancelOverlays(e as CustomEvent)
     } else if (detail && 'dialog' in detail && detail.dialog === 'dynamic') {
-      editor.toggleDynamicOutput(e)
-    } else if (detail && 'dialog' in detail && detail.dialog === 'closed') {
-      editor.hideSourceEditor()
+      void editor.toggleDynamicOutput(e)
     } else {
       void editor.saveSourceEditor(e as CustomEvent)
     }

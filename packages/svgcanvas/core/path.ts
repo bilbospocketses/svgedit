@@ -6,7 +6,7 @@
  */
 
 
-import { transformPoint, getTransformList } from './math.js'
+import { transformPoint, getTransformList, getRotationCenter } from './math.js'
 import {
   getRotationAngle, getBBox,
   getRefElem, findDefs
@@ -418,7 +418,7 @@ const getRotVals = (x: number, y: number): XYPoint => {
 
 // If the path was rotated, we must now pay the piper:
 // Every path point must be rotated into the rotated coordinate system of
-// its old center, then determine the new center, then rotate it back
+// the center it turns about, then determine the new center, then rotate it back
 // This is because we want the path to remember its rotation
 
 /**
@@ -431,14 +431,18 @@ export const recalcRotatedPath = (): void => {
   const p = getPath()
   const pathElem = p?.elem
   if (!pathElem || !p) { return }
+  // Next to other transforms the rotation need not turn about the center of the path: leave it be.
+  const tlist = getTransformList(pathElem)
+  if (!tlist || tlist.numberOfItems > 1) { return }
   angle = getRotationAngle(pathElem, true)
   if (!angle) { return }
   const oldbox = p.oldbbox
   if (!oldbox) { return }
-  oldcx = oldbox.x + oldbox.width / 2
-  oldcy = oldbox.y + oldbox.height / 2
   const box = getBBox(pathElem)
   if (!box) { return }
+  // The points are where they were, so the path is too, whatever it turns about.
+  if ((['x', 'y', 'width', 'height'] as const).every(side => box[side] === oldbox[side])) { return }
+  ;({ x: oldcx, y: oldcy } = getRotationCenter(tlist.getItem(0)))
   newcx = box.x + box.width / 2
   newcy = box.y + box.height / 2
 
@@ -499,8 +503,6 @@ export const recalcRotatedPath = (): void => {
 
   // now we must set the new transform to be rotated around the new center
   const Rnc = svgCanvas.getSvgRoot().createSVGTransform()
-  const tlist = getTransformList(pathElem)
-  if (!tlist) { return }
   Rnc.setRotate((angle * 180.0 / Math.PI), newcx, newcy)
   if (tlist.numberOfItems) {
     if (typeof tlist.replaceItem === 'function') {
@@ -535,41 +537,38 @@ export const reorientGrads = (elem: Element, m: SVGMatrix): void => {
   if (!bb) { return }
   for (let i = 0; i < 2; i++) {
     const type = i === 0 ? 'fill' : 'stroke'
-    const attrVal = elem.getAttribute(type)
-    if (attrVal && attrVal.startsWith('url(')) {
-      const grad = getRefElem(attrVal)
-      if (grad && grad.tagName === 'linearGradient') {
-        let x1: number = Number(grad.getAttribute('x1') ?? '0') || 0
-        let y1: number = Number(grad.getAttribute('y1') ?? '0') || 0
-        let x2: number = Number(grad.getAttribute('x2') ?? '1') || 1
-        let y2: number = Number(grad.getAttribute('y2') ?? '0') || 0
+    const grad = getRefElem(elem.getAttribute(type))
+    if (grad?.tagName === 'linearGradient') {
+      let x1: number = Number(grad.getAttribute('x1') ?? '0') || 0
+      let y1: number = Number(grad.getAttribute('y1') ?? '0') || 0
+      let x2: number = Number(grad.getAttribute('x2') ?? '1') || 1
+      let y2: number = Number(grad.getAttribute('y2') ?? '0') || 0
 
-        // Convert to USOU points
-        x1 = (bb.width * x1) + bb.x
-        y1 = (bb.height * y1) + bb.y
-        x2 = (bb.width * x2) + bb.x
-        y2 = (bb.height * y2) + bb.y
+      // Convert to USOU points
+      x1 = (bb.width * x1) + bb.x
+      y1 = (bb.height * y1) + bb.y
+      x2 = (bb.width * x2) + bb.x
+      y2 = (bb.height * y2) + bb.y
 
-        // Transform those points
-        const pt1 = transformPoint(x1, y1, m)
-        const pt2 = transformPoint(x2, y2, m)
+      // Transform those points
+      const pt1 = transformPoint(x1, y1, m)
+      const pt2 = transformPoint(x2, y2, m)
 
-        // Convert back to BB points
-        const gCoords = {
-          x1: (pt1.x - bb.x) / bb.width,
-          y1: (pt1.y - bb.y) / bb.height,
-          x2: (pt2.x - bb.x) / bb.width,
-          y2: (pt2.y - bb.y) / bb.height
-        }
-
-        const newgrad = grad.cloneNode(true) as Element
-        for (const [key, value] of Object.entries(gCoords)) {
-          newgrad.setAttribute(key, String(value))
-        }
-        newgrad.id = svgCanvas.getNextId()
-        findDefs().append(newgrad)
-        elem.setAttribute(type, `url(#${newgrad.id})`)
+      // Convert back to BB points
+      const gCoords = {
+        x1: (pt1.x - bb.x) / bb.width,
+        y1: (pt1.y - bb.y) / bb.height,
+        x2: (pt2.x - bb.x) / bb.width,
+        y2: (pt2.y - bb.y) / bb.height
       }
+
+      const newgrad = grad.cloneNode(true) as Element
+      for (const [key, value] of Object.entries(gCoords)) {
+        newgrad.setAttribute(key, String(value))
+      }
+      newgrad.id = svgCanvas.getNextId()
+      findDefs().append(newgrad)
+      elem.setAttribute(type, `url(#${newgrad.id})`)
     }
   }
 }

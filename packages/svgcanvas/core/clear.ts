@@ -38,6 +38,8 @@ export const clearSvgContentElementInit = (): void => {
   el.setAttribute('id', 'svgcontent')
   el.setAttribute('width', dimensions[0])
   el.setAttribute('height', dimensions[1])
+  svgCanvas.contentW = Number(dimensions[0])
+  svgCanvas.contentH = Number(dimensions[1])
   el.setAttribute('x', dimensions[0])
   el.setAttribute('y', dimensions[1])
   el.setAttribute('overflow', curConfig.show_outside_canvas ? 'visible' : 'hidden')

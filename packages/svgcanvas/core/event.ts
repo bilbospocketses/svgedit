@@ -8,20 +8,21 @@
    @typescript-eslint/no-unsafe-argument -- ISvgCanvas uses `any`; non-null assertions pre-existing throughout mouse event handlers */
 
 import {
-  assignAttributes, cleanupElement, getElement, getRotationAngle, snapToGrid, walkTree,
+  assignAttributes, cleanupElement, getElement, getRotationAngle, getSnappingDistance, snapToGrid, walkTree,
   preventClickDefault, setHref, getBBox
 } from './utilities.js'
 import {
   convertAttrs
 } from './units.js'
 import {
-  transformPoint, hasMatrixTransform, getMatrix, snapToAngle, getTransformList, transformListToTransform
+  transformPoint, transformBox, matrixMultiply, hasMatrixTransform, getMatrix, snapToAngle, getTransformList, transformListToTransform
 } from './math.js'
 import * as draw from './draw.js'
 import * as pathModule from './path.js'
 import * as hstry from './history.js'
+import { getParentMatrix } from './selected-elem.js'
 import { findPos } from '../common/util.js'
-import { NS } from './namespaces.js'
+import { NS, isConnector } from './namespaces.js'
 
 const {
   InsertElementCommand,
@@ -32,7 +33,33 @@ const {
 import type { ISvgCanvas } from './svgcanvas-types.js'
 
 let svgCanvas = null as unknown as ISvgCanvas
-let moveSelectionThresholdReached = false
+
+/** The modes in which the mouse selects, moves, resizes or turns shapes that are there already. */
+const DRAG_MODES = new Set(['select', 'multiselect', 'resize', 'rotate'])
+
+/** The resize grips clockwise: an eighth of a turn takes each to the place of the next. */
+const GRIPS = ['nw', 'n', 'ne', 'e', 'se', 's', 'sw', 'w']
+
+/** Whether the last press named the button it held down. An event made by a script may not. */
+let pressNamesButtons = false
+
+/** Whether the button may still be down from a drag that has ended without its release. */
+let isReleaseDue = false
+
+/** Where the three transforms of the running resize stand in the list. */
+let resizeIndex = 0
+
+/** Whether the last move took the running drag back to where it began, so that it changes nothing. */
+let isBackAtStart = false
+
+/** The last press or move of what the mouse is doing. */
+let lastMouse: MouseEvent | null = null
+
+/** Whether the editor itself lets go of the button now, and not the person. */
+let isLettingGo = false
+
+/** The new shapes that still fade in. Each entry finishes one, with its undo step. */
+const fading: Array<(isEarly: boolean) => void> = []
 
 /**
 * Initializes this module by binding all mouse and scroll event handlers onto the canvas instance.
@@ -45,7 +72,11 @@ export const init = (canvas: ISvgCanvas): void => {
   svgCanvas.dblClickEvent = dblClickEvent
   svgCanvas.mouseUpEvent = mouseUpEvent
   svgCanvas.mouseOutEvent = mouseOutEvent
+  svgCanvas.windowMouseDownEvent = windowMouseDownEvent
   svgCanvas.windowMouseUpEvent = windowMouseUpEvent
+  svgCanvas.finishDrag = finishDrag
+  svgCanvas.letGo = letGo
+  svgCanvas.finishNewElements = finishNewElements
   svgCanvas.DOMMouseScrollEvent = DOMMouseScrollEvent
 }
 
@@ -64,11 +95,7 @@ const drawRubberBox = (x0: number, y0: number, x1: number, y1: number): void => 
   }, 100)
 }
 
-/**
- * Flatten an element's transform list into a single equivalent matrix transform
- * (used when finalizing a drag and when preparing a multi-transform element for
- * dragging).
- */
+/** Flatten an element's transform list into a single equivalent matrix transform. */
 const consolidateTransformList = (tlist: SVGTransformList): void => {
   const consolidatedMatrix = transformListToTransform(tlist).matrix
   while (tlist.numberOfItems > 0) {
@@ -77,6 +104,91 @@ const consolidateTransformList = (tlist: SVGTransformList): void => {
   const newTransform = svgCanvas.getSvgRoot().createSVGTransform()
   newTransform.setMatrix(consolidatedMatrix)
   tlist.appendItem(newTransform)
+}
+
+const isGroup = ({ tagName }: Element): boolean => tagName === 'g' || tagName === 'a'
+
+/**
+ * Readies an element for the first move of a drag: keeps its transform for undo, then merges a list
+ * of several into one matrix, for the drag to put its own in front. Groups keep their list.
+ */
+const startDragging = (elem: Element): SVGTransformList | undefined => {
+  svgCanvas.dragStartTransforms ??= new Map()
+  svgCanvas.dragStartTransforms.set(elem, elem.getAttribute('transform') ?? '')
+  const tlist = getTransformList(elem)
+  if (tlist && tlist.numberOfItems > 1 && !isGroup(elem)) {
+    consolidateTransformList(tlist)
+  }
+  return tlist
+}
+
+/** Readies an element for the first move of a resize, with three transforms for each move to replace. */
+const startResizing = (elem: Element): void => {
+  const angle = getRotationAngle(elem)
+  const tlist = startDragging(elem)
+  if (!tlist) { return }
+  const isTurned = getRotationAngle(elem) !== 0
+  if (angle && !isTurned) {
+    // The matrix has taken the rotation in, so the shape is stretched along the axes of the drawing:
+    // from the upright box around it, and by the grip that is where the pressed one was.
+    svgCanvas.selectorManager.requestSelector(elem)!.resize()
+    const mode = svgCanvas.getCurrentResizeMode()
+    const steps = Math.round(angle / 45) + GRIPS.length
+    svgCanvas.setCurrentResizeMode(GRIPS[(GRIPS.indexOf(mode) + steps) % GRIPS.length] ?? mode)
+  }
+
+  // Groups and matrices are stretched right behind the shown rotation, as the selection box is turned
+  // by it. Any other shape is stretched along its own sides, so that it can take the new size itself.
+  resizeIndex = tlist.numberOfItems
+  if (isGroup(elem) || hasMatrixTransform(tlist)) {
+    resizeIndex = 0
+    if (isTurned) {
+      while (tlist.getItem(resizeIndex).type !== SVGTransform.SVG_TRANSFORM_ROTATE) { resizeIndex++ }
+      resizeIndex++
+    }
+  }
+  const box = getBBox(elem)
+  const behind = resizeIndex < tlist.numberOfItems
+    ? transformListToTransform(tlist, resizeIndex).matrix
+    : svgCanvas.getSvgRoot().createSVGMatrix()
+  const { x, y, width, height } = transformBox(box?.x ?? 0, box?.y ?? 0, box?.width ?? 0, box?.height ?? 0, behind).aabox
+  svgCanvas.setInitBbox({ x, y, width, height })
+
+  // three dummy transforms, so that we can translate,scale,translate in mousemove
+  for (let i = 0; i < 3; i++) {
+    const xform = svgCanvas.getSvgRoot().createSVGTransform()
+    if (resizeIndex < tlist.numberOfItems) {
+      tlist.insertItemBefore(xform, resizeIndex)
+    } else {
+      tlist.appendItem(xform)
+    }
+  }
+}
+
+/**
+ * Where a pulled side goes with snapping on, along the axis that it is pulled along. A side that runs
+ * along the grid goes to a line of it. For any other, the size of the shape goes to whole steps of the
+ * grid. `across` is the side that stays, and `frame` leads from the axes to the drawing.
+ */
+const snapSide = (side: number, across: number, axis: 'x' | 'y', frame: SVGMatrix): number => {
+  const { a, b, c, d } = frame
+  // Where one unit along the axis leads in the drawing, and where the side itself runs
+  const [way, run] = axis === 'x' ? [[a, b], [c, d]] as const : [[c, d], [a, b]] as const
+  const length = Math.hypot(...way)
+  const isLevel = Math.abs(run[1]) < 1e-6
+  let snapped: number
+  let step = getSnappingDistance() / length
+  if (isLevel || Math.abs(run[0]) < 1e-6) {
+    const { x, y } = axis === 'x' ? transformPoint(side, 0, frame) : transformPoint(0, side, frame)
+    const [place, factor] = isLevel ? [y, way[1]] : [x, way[0]]
+    snapped = side + (snapToGrid(place) - place) / factor
+    step = getSnappingDistance() / Math.abs(factor)
+  } else {
+    snapped = across + snapToGrid((side - across) * length) / length
+  }
+  // The grid does not take the size away, nor turn the shape over.
+  const direction = Math.sign(side - across) || 1
+  return (snapped - across) * direction > 1e-6 ? snapped : snapped + direction * step
 }
 
 const getBsplinePoint = (t: number): { x: number; y: number } => {
@@ -163,7 +275,10 @@ const applyFhPathLogic = (shape: SVGPolylineElement, realX: number, realY: numbe
         svgCanvas.setSumDistance(svgCanvas.getSumDistance() - svgCanvas.getThreSholdDist())
 
         // Faster than completely re-writing the points attribute.
-        const point = new DOMPoint(svgCanvas.getBSpline('x'), svgCanvas.getBSpline('y'))
+        // The list takes only points that the drawing makes, and no DOMPoint.
+        const point = svgCanvas.getSvgRoot().createSVGPoint()
+        point.x = svgCanvas.getBSpline('x')
+        point.y = svgCanvas.getBSpline('y')
         shape.points.appendItem(point)
       }
     }
@@ -175,6 +290,15 @@ const applyFhPathLogic = (shape: SVGPolylineElement, realX: number, realY: numbe
   svgCanvas.setStart({ x: svgCanvas.getEnd('x'), y: svgCanvas.getEnd('y') })
 }
 
+/** Reads where on the screen the drawing is now, and returns whether there is one. */
+const readPlace = (): boolean => {
+  // Note: svgcontent itself has x/y offset attributes, so this is its first child
+  const place = svgCanvas.$id('svgcontent')?.querySelector('g')?.getScreenCTM?.()
+  if (!place) { return false }
+  svgCanvas.setRootSctm(place.inverse())
+  return true
+}
+
 /**
  * @fires module:svgcanvas.SvgCanvas#event:transition
  * @fires module:svgcanvas.SvgCanvas#event:ext_mouseMove
@@ -182,7 +306,14 @@ const applyFhPathLogic = (shape: SVGPolylineElement, realX: number, realY: numbe
 const mouseMoveEvent = (evt: MouseEvent): void => {
   // if the mouse is move without dragging an element, just return.
   if (!svgCanvas.getStarted()) { return }
-  if (evt.button === 1 || svgCanvas.spaceKey) { return }
+  if (pressNamesButtons && evt.buttons === 0 && DRAG_MODES.has(svgCanvas.getCurrentMode())) {
+    // The button came up where no one heard it. The shape stays where it was dragged to.
+    finishDrag()
+    isReleaseDue = false
+    return
+  }
+  if (evt.button === 1 || svgCanvas.spaceKey || svgCanvas.viewButton !== undefined) { return }
+  lastMouse = evt
 
   svgCanvas.textActions.init()
 
@@ -203,6 +334,8 @@ const mouseMoveEvent = (evt: MouseEvent): void => {
   let angle: number
   let box: { x: number; y: number; width: number; height: number } | null
 
+  // The line of the pen follows the mouse between two presses, and the view can have changed since the last one.
+  if (svgCanvas.getCurrentMode() === 'path') { readPlace() }
   const pt = transformPoint(evt.clientX, evt.clientY, svgCanvas.getRootSctm()!)
   const mouseX = pt.x * zoom
   const mouseY = pt.y * zoom
@@ -223,66 +356,46 @@ const mouseMoveEvent = (evt: MouseEvent): void => {
   let tlist
   switch (svgCanvas.getCurrentMode()) {
     case 'select': {
-      // Insert dummy transform on first mouse move (drag start), not on click.
-      // This avoids creating multiple transforms that trigger unwanted flattening.
+      if (!selected) { break }
+      dx = x - svgCanvas.getStartX()!
+      dy = y - svgCanvas.getStartY()!
+      if (svgCanvas.getCurConfig().gridSnapping) {
+        dx = snapToGrid(dx)
+        dy = snapToGrid(dy)
+      }
+
+      // Enable moving selection only if mouse has been moved at least 4 px in any direction
+      // This prevents objects from being accidentally moved when (initially) selected
+      const deltaThreshold = 4
+      if (!svgCanvas.dragStartTransforms &&
+        Math.abs(dx) <= deltaThreshold && Math.abs(dy) <= deltaThreshold) { break }
+      isBackAtStart = dx === 0 && dy === 0
+
       // Cache each element's local bbox at drag start: it is invariant under the
       // translate applied while dragging, so the selector can be resized from it
       // without a getBBox re-measure on every move (audit #29 perf #72).
-      const isFirstMove = !svgCanvas.hasDragStartTransform
-      const startBBoxes: NonNullable<typeof svgCanvas.dragStartBBoxes> =
-        (isFirstMove ? undefined : svgCanvas.dragStartBBoxes) ?? new Map()
-      const startTransforms = svgCanvas.dragStartTransforms ?? new Map<Element, string>()
-      for (const selectedElement of selectedElements) {
-        // Every move looks for new elements, as a key can select more of them in mid-drag. On the
-        // first, the one under the mouse has its transform stored by mouseDownEvent, but no more.
-        if (!selectedElement || (!isFirstMove && startTransforms.has(selectedElement))) { continue }
-        // Store the original transform BEFORE adding the drag transform (for undo)
-        if (!startTransforms.has(selectedElement)) {
-          startTransforms.set(selectedElement, selectedElement.getAttribute('transform') ?? '')
-        }
-        const startBBox = getBBox(selectedElement)
-        if (startBBox) { startBBoxes.set(selectedElement, startBBox) }
-        const slist = getTransformList(selectedElement)
-        if (!slist) { continue }
-        if (slist.numberOfItems) {
-          slist.insertItemBefore(svgRoot.createSVGTransform(), 0)
-        } else {
-          slist.appendItem(svgRoot.createSVGTransform())
-        }
-      }
-      if (selectedElements.length > 0) {
-        svgCanvas.dragStartTransforms = startTransforms
-        svgCanvas.dragStartBBoxes = startBBoxes
-        svgCanvas.hasDragStartTransform = true
-      }
+      const startBBoxes = (svgCanvas.dragStartBBoxes ??= new Map())
       // we temporarily use a translate on the element(s) being dragged
       // this transform is removed upon mousing up and the element is
       // relocated to the new location
-      if (selected) {
-        dx = x - svgCanvas.getStartX()!
-        dy = y - svgCanvas.getStartY()!
-        if (svgCanvas.getCurConfig().gridSnapping) {
-          dx = snapToGrid(dx)
-          dy = snapToGrid(dy)
+      for (const elem of selectedElements) {
+        if (!elem) { continue }
+        // Every move looks for new elements, as code can select more of them in mid-drag.
+        if (!svgCanvas.dragStartTransforms?.has(elem)) {
+          const startBBox = getBBox(elem)
+          if (startBBox) { startBBoxes.set(elem, startBBox) }
+          const slist = startDragging(elem)
+          if (slist?.numberOfItems) {
+            slist.insertItemBefore(svgRoot.createSVGTransform(), 0)
+          } else {
+            slist?.appendItem(svgRoot.createSVGTransform())
+          }
         }
-
-        // Enable moving selection only if mouse has been moved at least 4 px in any direction
-        // This prevents objects from being accidentally moved when (initially) selected
-        const deltaThreshold = 4
-        const deltaThresholdReached = Math.abs(dx) > deltaThreshold || Math.abs(dy) > deltaThreshold
-        moveSelectionThresholdReached = moveSelectionThresholdReached || deltaThresholdReached
-
-        if (moveSelectionThresholdReached) {
-          selectedElements.forEach((el) => {
-            if (el) {
-              updateTransformList(svgRoot, el, dx as number, dy as number)
-              // update our internal bbox that we're tracking while dragging
-              svgCanvas.selectorManager.requestSelector(el)!.resize(svgCanvas.dragStartBBoxes?.get(el))
-            }
-          })
-          svgCanvas.call('transition', selectedElements)
-        }
+        updateTransformList(svgRoot, elem, dx, dy)
+        // update our internal bbox that we're tracking while dragging
+        svgCanvas.selectorManager.requestSelector(elem)!.resize(startBBoxes.get(elem))
       }
+      svgCanvas.call('transition', selectedElements)
       break
     }
     case 'multiselect': {
@@ -331,69 +444,43 @@ const mouseMoveEvent = (evt: MouseEvent): void => {
       // the shape's coordinates
       tlist = getTransformList(selected!)
       if (!tlist) { break }
-      const hasMatrix = hasMatrixTransform(tlist)
-      box = hasMatrix ? svgCanvas.getInitBbox() as { x: number; y: number; width: number; height: number } : getBBox(selected!)
-      if (!box) { break }
-      let left = box.x
-      let top = box.y
-      let { width, height } = box
-      dx = (x - svgCanvas.getStartX()!)
-      dy = (y - svgCanvas.getStartY()!)
+      if (!svgCanvas.dragStartTransforms?.has(selected!)) {
+        if (x === svgCanvas.getStartX() && y === svgCanvas.getStartY()) { break }
+        startResizing(selected!)
+      }
+      const { x: left, y: top, width, height } = svgCanvas.getInitBbox() as { x: number; y: number; width: number; height: number }
+      const mode = svgCanvas.getCurrentResizeMode()
+      dx = realX - svgCanvas.getRStartX()!
+      dy = realY - svgCanvas.getRStartY()!
+      const isSnapping = svgCanvas.getCurConfig().gridSnapping && (dx !== 0 || dy !== 0)
 
-      if (svgCanvas.getCurConfig().gridSnapping) {
-        dx = snapToGrid(dx)
-        dy = snapToGrid(dy)
-        height = snapToGrid(height)
-        width = snapToGrid(width)
-      }
+      // The axes that the shape is stretched along, and the way of the mouse along them. A group around the
+      // shape has a transform of its own only where opening it could not move that into the shapes.
+      const frame = matrixMultiply(
+        getParentMatrix(selected!),
+        resizeIndex ? transformListToTransform(tlist, 0, resizeIndex - 1).matrix : svgRoot.createSVGMatrix()
+      )
+      const { a, b, c, d } = frame.inverse()
+      const pull = { x: a * dx + c * dy, y: b * dx + d * dy }
 
-      // if rotated, adjust the dx,dy values
-      angle = getRotationAngle(selected)
-      if (angle) {
-        const r = Math.sqrt(dx * dx + dy * dy)
-        const theta = Math.atan2(dy, dx) - angle * Math.PI / 180.0
-        dx = r * Math.cos(theta)
-        dy = r * Math.sin(theta)
+      /** The side that stays, and how many times the old size the shape has along this axis. */
+      const stretch = (axis: 'x' | 'y', start: number, size: number, atStart: boolean, atEnd: boolean): { across: number, factor: number } => {
+        const across = atStart ? start + size : start
+        if (!size || (!atStart && !atEnd)) { return { across, factor: 1 } }
+        const old = atStart ? start : start + size
+        const side = isSnapping ? snapSide(old + pull[axis], across, axis, frame) : old + pull[axis]
+        return { across, factor: (side - across) / (old - across) }
       }
-
-      // if not stretching in y direction, set dy to 0
-      // if not stretching in x direction, set dx to 0
-      if (!svgCanvas.getCurrentResizeMode().includes('n') && !svgCanvas.getCurrentResizeMode().includes('s')) {
-        dy = 0
-      }
-      if (!svgCanvas.getCurrentResizeMode().includes('e') && !svgCanvas.getCurrentResizeMode().includes('w')) {
-        dx = 0
-      }
-
-      let // ts = null,
-        tx = 0; let ty = 0
-      let sy = height ? (height + dy) / height : 1
-      let sx = width ? (width + dx) / width : 1
-      // if we are dragging on the north side, then adjust the scale factor and ty
-      if (svgCanvas.getCurrentResizeMode().includes('n')) {
-        sy = height ? (height - dy) / height : 1
-        ty = height
-      }
-
-      // if we dragging on the east side, then adjust the scale factor and tx
-      if (svgCanvas.getCurrentResizeMode().includes('w')) {
-        sx = width ? (width - dx) / width : 1
-        tx = width
-      }
+      const { across: acrossX, factor: factorX } = stretch('x', left, width, mode.includes('w'), mode.includes('e'))
+      const { across: acrossY, factor: factorY } = stretch('y', top, height, mode.includes('n'), mode.includes('s'))
+      let [sx, sy] = [factorX, factorY]
 
       // update the transform list with translate,scale,translate
       const translateOrigin = svgRoot.createSVGTransform()
       const scale = svgRoot.createSVGTransform()
       const translateBack = svgRoot.createSVGTransform()
 
-      if (svgCanvas.getCurConfig().gridSnapping) {
-        left = snapToGrid(left)
-        tx = snapToGrid(tx)
-        top = snapToGrid(top)
-        ty = snapToGrid(ty)
-      }
-
-      translateOrigin.setTranslate(-(left + tx), -(top + ty))
+      translateOrigin.setTranslate(-acrossX, -acrossY)
       // For images, we maintain aspect ratio by default and relax when shift pressed
       const maintainAspectRatio = (selected!.tagName !== 'image' && evt.shiftKey) || (selected!.tagName === 'image' && !evt.shiftKey)
       if (maintainAspectRatio) {
@@ -402,19 +489,12 @@ const mouseMoveEvent = (evt: MouseEvent): void => {
         } else { sy = sx }
       }
       scale.setScale(sx, sy)
+      isBackAtStart = sx === 1 && sy === 1
 
-      translateBack.setTranslate(left + tx, top + ty)
-      if (hasMatrix) {
-        const diff = angle ? 1 : 0
-        tlist.replaceItem(translateOrigin, 2 + diff)
-        tlist.replaceItem(scale, 1 + diff)
-        tlist.replaceItem(translateBack, Number(diff))
-      } else {
-        const N = tlist.numberOfItems
-        tlist.replaceItem(translateBack, N - 3)
-        tlist.replaceItem(scale, N - 2)
-        tlist.replaceItem(translateOrigin, N - 1)
-      }
+      translateBack.setTranslate(acrossX, acrossY)
+      tlist.replaceItem(translateOrigin, resizeIndex + 2)
+      tlist.replaceItem(scale, resizeIndex + 1)
+      tlist.replaceItem(translateBack, resizeIndex)
 
       svgCanvas.selectorManager.requestSelector(selected!)!.resize()
       svgCanvas.call('transition', selectedElements)
@@ -570,6 +650,10 @@ const mouseMoveEvent = (evt: MouseEvent): void => {
       break
     }
     case 'rotate': {
+      if (!svgCanvas.dragStartTransforms) {
+        if (x === svgCanvas.getStartX() && y === svgCanvas.getStartY()) { break }
+        svgCanvas.dragStartTransforms = new Map([[selected!, selected!.getAttribute('transform') ?? '']])
+      }
       box = getBBox(selected!)
       if (!box) { break }
       cx = box.x + box.width / 2
@@ -628,9 +712,22 @@ const releaseOnCanvas = (evt: MouseEvent): void => {
 }
 
 const mouseOutEvent = (evt: MouseEvent): void => {
+  // Who moves the view can leave the canvas, and come back.
+  if (svgCanvas.viewButton !== undefined) { return }
   if (svgCanvas.getCurrentMode() !== 'select' && svgCanvas.getStarted()) {
     releaseOnCanvas(evt)
+    // The button is still down. Where it comes up, that is no click.
+    if (!svgCanvas.getStarted()) { isReleaseDue = (evt.buttons & 1) === 1 }
   }
+}
+
+/**
+ * Ends the drag that may still be running at a press, wherever it lands: its release was not heard,
+ * or this is a second button. Runs on the window in the capture phase, so ahead of the canvas.
+ */
+const windowMouseDownEvent = (evt: MouseEvent): void => {
+  finishDrag()
+  if (evt.button === 0) { isReleaseDue = false }
 }
 
 /**
@@ -638,7 +735,10 @@ const mouseOutEvent = (evt: MouseEvent): void => {
  * at the edge of the canvas. Runs on the window in the capture phase, so ahead of any panel.
  */
 const windowMouseUpEvent = (evt: MouseEvent): void => {
-  if (evt.button !== 0 || svgCanvas.getCurrentMode() !== 'select' || !svgCanvas.getStarted()) { return }
+  if (evt.button !== 0) { return }
+  const endsMove = svgCanvas.getCurrentMode() === 'select' && svgCanvas.getStarted()
+  if (!endsMove && !isReleaseDue) { return }
+  isReleaseDue = false
   // The canvas hears its own releases, the copy below included.
   if (evt.composedPath().includes(svgCanvas.getContainer())) { return }
   // Only the copy goes on: a layer name, for one, would take the release for a click.
@@ -678,121 +778,208 @@ const applySelectedElemProps = (selected: Element): void => {
   }
 }
 
-/**
- * Finalize a mouse-up in 'select' mode: apply the single element's props + grips,
- * commit a drag/resize into history (or handle a no-move path-select / shift-
- * deselect), then strip the non-scaling-stroke style. Self-contained — the
- * caller returns immediately after.
- */
-const finalizeSelectModeMouseUp = (
-  selectedElements: (Element | null)[],
-  realX: number,
-  realY: number,
-  evt: MouseEvent,
-  tempJustSelected: Element | null
-): void => {
-  if (selectedElements[0]) {
-    // if we only have one selected element
-    if (!selectedElements[1]) {
-      // set our current stroke/fill properties to the element's
-      const selected = selectedElements[0]
-      applySelectedElemProps(selected)
-      svgCanvas.selectorManager.requestSelector(selected)!.showGrips(true)
+/** Records the move or resize of every element that was dragged, as one undo step. */
+const recordDrag = (startTransforms: Map<Element, string>, isMove: boolean): void => {
+  // Create a single batch command for all moved elements
+  const batchCmd = new BatchCommand('position')
+
+  for (const [elem, oldTransform] of startTransforms) {
+    if (!elem.isConnected) { continue }
+    const tlist = getTransformList(elem)
+    if (!tlist || tlist.numberOfItems === 0) { continue }
+
+    // Check if the first transform is a translate (the drag transform we added)
+    const firstTransform = tlist.getItem(0)
+    const hasDragTranslate = firstTransform.type === SVGTransform.SVG_TRANSFORM_TRANSLATE
+
+    // For groups, we always consolidate the transforms (recalculateDimensions returns null for groups)
+
+    // If element has 2+ transforms, or is a group with a drag translate, consolidate
+    if (hasDragTranslate && (tlist.numberOfItems > 1 || isGroup(elem))) {
+      consolidateTransformList(tlist)
+
+      // Record the transform change for undo
+      batchCmd.addSubCommand(new ChangeElementCommand(elem, { transform: oldTransform }))
+      continue
     }
-    // if it was being dragged/resized
-    if (realX !== svgCanvas.getRStartX()! || realY !== svgCanvas.getRStartY()!) {
-      // Only recalculate dimensions after actual dragging/resizing to avoid
-      // unwanted transform flattening on simple clicks
 
-      // Create a single batch command for all moved elements
-      const batchCmd = new BatchCommand('position')
-
-      selectedElements.forEach((elem) => {
-        if (!elem) return
-
-        // The transform from BEFORE the drag or resize started. An element without one was
-        // not changed, only selected: by a rubber band, or next to the one being resized.
-        const oldTransform = svgCanvas.dragStartTransforms?.get(elem)
-        if (oldTransform === undefined) return
-
-        const tlist = getTransformList(elem)
-        if (!tlist || tlist.numberOfItems === 0) return
-
-        // Check if the first transform is a translate (the drag transform we added)
-        const firstTransform = tlist.getItem(0)
-        const hasDragTranslate = firstTransform.type === SVGTransform.SVG_TRANSFORM_TRANSLATE
-
-        // For groups, we always consolidate the transforms (recalculateDimensions returns null for groups)
-        const isGroup = elem.tagName === 'g' || elem.tagName === 'a'
-
-        // If element has 2+ transforms, or is a group with a drag translate, consolidate
-        if ((tlist.numberOfItems > 1 && hasDragTranslate) || (isGroup && hasDragTranslate)) {
-          consolidateTransformList(tlist)
-
-          // Record the transform change for undo
-          batchCmd.addSubCommand(new ChangeElementCommand(elem, { transform: oldTransform }))
-          return
-        }
-
-        // For non-group elements with simple transforms, try recalculateDimensions
-        // It records the start transform as the one undo restores.
-        svgCanvas.setStartTransform(oldTransform)
-        const cmd = svgCanvas.recalculateDimensions(elem)
-        if (cmd) {
-          batchCmd.addSubCommand(cmd)
-        } else {
-          // recalculateDimensions returned null
-          // Check if the transform actually changed and record it manually
-          const newTransform = elem.getAttribute('transform') || ''
-          if (newTransform !== oldTransform) {
-            batchCmd.addSubCommand(new ChangeElementCommand(elem, { transform: oldTransform }))
-          }
-        }
-      })
-
-      if (!batchCmd.isEmpty()) {
-        svgCanvas.addCommandToHistory(batchCmd)
-      }
-
-      // Clear the stored transforms AND reset the flag together
-      delete svgCanvas.dragStartTransforms
-      svgCanvas.hasDragStartTransform = false
-
-      const len = selectedElements.length
-      for (let i = 0; i < len; ++i) {
-        if (!selectedElements[i]) { break }
-        svgCanvas.selectorManager.requestSelector(selectedElements[i]!)!.resize()
-      }
-      // no change in position/size, so maybe we should move to pathedit
+    // For non-group elements with simple transforms, try recalculateDimensions
+    // It records the start transform as the one undo restores.
+    svgCanvas.setStartTransform(oldTransform)
+    const cmd = svgCanvas.recalculateDimensions(elem, isMove)
+    if (cmd) {
+      batchCmd.addSubCommand(cmd)
     } else {
-      const t = evt.target
-      if (selectedElements[0].nodeName === 'path' && !selectedElements[1]) {
-        svgCanvas.pathActions.select(selectedElements[0])
-        // if it was a path
-        // else, if it was selected and this is a shift-click, remove it from selection
-      } else if (evt.shiftKey && tempJustSelected !== t) {
-        svgCanvas.removeFromSelection([t as Element])
-      }
-    } // no change in mouse position
-
-    // Remove non-scaling stroke
-    const elem = selectedElements[0]
-    if (elem) {
-      elem.removeAttribute('style')
-
-      // we don't remove the style elements for contents of foreignObjects
-      // because that is a valid way to style them
-      if (elem.localName === 'foreignObject') {
-        walkTree(elem, (el) => {
-          (el as HTMLElement).style.removeProperty('pointer-events')
-        })
-      } else {
-        walkTree(elem, (el) => {
-          el.removeAttribute('style')
-        })
+      // recalculateDimensions returned null
+      // Check if the transform actually changed and record it manually
+      const newTransform = elem.getAttribute('transform') || ''
+      if (newTransform !== oldTransform) {
+        batchCmd.addSubCommand(new ChangeElementCommand(elem, { transform: oldTransform }))
       }
     }
   }
+
+  // A connector line has no transform any more, but it can have been drawn anew between its shapes.
+  const isLine = [...startTransforms.keys()].some(isConnector)
+  if (isLine || !batchCmd.isEmpty()) {
+    svgCanvas.addCommandToHistory(batchCmd)
+  } else {
+    svgCanvas.runExtensions({ action: 'noUndoStep' })
+  }
+  if (!batchCmd.isEmpty()) {
+    svgCanvas.call('changed', [...startTransforms.keys()].filter(elem => elem.isConnected))
+  }
+}
+
+/** Gives every element that was dragged the transform it had before. */
+const undoDrag = (startTransforms: Map<Element, string>): void => {
+  for (const [elem, transform] of startTransforms) {
+    if (transform) {
+      elem.setAttribute('transform', transform)
+    } else {
+      elem.removeAttribute('transform')
+    }
+  }
+}
+
+/** Whether the button came up on the very point it was pressed on. */
+const isReleasedAtPress = (evt: MouseEvent): boolean => {
+  const { x, y } = transformPoint(evt.clientX, evt.clientY, svgCanvas.getRootSctm()!)
+  // The press went through the zoom and back, which leaves a rounding error.
+  return Math.abs(x - svgCanvas.getRStartX()!) < 1e-6 && Math.abs(y - svgCanvas.getRStartY()!) < 1e-6
+}
+
+/**
+ * Ends a move, a resize or a rubber band: apply the single element's props + grips, commit what was
+ * dragged into history (or handle a no-move path-select / shift-deselect), then strip the
+ * non-scaling-stroke style.
+ */
+const finishSelecting = (release: MouseEvent | undefined, justSelected: Element | null, isMove: boolean): void => {
+  const selectedElements = svgCanvas.getSelectedElements()
+  const [selected] = selectedElements
+  // if we only have one selected element
+  if (selected && !selectedElements[1]) {
+    // set our current stroke/fill properties to the element's
+    applySelectedElemProps(selected)
+    svgCanvas.selectorManager.requestSelector(selected)!.showGrips(true)
+  }
+
+  // Set by the first move of a drag. A click has none, and changes no transform.
+  const startTransforms = svgCanvas.dragStartTransforms
+  if (startTransforms) {
+    if (isBackAtStart) {
+      undoDrag(startTransforms)
+      svgCanvas.call('transition', selectedElements)
+    } else {
+      recordDrag(startTransforms, isMove)
+    }
+    for (const elem of selectedElements) {
+      if (!elem) { break }
+      svgCanvas.selectorManager.requestSelector(elem)!.resize()
+    }
+  }
+  if (!selected) { return }
+
+  // no change in position/size, so maybe we should move to pathedit
+  if (release && (!startTransforms || isBackAtStart) && isReleasedAtPress(release)) {
+    const t = release.target
+    if (selected.nodeName === 'path' && !selectedElements[1]) {
+      svgCanvas.pathActions.select(selected)
+      // if it was a path
+      // else, if it was selected and this is a shift-click, remove it from selection
+    } else if (release.shiftKey && justSelected !== t) {
+      svgCanvas.removeFromSelection([t as Element])
+    }
+  }
+
+  // Remove non-scaling stroke
+  selected.removeAttribute('style')
+
+  // we don't remove the style elements for contents of foreignObjects
+  // because that is a valid way to style them
+  if (selected.localName === 'foreignObject') {
+    walkTree(selected, (el) => {
+      (el as HTMLElement).style.removeProperty('pointer-events')
+    })
+  } else {
+    walkTree(selected, (el) => {
+      el.removeAttribute('style')
+    })
+  }
+}
+
+/** Ends a turn by the grip. One that turned nothing leaves the element alone. */
+const finishRotating = (): void => {
+  const batchCmd = svgCanvas.undoMgr.finishUndoableChange()
+  if (batchCmd.isEmpty()) { return }
+  // perform recalculation to weed out any stray identity transforms that might get stuck
+  for (const elem of svgCanvas.dragStartTransforms?.keys() ?? []) {
+    const cmd = elem.isConnected && svgCanvas.recalculateDimensions(elem)
+    if (cmd) { batchCmd.addSubCommand(cmd) }
+  }
+  svgCanvas.addCommandToHistory(batchCmd)
+  // Whoever hears of the change takes the elements in `dragStartTransforms` for moved, and not for turned.
+  forgetDrag()
+  svgCanvas.call('changed', svgCanvas.getSelectedElements())
+}
+
+/** Leaves nothing of a drag for the next one to take for its own. */
+const forgetDrag = (): void => {
+  isBackAtStart = false
+  delete svgCanvas.dragStartTransforms
+  delete svgCanvas.dragStartBBoxes
+}
+
+/** Ends the running drag of a selection, if any, where the last move took it, as one undo step. */
+const endDrag = (release?: MouseEvent): void => {
+  const mode = svgCanvas.getCurrentMode()
+  if (!svgCanvas.getStarted() || !DRAG_MODES.has(mode)) { return }
+  // First, so that nothing called from here can end the drag again.
+  svgCanvas.setStarted(false)
+  isReleaseDue = !release
+
+  const justSelected = svgCanvas.getJustSelected()
+  svgCanvas.setJustSelected(null)
+  if (mode !== 'select') { svgCanvas.setCurrentMode('select') }
+  if (mode === 'rotate') {
+    finishRotating()
+  } else {
+    if (mode !== 'select' && svgCanvas.getRubberBox()) {
+      svgCanvas.getRubberBox()!.setAttribute('display', 'none')
+      svgCanvas.setCurBBoxes([])
+    }
+    finishSelecting(release, justSelected, mode === 'select')
+  }
+  forgetDrag()
+}
+
+/**
+ * Ends the running drag of a selection, if any, without the release of its button: something else is
+ * about to change the shapes, the selection or the tool, or the release will not be heard. The shapes
+ * stay where the last move took them, as one undo step. Does nothing when no drag is running.
+ */
+const finishDrag = (): void => { endDrag() }
+
+/**
+ * Ends whatever the mouse is doing, where it was last, as if the button came up there. What needs a real
+ * release does not happen: no zoom, and no dialog for a new HTML box or a new picture. The pen goes on.
+ */
+const letGo = (): void => {
+  finishDrag()
+  if (!svgCanvas.getStarted() || !lastMouse) { return }
+  isLettingGo = true
+  try {
+    releaseOnCanvas(lastMouse)
+  } finally {
+    isLettingGo = false
+  }
+  // The button can still be down. Where it comes up, that is no click.
+  isReleaseDue = (lastMouse.buttons & 1) === 1
+}
+
+/** Finishes the new shapes that still fade in, each with its undo step. */
+const finishNewElements = (): void => {
+  for (const finish of [...fading]) { finish(true) }
 }
 
 /**
@@ -865,13 +1052,27 @@ const finalizeNewElement = (element: Element, evt: MouseEvent, useUnit: boolean)
   // but that doesn't seem to be supported in Webkit
   // element is non-null here (we are in the `else if (element)` branch)
   const elementNonNull = element
-  setTimeout(() => {
+  const finish = (isEarly: boolean): void => {
+    const index = fading.indexOf(finish)
+    // It was finished before the fade was over.
+    if (index < 0) { return }
+    fading.splice(index, 1)
+    if (isEarly && elementNonNull.tagName === 'text' && !elementNonNull.textContent) {
+      // Without a letter it is nothing yet. A step for it would take away what can be redone.
+      svgCanvas.clearSelection()
+      svgCanvas.getCurrentDrawing().releaseId(elementNonNull.id)
+      elementNonNull.remove()
+      return
+    }
     if (cAni) { cAni.remove() }
     elementNonNull.setAttribute('opacity', curShape.opacity)
     elementNonNull.setAttribute('style', 'pointer-events:inherit')
     cleanupElement(elementNonNull)
     if (svgCanvas.getCurrentMode() === 'path') {
       svgCanvas.pathActions.toEditMode(elementNonNull)
+    } else if (isEarly && svgCanvas.getCurrentMode() === 'image') {
+      // To select a new picture is to ask for its address.
+      svgCanvas.addedNew = false
     } else if (svgCanvas.getCurConfig().selectNew) {
       const modes = ['circle', 'ellipse', 'square', 'rect', 'fhpath', 'line', 'fhellipse', 'fhrect', 'star', 'polygon', 'shapelib']
       if (modes.indexOf(svgCanvas.getCurrentMode()) !== -1 && !evt.altKey) {
@@ -883,7 +1084,9 @@ const finalizeNewElement = (element: Element, evt: MouseEvent, useUnit: boolean)
     // undo means to call cmd.unapply(), redo means to call cmd.apply()
     svgCanvas.addCommandToHistory(new InsertElementCommand(elementNonNull))
     svgCanvas.call('changed', [elementNonNull])
-  }, aniDur * 1000)
+  }
+  fading.push(finish)
+  setTimeout(() => { finish(false) }, aniDur * 1000)
 }
 
 // - in create mode, the element's opacity is set properly, we create an InsertElementCommand
@@ -898,16 +1101,19 @@ const finalizeNewElement = (element: Element, evt: MouseEvent, useUnit: boolean)
 */
 const mouseUpEvent = (evt: MouseEvent): void => {
   evt.preventDefault()
-  moveSelectionThresholdReached = false
-  if (evt.button === 2) { return }
+  // Like its press, the release of the button that moves the view is not for the tool.
+  if (evt.button === 2 || (svgCanvas.viewButton !== undefined && evt.button === svgCanvas.viewButton)) { return }
   if (!svgCanvas.getStarted()) { return }
 
   svgCanvas.textActions.init()
 
-  const selectedElements = svgCanvas.getSelectedElements()
+  const mode = svgCanvas.getCurrentMode()
+  endDrag(evt)
+  // Of these drags, extensions hear only of the end of a turn.
+  if (mode !== 'rotate' && DRAG_MODES.has(mode)) { return }
+
   const zoom = svgCanvas.getZoom()
 
-  const tempJustSelected = svgCanvas.getJustSelected()
   svgCanvas.setJustSelected(null)
 
   const pt = transformPoint(evt.clientX, evt.clientY, svgCanvas.getRootSctm()!)
@@ -926,22 +1132,10 @@ const mouseUpEvent = (evt: MouseEvent): void => {
   const useUnit = false // (svgCanvas.getCurConfig().baseUnit !== 'px');
   svgCanvas.setStarted(false)
 
-  // For resize/multiselect: do cleanup, then run the same select-mode logic
-  const mode = svgCanvas.getCurrentMode()
-  if (mode === 'resize' || mode === 'multiselect') {
-    if (svgCanvas.getRubberBox()) {
-      svgCanvas.getRubberBox()!.setAttribute('display', 'none')
-      svgCanvas.setCurBBoxes([])
-    }
-    svgCanvas.setCurrentMode('select')
-  }
-
-  switch (svgCanvas.getCurrentMode()) {
-    case 'select':
-      finalizeSelectModeMouseUp(selectedElements, realX, realY, evt, tempJustSelected)
-      return
+  switch (mode) {
     case 'zoom': {
       svgCanvas.getRubberBox()!.setAttribute('display', 'none')
+      if (isLettingGo) { return }
       const factor = evt.shiftKey ? 0.5 : 2
       svgCanvas.call('zoomed', {
         x: Math.min(svgCanvas.getRStartX()!, realX),
@@ -984,7 +1178,8 @@ const mouseUpEvent = (evt: MouseEvent): void => {
     case 'foreign': {
       // A freshly drawn foreignObject (the HTML-authoring tool). If the user clicked
       // without dragging, give it a sensible default box so there's something to edit.
-      if (element) {
+      // One that the editor lets go of has no content yet, so it goes.
+      if (element && !isLettingGo) {
         if (Number(element.getAttribute('width')) < 2) { element.setAttribute('width', '240') }
         if (Number(element.getAttribute('height')) < 2) { element.setAttribute('height', '120') }
         // Notify the editor to open the HTML-authoring dialog for this new foreignObject.
@@ -1082,30 +1277,16 @@ const mouseUpEvent = (evt: MouseEvent): void => {
       element = null
       svgCanvas.textActions.mouseUp(evt, mouseX, mouseY)
       break
-    case 'rotate': {
-      svgCanvas.hasDragStartTransform = false
-      delete svgCanvas.dragStartTransforms
+    case 'rotate': // Ended above.
       keep = true
       element = null
-      svgCanvas.setCurrentMode('select')
-      const batchCmd = svgCanvas.undoMgr.finishUndoableChange()
-      if (!batchCmd.isEmpty()) {
-        svgCanvas.addCommandToHistory(batchCmd)
-      }
-      // perform recalculation to weed out any stray identity transforms that might get stuck
-      svgCanvas.recalculateAllSelectedDimensions()
-      svgCanvas.call('changed', selectedElements)
       break
-    } default:
+    default:
       // This could occur in an extension
-      svgCanvas.hasDragStartTransform = false
-      delete svgCanvas.dragStartTransforms
       break
   }
-  // Reset drag flag after any mouseUp
-  svgCanvas.hasDragStartTransform = false
-  delete svgCanvas.dragStartTransforms
-  delete svgCanvas.dragStartBBoxes
+  // Reset drag state after any mouseUp
+  forgetDrag()
 
   /**
 * The main (left) mouse button is released (anywhere).
@@ -1137,11 +1318,10 @@ const mouseUpEvent = (evt: MouseEvent): void => {
 }
 
 const dblClickEvent = (evt: MouseEvent): void => {
-  const selectedElements = svgCanvas.getSelectedElements()
   const evtTarget = evt.target
   const parent = (evtTarget as Element).parentNode as Element | null
 
-  let mouseTarget = svgCanvas.getMouseTarget(evt)
+  const mouseTarget = svgCanvas.getMouseTarget(evt)
   const tagName = mouseTarget?.tagName
 
   if (tagName === 'text' && svgCanvas.getCurrentMode() !== 'textedit') {
@@ -1159,15 +1339,6 @@ const dblClickEvent = (evt: MouseEvent): void => {
   // Do nothing if already in current group
   if (parent === svgCanvas.getCurrentGroup()) { return }
 
-  if ((tagName === 'g' || tagName === 'a') && getRotationAngle(mouseTarget)) {
-    // TODO: Allow method of in-group editing without having to do
-    // this (similar to editing rotated paths)
-
-    // Ungroup and regroup
-    svgCanvas.pushGroupProperties(mouseTarget!, false)
-    mouseTarget = selectedElements[0] ?? null
-    svgCanvas.clearSelection(true)
-  }
   // Reset context
   if (svgCanvas.getCurrentGroup()) {
     draw.leaveContext()
@@ -1197,8 +1368,9 @@ const mouseDownEvent = (evt: MouseEvent): void => {
   const zoom = svgCanvas.getZoom()
   const curShape = svgCanvas.getStyle()
   const svgRoot = svgCanvas.getSvgRoot()
-  const { $id } = svgCanvas
 
+  pressNamesButtons = evt.buttons > 0
+  if (evt.button === 0) { lastMouse = evt }
   if (svgCanvas.spaceKey || evt.button === 1) { return }
 
   const rightClick = (evt.button === 2)
@@ -1207,13 +1379,7 @@ const mouseDownEvent = (evt: MouseEvent): void => {
     svgCanvas.cloneSelectedElements(0, 0)
   }
 
-  // Get screenCTM from the first child group of svgcontent
-  // Note: svgcontent itself has x/y offset attributes, so we use its first child
-  const svgContent = $id('svgcontent')
-  const rootGroup = svgContent?.querySelector('g')
-  const screenCTM = rootGroup?.getScreenCTM?.()
-  if (!screenCTM) { return }
-  svgCanvas.setRootSctm(screenCTM.inverse())
+  if (!readPlace()) { return }
 
   const pt = transformPoint(evt.clientX, evt.clientY, svgCanvas.getRootSctm()!)
   const mouseX = pt.x * zoom
@@ -1270,23 +1436,9 @@ const mouseDownEvent = (evt: MouseEvent): void => {
     mouseTarget = selectedElements[0]!
   }
 
-  const startTransform = mouseTarget?.getAttribute('transform') ?? null
-  svgCanvas.setStartTransform(startTransform)
-  // For undo, so before the transform list is merged below.
-  svgCanvas.dragStartTransforms = new Map(mouseTarget ? [[mouseTarget, startTransform ?? '']] : [])
-  // Still set after a drag that ended on the pixel it began on, or whose end no one heard. The
-  // next move would then take the element under the mouse for one that is ready to be dragged.
-  svgCanvas.hasDragStartTransform = false
+  svgCanvas.setStartTransform(mouseTarget?.getAttribute('transform') ?? null)
+  forgetDrag()
 
-  const tlist = getTransformList(mouseTarget!)
-
-  // Consolidate transforms for non-group elements to simplify dragging
-  // For elements with multiple transforms (e.g., after ungrouping), consolidate them
-  // into a single matrix so the dummy translate can be properly applied during drag
-  if (tlist && tlist.numberOfItems > 1 && mouseTarget!.tagName !== 'g' && mouseTarget!.tagName !== 'a') {
-    // Compute the consolidated matrix from all transforms
-    consolidateTransformList(tlist)
-  }
   switch (svgCanvas.getCurrentMode()) {
     case 'select':
       svgCanvas.setStarted(true)
@@ -1308,9 +1460,7 @@ const mouseDownEvent = (evt: MouseEvent): void => {
         }
         // else if it's a path, go into pathedit mode in mouseup
 
-        // Note: Dummy transform insertion moved to mouseMove to avoid triggering
-        // recalculateDimensions on simple clicks. The dummy transform is only needed
-        // when actually starting a drag operation.
+        // Note: only the first move of a drag touches the transform, never a simple click.
       } else if (!rightClick) {
         svgCanvas.clearSelection()
         svgCanvas.setCurrentMode('multiselect')
@@ -1343,33 +1493,10 @@ const mouseDownEvent = (evt: MouseEvent): void => {
       }, 100)
       break
     case 'resize': {
-      if (!tlist) { break }
+      if (!getTransformList(mouseTarget!)) { break }
       svgCanvas.setStarted(true)
       svgCanvas.setStartX(x)
       svgCanvas.setStartY(y)
-
-      // Getting the BBox from the selection box, since we know we
-      // want to orient around it
-      svgCanvas.setInitBbox(getBBox($id('selectedBox0')!) as unknown as Record<string, number>)
-      const bb: Record<string, number> = {}
-      for (const [key, val] of Object.entries(svgCanvas.getInitBbox())) {
-        bb[key] = (val) / zoom
-      }
-      svgCanvas.setInitBbox(bb)
-
-      // append three dummy transforms to the tlist so that
-      // we can translate,scale,translate in mousemove
-      const pos = getRotationAngle(mouseTarget) ? 1 : 0
-
-      if (hasMatrixTransform(tlist)) {
-        tlist.insertItemBefore(svgRoot.createSVGTransform(), pos)
-        tlist.insertItemBefore(svgRoot.createSVGTransform(), pos)
-        tlist.insertItemBefore(svgRoot.createSVGTransform(), pos)
-      } else {
-        tlist.appendItem(svgRoot.createSVGTransform())
-        tlist.appendItem(svgRoot.createSVGTransform())
-        tlist.appendItem(svgRoot.createSVGTransform())
-      }
       break
     }
     case 'fhellipse':
@@ -1593,18 +1720,11 @@ const mouseDownEvent = (evt: MouseEvent): void => {
  */
 const DOMMouseScrollEvent = (e: WheelEvent): void => {
   const zoom = svgCanvas.getZoom()
-  const { $id } = svgCanvas
   if (!e.shiftKey) { return }
 
   e.preventDefault()
 
-  // Get screenCTM from the first child group of svgcontent
-  // Note: svgcontent itself has x/y offset attributes, so we use its first child
-  const svgContent = $id('svgcontent')
-  const rootGroup = svgContent?.querySelector('g')
-  const screenCTM = rootGroup?.getScreenCTM?.()
-  if (!screenCTM) { return }
-  svgCanvas.setRootSctm(screenCTM.inverse())
+  if (!readPlace()) { return }
 
   const workarea = document.getElementById('workarea')
   const scrbar = 15

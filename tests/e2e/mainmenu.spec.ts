@@ -56,7 +56,7 @@ test.describe('Main menu logic', () => {
           preferences: false
         },
         setBackground: (color: string, url: string) => { window.__bg = { color, url } },
-        rulers: { updateRulers: () => { window.__rulers = true } },
+        rulers: { updateRulers: () => { window.__rulers = true }, display: () => {}, manageScroll: () => {} },
         svgCanvas,
         updateCanvas: () => { window.__updated = true },
         i18next: { t: (key: string) => key },

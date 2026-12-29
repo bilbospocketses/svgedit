@@ -1,10 +1,10 @@
 import { test, expect } from './fixtures.js'
 import { visitAndApproveStorage } from './helpers.js'
 import {
-  distance, drag, expectDrawn, flip, load, mirror, outlines, redo, select, shift, undo, visualCenter
+  distance, drag, expectDrawn, flip, keepPixels, load, mirror, outlines, pixelsOff, redo, select, shift, undo, visualCenter
 } from './outlines.js'
+import { undoSize } from './box-helpers.js'
 import type { Axis, Outline, Point } from './outlines.js'
-import type { Page } from '@playwright/test'
 
 const PIXEL = 'data:image/svg+xml;utf8,' + encodeURIComponent(
   '<svg xmlns="http://www.w3.org/2000/svg" width="10" height="6"><path d="M0,0H10L0,6z" fill="red"/></svg>'
@@ -52,59 +52,9 @@ const EFFECTS = `
   <mask id="mask" maskUnits="userSpaceOnUse" x="0" y="0" width="640" height="480">
     <path d="M90,90 L190,120 L110,160z" fill="#ffffff"/></mask>
   <linearGradient id="gradient" x1="0" y1="0.2" x2="1" y2="0.7">
-    <stop offset="0" stop-color="#ff0000"/><stop offset="1" stop-color="#00ff00"/></linearGradient>`
-
-/** Renders the drawing, mirrored first if asked to, and keeps its pixels in the page under a name. */
-async function keepPixels (page: Page, name: string, flipped?: { axis: Axis, center: Point }) {
-  await page.evaluate(async ({ name, flipped }) => {
-    const svg = window.svgEditor.svgCanvas.getSvgContent().cloneNode(true) as SVGSVGElement
-    for (const attribute of ['x', 'y']) svg.removeAttribute(attribute)
-    for (const [attribute, value] of Object.entries({ width: '640', height: '480', viewBox: '0 0 640 480' })) {
-      svg.setAttribute(attribute, value)
-    }
-    if (flipped) {
-      const [x, y] = flipped.center
-      const around = document.createElementNS('http://www.w3.org/2000/svg', 'g')
-      around.setAttribute('transform', flipped.axis === 'h' ? `matrix(-1 0 0 1 ${2 * x} 0)` : `matrix(1 0 0 -1 0 ${2 * y})`)
-      const layer = svg.querySelector('g.layer')!
-      layer.replaceWith(around)
-      around.append(layer)
-    }
-    const image = new Image()
-    image.src = 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(new XMLSerializer().serializeToString(svg))
-    await image.decode()
-    const canvas = document.createElement('canvas')
-    canvas.width = 640
-    canvas.height = 480
-    const context = canvas.getContext('2d')!
-    context.fillStyle = '#ffffff'
-    context.fillRect(0, 0, 640, 480)
-    context.drawImage(image, 0, 0)
-    const kept = (window as unknown as { keptPixels?: Record<string, Uint8ClampedArray> })
-    kept.keptPixels = { ...kept.keptPixels, [name]: context.getImageData(0, 0, 640, 480).data }
-  }, { name, flipped })
-}
-
-/** How many pixels of the drawing have no pixel like them within one pixel of the same place in the kept one. */
-async function pixelsOff (page: Page, name: string): Promise<number> {
-  await keepPixels(page, 'now')
-  return page.evaluate((name) => {
-    const { keptPixels } = window as unknown as { keptPixels: Record<string, Uint8ClampedArray> }
-    const count = (from: Uint8ClampedArray, to: Uint8ClampedArray) => {
-      const alike = (a: number, b: number) => [0, 1, 2].every(i => Math.abs(from[a + i]! - to[b + i]!) <= 40)
-      let off = 0
-      for (let y = 1; y < 479; y++) {
-        for (let x = 1; x < 639; x++) {
-          const at = (y * 640 + x) * 4
-          if (alike(at, at)) continue
-          if (![-641, -640, -639, -1, 1, 639, 640, 641].some(step => alike(at, at + step * 4))) off++
-        }
-      }
-      return off
-    }
-    return count(keptPixels.now!, keptPixels[name]!) + count(keptPixels[name]!, keptPixels.now!)
-  }, name)
-}
+    <stop offset="0" stop-color="#ff0000"/><stop offset="1" stop-color="#00ff00"/></linearGradient>
+  <pattern id="pattern" patternUnits="userSpaceOnUse" x="50" y="50" width="200" height="200">
+    <path d="M50,50H150L50,96z" fill="#ff0000"/></pattern>`
 
 test.describe('Flip buttons', () => {
   test.beforeEach(async ({ page }) => {
@@ -132,30 +82,39 @@ test.describe('Flip buttons', () => {
           const center = await visualCenter(page)
           const once = { h: mirror(start, 'h', center), v: mirror(start, 'v', center) }
 
-          for (const axis of ['h', 'v'] as const) {
+          /** Flips, and gives the undo steps that this makes: one when the picture changes, none when it does not. */
+          const flipAndCount = async (axis: Axis, from: Outline[], to: Outline[], label: string) => {
+            const steps = await undoSize(page)
             await flip(page, axis)
+            const made = await undoSize(page) - steps
+            expect(made, say(`${label}: undo steps`)).toBe(distance(from, to) > 1 ? 1 : 0)
+            return made
+          }
+
+          for (const axis of ['h', 'v'] as const) {
+            const first = await flipAndCount(axis, start, once[axis], `flip ${axis}`)
             await expectDrawn(page, once[axis], say(`flip ${axis}`))
-            await undo(page)
+            await undo(page, first)
             await expectDrawn(page, start, say(`undo flip ${axis}`))
-            await redo(page)
+            await redo(page, first)
             await expectDrawn(page, once[axis], say(`redo flip ${axis}`))
             await select(page)
-            await flip(page, axis)
+            const second = await flipAndCount(axis, once[axis], start, `flip ${axis} twice`)
             await expectDrawn(page, start, say(`flip ${axis} twice`))
-            await undo(page, 2)
+            await undo(page, first + second)
             await expectDrawn(page, start, say(`undo flip ${axis} twice`))
             await select(page)
           }
 
           const both = mirror(once.h, 'v', center)
-          await flip(page, 'h')
-          await flip(page, 'v')
+          const across = await flipAndCount('h', start, once.h, 'h, then v')
+          const down = await flipAndCount('v', once.h, both, 'v after h')
           await expectDrawn(page, both, say('flip h, then v'))
-          await undo(page)
+          await undo(page, down)
           await expectDrawn(page, once.h, say('undo the v of h, then v'))
-          await redo(page)
+          await redo(page, down)
           await expectDrawn(page, both, say('redo the v of h, then v'))
-          await undo(page, 2)
+          await undo(page, across + down)
           await expectDrawn(page, start, say('undo h, then v'))
 
           await select(page)
@@ -313,7 +272,9 @@ test.describe('Flip buttons', () => {
     'a dash pattern': { property: 'stroke-dasharray', value: '30,7' },
     'a clip path': { property: 'clip-path', value: 'url(#clip)' },
     'a mask': { property: 'mask', value: 'url(#mask)' },
-    'a gradient': { property: 'fill', value: 'url(#gradient)' }
+    'a gradient': { property: 'fill', value: 'url(#gradient)' },
+    'a gradient named in capitals': { property: 'fill', value: 'URL(#gradient)' },
+    'a pattern named in capitals': { property: 'fill', value: 'URL(#pattern)' }
   })) {
     test(`${name} flips with the shape, from an attribute, a style or a group`, async ({ page }) => {
       const inherited = ['marker-start', 'marker-end', 'stroke-dasharray', 'fill'].includes(property)

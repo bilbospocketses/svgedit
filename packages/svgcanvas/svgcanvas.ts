@@ -26,9 +26,11 @@ import {
   changeSelectedAttributeNoUndoMethod,
   changeSelectedAttributeMethod
 } from './core/undo.js'
+import { getUsedIds } from './core/used-ids.js'
 import { init as selectionInit } from './core/selection.js'
 import { init as textActionsInit, textActionsMethod } from './core/text-actions.js'
 import { init as eventInit } from './core/event.js'
+import { endOpenActions } from './core/open-actions.js'
 import {
   init as jsonInit,
   getJsonFromSvgElements,
@@ -80,7 +82,7 @@ import {
   hasMatrixTransform,
   transformListToTransform
 } from './core/math.js'
-import { convertToNum, init as unitsInit, getTypeMap, isValidUnit, convertUnit } from './core/units.js'
+import { convertToNum, init as unitsInit, getTypeMap, isValidUnit, convertUnit, readLength, readStep } from './core/units.js'
 import { init as svgInit } from './core/svg-exec.js'
 import { remapElement, init as coordsInit } from './core/coords.js'
 import {
@@ -125,6 +127,7 @@ class SvgCanvas implements ISvgCanvas {
   importIds: Record<string, any>
   extensions: Record<string, any>
   removedElements: Record<string, Element>
+  removedIds: Set<string>
   started: boolean
   startTransform: string | null
   currentMode: string
@@ -183,6 +186,8 @@ class SvgCanvas implements ISvgCanvas {
   nextParameter?: any
   // spaceKey is set by the editor (editorInit.ts) key handlers
   declare spaceKey: boolean
+  // The button that moves the view, set by the editor too, and only while it is held
+  declare viewButton: number | undefined
   // canvas is a self-reference set via setCanvas('canvas', this)
   declare canvas: ISvgCanvas
 
@@ -202,9 +207,9 @@ class SvgCanvas implements ISvgCanvas {
   declare addTextDecoration: (value: string) => void
   declare removeTextDecoration: (value: string) => void
   declare setTextAnchor: (value: string) => void
-  declare setLetterSpacing: (value: string) => void
-  declare setWordSpacing: (value: string) => void
-  declare setTextLength: (value: string) => void
+  declare setLetterSpacing: (value: string, preventUndo?: boolean) => void
+  declare setWordSpacing: (value: string, preventUndo?: boolean) => void
+  declare setTextLength: (value: string, preventUndo?: boolean) => void
   declare setLengthAdjust: (value: string) => void
   declare getFontFamily: () => string
   declare setFontFamily: (val: string) => void
@@ -241,10 +246,13 @@ class SvgCanvas implements ISvgCanvas {
   declare dblClickEvent: (evt: MouseEvent) => void
   declare mouseUpEvent: (evt: MouseEvent) => void
   declare mouseOutEvent: (evt: MouseEvent) => void
+  declare windowMouseDownEvent: (evt: MouseEvent) => void
   declare windowMouseUpEvent: (evt: MouseEvent) => void
+  declare finishDrag: () => void
+  declare letGo: () => void
+  declare finishNewElements: () => void
   declare DOMMouseScrollEvent: (e: WheelEvent) => void
   declare dragStartTransforms?: Map<Element, string>
-  declare hasDragStartTransform?: boolean
   declare addedNew?: boolean
 
   // From core/path.ts (init wires these on)
@@ -393,6 +401,7 @@ class SvgCanvas implements ISvgCanvas {
   static getTypeMap: typeof getTypeMap
   static convertToNum: typeof convertToNum
   static isValidUnit: typeof isValidUnit
+  static readLength: typeof readLength
   static convertUnit: typeof convertUnit
 
   /** Initialize the canvas inside container; config merges with defaults (dimensions, fill, stroke, etc.) */
@@ -406,7 +415,9 @@ class SvgCanvas implements ISvgCanvas {
     this.saveOptions = { round_digits: 2 }
     this.importIds = {}
     this.extensions = {}
-    this.removedElements = {}
+    // No prototype: the keys are ids from the drawing, which can be any text.
+    this.removedElements = Object.create(null) as Record<string, Element>
+    this.removedIds = new Set()
     this.started = false
     this.startTransform = null
     this.currentMode = 'select'
@@ -443,10 +454,13 @@ class SvgCanvas implements ISvgCanvas {
     this.curConfig = {
       show_outside_canvas: true,
       selectNew: true,
-      dimensions: [640, 480]
+      dimensions: [640, 480],
+      snappingStep: 10
     }
     if (config) {
+      const { snappingStep } = this.curConfig
       this.curConfig = SvgCanvas.mergeDeep(this.curConfig as Record<string, unknown>, config as Record<string, unknown>) as Record<string, any>
+      this.curConfig.snappingStep = readStep(this.curConfig.snappingStep as string | number, snappingStep as number)
     }
     this.lastGoodImgUrl = `${this.curConfig.imgPath}/logo.svg`
     const { dimensions } = this.curConfig
@@ -535,10 +549,19 @@ class SvgCanvas implements ISvgCanvas {
     container.addEventListener('dblclick', this.dblClickEvent)
     container.addEventListener('mouseup', this.mouseUpEvent)
     container.addEventListener('mouseleave', this.mouseOutEvent)
-    // A listener of its own: the handler is one function for every canvas on the page, so
-    // removing that would take it from the others too.
+    // Listeners of its own: the handlers are the same functions for every canvas on the page, so
+    // removing those would take them from the others too.
+    const windowMouseDown = (e: MouseEvent): void => { this.windowMouseDownEvent(e) }
     const windowMouseUp = (e: MouseEvent): void => { this.windowMouseUpEvent(e) }
+    const pointerCancel = (): void => { this.finishDrag() }
+    const windowBlur = (): void => {
+      // A page whose focus only moves into one of its frames still has it, once it has arrived there.
+      setTimeout(() => { if (!document.hasFocus()) { this.finishDrag() } })
+    }
+    window.addEventListener('mousedown', windowMouseDown, true)
     window.addEventListener('mouseup', windowMouseUp, true)
+    window.addEventListener('pointercancel', pointerCancel, true)
+    window.addEventListener('blur', windowBlur)
     container.addEventListener('mousewheel', this.DOMMouseScrollEvent as EventListenerOrEventListenerObject)
     container.addEventListener('DOMMouseScroll', this.DOMMouseScrollEvent as EventListenerOrEventListenerObject)
     // Track removers so destroy() can detach every constructor-wired listener.
@@ -551,7 +574,10 @@ class SvgCanvas implements ISvgCanvas {
       () => container.removeEventListener('dblclick', this.dblClickEvent),
       () => container.removeEventListener('mouseup', this.mouseUpEvent),
       () => container.removeEventListener('mouseleave', this.mouseOutEvent),
+      () => window.removeEventListener('mousedown', windowMouseDown, true),
       () => window.removeEventListener('mouseup', windowMouseUp, true),
+      () => window.removeEventListener('pointercancel', pointerCancel, true),
+      () => window.removeEventListener('blur', windowBlur),
       () => container.removeEventListener('mousewheel', this.DOMMouseScrollEvent as EventListenerOrEventListenerObject),
       () => container.removeEventListener('DOMMouseScroll', this.DOMMouseScrollEvent as EventListenerOrEventListenerObject)
     )
@@ -597,7 +623,7 @@ class SvgCanvas implements ISvgCanvas {
 
   /**
    * Detach every event listener wired by the constructor -- the nine `container`
-   * listeners and the global `window` 'storage' and 'mouseup' listeners -- so a
+   * listeners and the global `window` ones ('storage', and those that end a drag) -- so a
    * discarded instance (e.g. an iframe-embedded editor that is torn down, or a
    * test fixture) can be garbage-collected instead of being pinned by the
    * closures of the global listeners. Idempotent.
@@ -1040,8 +1066,13 @@ class SvgCanvas implements ISvgCanvas {
     this.importIds[key] = value
   }
 
+  /** Keeps a removed def for undo and paste. No new element may take its id, or one it holds. */
   setRemovedElements (key: string, value: Element): void {
     this.removedElements[key] = value
+    this.removedIds.add(key)
+    for (const { id } of value.getElementsByTagName('*')) {
+      if (id) this.removedIds.add(id)
+    }
   }
 
   setSvgContent (value: SVGSVGElement): void {
@@ -1133,7 +1164,16 @@ class SvgCanvas implements ISvgCanvas {
    * @function module:svgcanvas.SvgCanvas#setMode
    */
   setMode (name: string): void {
+    // The editor sets the mode that is on already whenever a press selects a shape.
+    if (name !== this.currentMode) { this.finishDrag() }
+    // What the pen has drawn stays, as a step.
+    if (this.drawnPath) {
+      this.pathActions.end()
+      // With nothing selected, the editor takes a shape that has changed for the selected one.
+      if (!this.selectedElements[0]) { this.clearSelection() }
+    }
     this.pathActions.clear(true)
+    this.pathActions.leaveSubPath()
     this.textActions.clear()
     this.curProperties =
       (this.selectedElements[0] as Element | undefined)?.nodeName === 'text'
@@ -1145,13 +1185,24 @@ class SvgCanvas implements ISvgCanvas {
   }
 
   /**
+   * Ends everything that is still open: what is whole becomes an undo step, and what is not goes. Undo and
+   * Redo begin with this.
+   * @function module:svgcanvas.SvgCanvas#endOpenActions
+   * @returns Whether something was thrown away, and nothing became a step
+   */
+  endOpenActions (): boolean {
+    return endOpenActions(this)
+  }
+
+  /**
    * Clears the current document. This is not an undoable action.
    * @function module:svgcanvas.SvgCanvas#clear
    * @fires module:svgcanvas.SvgCanvas#event:beforeClear|afterClear
    */
   clear (): void {
     this.call('beforeClear')
-    this.pathActions.clear()
+    // First, while the shapes are still there. What becomes a step here goes with all the others below.
+    this.endOpenActions()
     this.clearSelection()
     this.clearSvgContentElement()
     this.currentDrawing = new draw.Drawing(this.svgContent)
@@ -1195,20 +1246,34 @@ class SvgCanvas implements ISvgCanvas {
     this.undoMgr.addCommandToHistory(cmd)
   }
 
-  /** Re-append any defs elements referenced by elem (and its descendants) that were previously removed */
+  /**
+   * Re-append every removed def that elem or its descendants use, and what those defs use in turn.
+   * Saving removes unused defs, so this must find uses the way {@link findUnusedDefs} does.
+   */
   restoreRefElements (elem: Element): void {
-    for (const el of [elem, ...elem.querySelectorAll('*')]) {
-      for (const attr of refAttrs) {
-        const val = el.getAttribute(attr)
-        if (!val?.startsWith('url(')) continue
-        const urlRef = getUrlFromAttr(val)
-        if (!urlRef) continue
-        const id = urlRef.slice(1)
-        const removed = this.removedElements[id]
-        if (removed && !getElement(id)) {
-          findDefs().append(removed)
-          delete this.removedElements[id]
+    // Which removed def holds an id, for the ids that are not a def's own. Read once, when first needed.
+    let holders: Map<string, string> | undefined
+    const findHolder = (id: string): string | undefined => {
+      if (!holders) {
+        holders = new Map()
+        for (const [key, def] of Object.entries(this.removedElements)) {
+          for (const inner of def.querySelectorAll('[id]')) {
+            if (!holders.has(inner.id)) holders.set(inner.id, key)
+          }
         }
+      }
+      return holders.get(id)
+    }
+    const pending = [elem]
+    for (const root of pending) {
+      for (const id of [root, ...root.querySelectorAll('*')].flatMap(getUsedIds)) {
+        if (!id || getElement(id)) continue
+        const key = Object.hasOwn(this.removedElements, id) ? id : findHolder(id)
+        const def = key === undefined ? undefined : this.removedElements[key]
+        if (key === undefined || !def) continue
+        findDefs().append(def)
+        delete this.removedElements[key]
+        pending.push(def)
       }
     }
   }
@@ -1282,6 +1347,7 @@ class SvgCanvas implements ISvgCanvas {
    * @function module:svgcanvas.SvgCanvas#selectAllInCurrentLayer
    */
   selectAllInCurrentLayer (): void {
+    this.finishDrag()
     const currentLayer = this.getCurrentDrawing().getCurrentLayer()
     if (currentLayer) {
       this.currentMode = 'select'
@@ -1321,7 +1387,8 @@ class SvgCanvas implements ISvgCanvas {
    * @function module:svgcanvas.SvgCanvas#setConfig
    */
   setConfig (opts: Record<string, any>): void {
-    Object.assign(this.curConfig, opts)
+    const snappingStep = readStep(opts.snappingStep as string | number, this.curConfig.snappingStep as number)
+    Object.assign(this.curConfig, opts, { snappingStep })
   }
 
   /**
@@ -1611,6 +1678,7 @@ SvgCanvas.Paint = Paint
 SvgCanvas.getTypeMap = getTypeMap
 SvgCanvas.convertToNum = convertToNum
 SvgCanvas.isValidUnit = isValidUnit
+SvgCanvas.readLength = readLength
 SvgCanvas.convertUnit = convertUnit
 
 export default SvgCanvas

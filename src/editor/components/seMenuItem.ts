@@ -90,6 +90,7 @@ export class SeMenuItem extends LitElement {
     // because consumers bind their handlers via `$click($id('tool_xxx'), …)`,
     // i.e. an ID-less menu-item has no consumer listener to trigger.
     if (this.id) {
+      getSvgEditor().svgCanvas.finishDrag()
       this.click()
     }
     e.preventDefault()

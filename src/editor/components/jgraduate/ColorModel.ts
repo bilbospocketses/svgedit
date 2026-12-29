@@ -18,13 +18,15 @@ export type ColorChannel = 'r' | 'g' | 'b' | 'h' | 's' | 'v' | 'a'
  * @param h - Hue, 0–360
  * @param s - Saturation, 0–100
  * @param v - Value, 0–100
+ * @param out - Tuple to write to and return; a per-pixel loop passes one to avoid an array per call
  * @returns Tuple [r, g, b] each in 0–255 (integer, rounded)
  */
-export function hsvToRgb (h: number, s: number, v: number): [number, number, number] {
+export function hsvToRgb (
+  h: number, s: number, v: number, out: [number, number, number] = [0, 0, 0]
+): [number, number, number] {
   if (s === 0) {
-    if (v === 0) return [0, 0, 0]
-    const gray = Math.round(v * 255 / 100)
-    return [gray, gray, gray]
+    out[0] = out[1] = out[2] = Math.round(v * 255 / 100)
+    return out
   }
 
   if (h === 360) h = 0
@@ -49,7 +51,10 @@ export function hsvToRgb (h: number, s: number, v: number): [number, number, num
     default: r = 0; g = 0; b = 0
   }
 
-  return [Math.round(r * 255), Math.round(g * 255), Math.round(b * 255)]
+  out[0] = Math.round(r * 255)
+  out[1] = Math.round(g * 255)
+  out[2] = Math.round(b * 255)
+  return out
 }
 
 /**

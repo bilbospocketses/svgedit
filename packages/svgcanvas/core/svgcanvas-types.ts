@@ -84,6 +84,11 @@ export interface ISvgCanvas {
   importIds: Record<string, any>
   extensions: Record<string, any>
   removedElements: Record<string, Element>
+  /**
+   * The ids of every def in `removedElements`, and those inside them. One that was put back can
+   * stay here, because the next save may remove it again. Both belong to one drawing and change together.
+   */
+  removedIds: Set<string>
   started: boolean
   startTransform: string | null
   currentMode: string
@@ -139,7 +144,7 @@ export interface ISvgCanvas {
   parameter?: any
   nextParameter?: any
   spaceKey: boolean
-  canvas: ISvgCanvas
+  viewButton: number | undefined
 
   // ── Instance fields: wired on by core/*.ts init() calls ────────────────
 
@@ -152,9 +157,9 @@ export interface ISvgCanvas {
   addTextDecoration: (value: string) => void
   removeTextDecoration: (value: string) => void
   setTextAnchor: (value: string) => void
-  setLetterSpacing: (value: string) => void
-  setWordSpacing: (value: string) => void
-  setTextLength: (value: string) => void
+  setLetterSpacing: (value: string, preventUndo?: boolean) => void
+  setWordSpacing: (value: string, preventUndo?: boolean) => void
+  setTextLength: (value: string, preventUndo?: boolean) => void
   setLengthAdjust: (value: string) => void
   getFontFamily: () => string
   setFontFamily: (val: string) => void
@@ -191,11 +196,14 @@ export interface ISvgCanvas {
   dblClickEvent: (evt: MouseEvent) => void
   mouseUpEvent: (evt: MouseEvent) => void
   mouseOutEvent: (evt: MouseEvent) => void
+  windowMouseDownEvent: (evt: MouseEvent) => void
   windowMouseUpEvent: (evt: MouseEvent) => void
+  finishDrag: () => void
+  letGo: () => void
+  finishNewElements: () => void
   DOMMouseScrollEvent: (e: WheelEvent) => void
   dragStartTransforms?: Map<Element, string>
   dragStartBBoxes?: Map<Element, { x: number; y: number; width: number; height: number }>
-  hasDragStartTransform?: boolean
   addedNew?: boolean
 
   // From core/path (init wires these on)
@@ -449,6 +457,7 @@ export interface ISvgCanvas {
   getFilterHidden (): boolean
   setFilterHidden (value: boolean): void
   setMode (name: string): void
+  endOpenActions (): boolean
   clear (): void
   addExtension (name: string, extInitFunc: (...args: any[]) => any, opts: { importLocale: any }): Promise<any>
   addCommandToHistory (cmd: any): void

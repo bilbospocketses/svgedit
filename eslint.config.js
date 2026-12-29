@@ -7,6 +7,7 @@ export default defineConfig([
   {
     ignores: [
       'dist/**',
+      'out/**',
       'node_modules/**',
       '_reference/**',
       'coverage/**',

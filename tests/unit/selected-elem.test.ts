@@ -1,3 +1,4 @@
+import { getMatrix, transformPoint } from '../../packages/svgcanvas/core/math.js'
 import { NS } from '../../packages/svgcanvas/core/namespaces.js'
 import { createSvgCanvasFixture } from './helpers/createSvgCanvasFixture'
 
@@ -203,6 +204,33 @@ describe('selected-elem', () => {
     expect(() => svgCanvas.moveToBottomSelectedElement()).not.toThrow()
   })
 
+  it('gives the look of a group to its shapes when it is ungrouped, in one undo step', () => {
+    const blur = (id: string, by: number) => `<filter id="${id}"><feGaussianBlur in="SourceGraphic" stdDeviation="${by}"/></filter>`
+    svgCanvas.setSvgString(`<svg xmlns="${NS.SVG}" width="640" height="480"><defs>${blur('g_blur', 5)}${blur('c_blur', 2)}</defs>
+      <g class="layer"><title>Layer 1</title><g id="g" opacity="0.5" fill="#ff0000" stroke="#0000ff" filter="url(#g_blur)">
+        <rect id="a" width="20" height="10"/><rect id="b" width="20" height="10" opacity="0.5" fill="#00ff00"/>
+        <rect id="c" width="20" height="10" stroke="#00ff00" filter="url(#c_blur)"/></g></g></svg>`)
+    svgCanvas.undoMgr.resetUndoStack()
+    const layer = () => svgCanvas.getCurrentDrawing().getCurrentLayer()!.innerHTML
+    const look = () => ['a', 'b', 'c'].map((id) => {
+      const shape = document.getElementById(id)!
+      return [...['opacity', 'fill', 'stroke'].map(attr => shape.getAttribute(attr)), Number(svgCanvas.getBlur(shape))]
+    })
+    const before = layer()
+    svgCanvas.selectOnly([document.getElementById('g')!], true)
+    svgCanvas.ungroupSelectedElement()
+    const now = look()
+    expect(now).toEqual([
+      ['0.5', '#ff0000', '#0000ff', 5], ['0.25', '#00ff00', '#0000ff', 5], ['0.5', '#ff0000', '#00ff00', 7]
+    ])
+    expect(svgCanvas.undoMgr.getUndoStackSize()).toBe(1)
+    svgCanvas.undoMgr.undo()
+    expect(layer()).toBe(before)
+    expect(Number(svgCanvas.getBlur(document.getElementById('c')))).toBe(2)
+    svgCanvas.undoMgr.redo()
+    expect(look()).toEqual(now)
+  })
+
   it('ungroups a <use> when it is the first element child', () => {
     const defs = svgCanvas.getSvgContent().querySelector('defs') ||
       svgCanvas.getSvgContent().appendChild(document.createElementNS(NS.SVG, 'defs'))
@@ -279,6 +307,24 @@ describe('selected-elem', () => {
     expect(fired).toEqual(['before-group', 'after-group'])
   })
 
+  it.each([['g', undefined], ['a', 'https://example.com']])('groupSelectedElements makes no <%s> when before-group leaves nothing selected', (type, url) => {
+    const fired: string[] = []
+    const line = svgCanvas.addSVGElementsFromJson({ element: 'polyline', attr: { id: 'group-bus-line', points: '0,0 5,5 9,9' } })
+    svgCanvas.selectOnly([line], true)
+    svgCanvas.bind('before-group', () => {
+      fired.push('before-group')
+      svgCanvas.removeFromSelection([line])
+    })
+    svgCanvas.bind('after-group', () => { fired.push('after-group') })
+    const before = svgCanvas.getSvgContent().innerHTML
+
+    svgCanvas.groupSelectedElements(type, url)
+    expect(svgCanvas.getSvgContent().innerHTML).toBe(before)
+    expect(svgCanvas.undoMgr.getUndoStackSize()).toBe(0)
+    expect(svgCanvas.getSelectedElements()).toEqual([line])
+    expect(fired).toEqual(['before-group'])
+  })
+
   it('moveSelectedElements fires before-move then after-move on the bus (with selection)', () => {
     const fired: string[] = []
     svgCanvas.bind('before-move', () => { fired.push('before-move') })
@@ -315,6 +361,33 @@ describe('selected-elem', () => {
     const after = svgCanvas.getSvgContent().querySelectorAll('rect').length
     expect(after).toBe(before + 3)
   })
+
+  // A turn of 5 degrees, at a scale of 1e-5
+  const TURNED = [0.00000996195, 0.000000871557, -0.000000871557, 0.00000996195, 10, 10]
+  for (const [name, matrix, size] of [
+    ['scaled by 1e-5 and turned', TURNED, 2e7],
+    ['scaled by 5e-7', [0.0000005, 0, 0, 0.0000005, 10, 10], 1e8]
+  ] as const) {
+    it(`a copy in place of a path ${name} is drawn where the path is`, () => {
+      const path = svgCanvas.addSVGElementsFromJson({
+        element: 'path', attr: { id: 'huge', d: `M0,0 L${size},0 L${size},${size} Z`, transform: `matrix(${matrix.join(' ')})` }
+      })
+      /** The three corners on the page. */
+      const corners = (elem: Element) => {
+        const numbers = elem.getAttribute('d')!.match(/-?[\d.]+(?:e-?\d+)?/g)!.map(Number)
+        return [0, 2, 4].map((i) => transformPoint(numbers[i]!, numbers[i + 1]!, getMatrix(elem)))
+      }
+      const before = corners(path)
+      svgCanvas.selectOnly([path], true)
+      svgCanvas.cloneSelectedElements(0, 0)
+      const copy = svgCanvas.getSelectedElements()[0]!
+      expect(copy).not.toBe(path)
+      for (const [i, corner] of corners(copy).entries()) {
+        expect(corner.x).toBeCloseTo(before[i]!.x, 2)
+        expect(corner.y).toBeCloseTo(before[i]!.y, 2)
+      }
+    })
+  }
 
   it('#16 cycleElement does not selectOnly([false]) when the current element is gone', () => {
     const a = svgCanvas.addSVGElementsFromJson({ element: 'rect', attr: { id: 'cyc-a', x: 0, y: 0, width: 10, height: 10 } })

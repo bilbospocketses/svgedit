@@ -5,6 +5,7 @@
  */
 
 import type { ISvgCanvas } from './svgcanvas-types.js'
+import { writeUrl } from './used-ids.js'
 
 let svgCanvas = null as unknown as ISvgCanvas
 
@@ -16,6 +17,13 @@ interface BlurPreviewSnapshot {
   origStdDev: string | null
 }
 let blurPreview: BlurPreviewSnapshot | null = null
+
+/**
+* Whether a value is being typed into a field: a blur, or an attribute. A change that is open can also be a
+* turn by the grip.
+*/
+export const isValueTyped = (canvas: ISvgCanvas): boolean =>
+  blurPreview !== null || (canvas.undoMgr.isChangeOpen() && canvas.getCurrentMode() !== 'rotate')
 
 /**
 * @function module:blur.init
@@ -69,7 +77,7 @@ export const setBlurNoUndo = (val: number): void => {
     }
 
     if (svgCanvas.getFilterHidden() || !(elem).getAttribute('filter')) {
-      svgCanvas.changeSelectedAttributeNoUndo('filter', `url(#${filter.id})`)
+      svgCanvas.changeSelectedAttributeNoUndo('filter', writeUrl(filter.id))
       svgCanvas.setFilterHidden(false)
     }
 
@@ -207,7 +215,7 @@ export const setBlur = (val: number, complete: boolean): void => {
   }
 
   const changes: Record<string, string | null> = { filter: (elem).getAttribute('filter') }
-  svgCanvas.changeSelectedAttributeNoUndo('filter', `url(#${filter.id})`)
+  svgCanvas.changeSelectedAttributeNoUndo('filter', writeUrl(filter.id))
   batchCmd.addSubCommand(new ChangeElementCommand(elem, changes))
   svgCanvas.setBlurOffsets(filter, blurVal)
   svgCanvas.setCurCommand(batchCmd)

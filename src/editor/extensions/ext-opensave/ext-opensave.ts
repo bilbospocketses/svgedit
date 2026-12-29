@@ -10,12 +10,30 @@
    * @listens module:svgcanvas.SvgCanvas#event:saved
    */
 import { fileOpen, fileSave } from 'browser-fs-access'
+import { getFocusedField } from '../../common/focused-field.js'
+import { isDialogOpen } from '../../common/open-dialog.js'
+import { isSaveKey } from '../../common/shortcut.js'
 import { getSvgEditor } from '../../svgEditorInstance.js'
 import { loadExtensionTranslation } from '../loadExtensionTranslation.js'
 import enLocale from './locale/en.js'
 
 const name = 'opensave'
+/** The file that Save writes to. `null` when the drawing has none, or the browser has no file handles. */
 let handle: FileSystemFileHandle | null = null
+/** Goes up with every new drawing in the editor. A save that ends after one no longer belongs to the drawing. */
+let drawingCount = 0
+/** Goes up with every file picked to open, and with every new drawing. Only the last one picked opens. */
+let pickCount = 0
+let isSaving = false
+
+/** Another drawing is in the editor now. It has no file yet, and no file that is still being read may replace it. */
+const forgetFile = (): void => {
+  handle = null
+  drawingCount++
+  pickCount++
+}
+
+const isAbort = (err: unknown): boolean => err instanceof Error && err.name === 'AbortError'
 
 export default {
   name,
@@ -38,22 +56,29 @@ export default {
       const dragE = e as DragEvent
       if (dragE.dataTransfer && !dragE.dataTransfer.types?.includes('Files')) return
 
-      $id('se-status-dialog')!.title = svgEditor.i18next.t('notification.loadingImage')
-      $id('se-status-dialog')!.setAttribute('close', 'false')
       e.stopPropagation()
       e.preventDefault()
       const file = (e.type === 'drop' && dragE.dataTransfer)
         ? dragE.dataTransfer.files[0]
         : (e.currentTarget as HTMLInputElement).files?.[0]
       if (!file) {
-        $id('se-status-dialog')!.setAttribute('close', 'true')
         resetFileInput()
         return
       }
 
       if (!file.type.includes('image')) {
         resetFileInput()
+        seAlert(svgEditor.i18next.t('notification.onlyImages'))
         return
+      }
+      const statusDialog = $id('se-status-dialog')!
+      statusDialog.title = svgEditor.i18next.t('notification.loadingImage')
+      statusDialog.setAttribute('close', 'false')
+      /** The file is in, or it cannot be imported, and says so. */
+      const finish = (failure?: string) => {
+        statusDialog.setAttribute('close', 'true')
+        resetFileInput()
+        if (failure) seAlert(svgEditor.i18next.t(failure))
       }
       // Detected an image
       // svg handling
@@ -64,12 +89,16 @@ export default {
           // imgImport.shiftKey (shift key pressed or not) will determine if import should preserve dimension)
           const result = ev.target?.result as string | null
           const newElement = svgCanvas.importSvgString(result ?? '', imgImport.shiftKey)
+          if (!newElement) {
+            // What is selected is still what was selected before.
+            finish('notification.errorLoadingSVG')
+            return
+          }
           svgCanvas.alignSelectedElements('m', 'page')
           svgCanvas.alignSelectedElements('c', 'page')
           // highlight imported element, otherwise we get strange empty selectbox
-          if (newElement) svgCanvas.selectOnly([newElement])
-          $id('se-status-dialog')!.setAttribute('close', 'true')
-          resetFileInput()
+          svgCanvas.selectOnly([newElement])
+          finish()
         }
         reader.readAsText(file)
       } else {
@@ -97,8 +126,7 @@ export default {
             svgCanvas.alignSelectedElements('m', 'page')
             svgCanvas.alignSelectedElements('c', 'page')
             svgEditor.topPanel.updateContextPanel()
-            $id('se-status-dialog')!.setAttribute('close', 'true')
-            resetFileInput()
+            finish()
           }
           // create dummy img so we know the default dimensions
           let imgWidth = 100
@@ -110,6 +138,7 @@ export default {
             imgHeight = img.offsetHeight || img.naturalHeight || img.height
             insertNewImage(imgWidth, imgHeight)
           })
+          img.addEventListener('error', () => { finish('notification.imageNotRead') })
           img.src = result
         }
         reader.readAsDataURL(file)
@@ -128,11 +157,15 @@ export default {
       if (ok === 'Cancel') {
         return
       }
+      forgetFile()
       svgEditor.leftPanel.clickSelect()
       svgEditor.svgCanvas.clear()
       svgEditor.svgCanvas.setResolution(x, y)
       svgEditor.updateCanvas(true)
       svgEditor.zoomImage()
+      // Setting the page size is part of New.
+      svgCanvas.undoMgr.resetUndoStack()
+      svgEditor.markSaved()
       svgEditor.layersPanel.populateLayers()
       svgEditor.topPanel.updateContextPanel()
       svgEditor.topPanel.updateTitle('untitled.svg')
@@ -147,109 +180,145 @@ export default {
       // ask user before clearing an unsaved SVG
       const response = await svgEditor.openPrep()
       if (response === 'Cancel') { return }
-      svgCanvas.clear()
+      let file
+      let text
+      let pick = 0
+      let pickedCount = 0
       try {
-        const blob = await fileOpen({
-          mimeTypes: ['image/*']
+        file = await fileOpen({
+          mimeTypes: ['image/svg+xml'],
+          extensions: ['.svg']
         })
-        const svgContent = await blob.text()
-        svgEditor.loadSvgString(svgContent)
-        svgEditor.updateCanvas()
-        handle = blob.handle ?? null
-        svgEditor.topPanel.updateTitle(blob.name)
-        svgEditor.svgCanvas.runExtensions({
-          action: 'onOpenedDocument',
-          vars: {
-            name: blob.name,
-            lastModified: blob.lastModified,
-            size: blob.size,
-            type: blob.type
-          }
-        })
-        svgEditor.layersPanel.populateLayers()
+        pick = ++pickCount
+        pickedCount = svgEditor.changeCount
+        text = await file.text()
       } catch (err) {
-        if (err instanceof Error && err.name !== 'AbortError') {
-          return console.error(err)
-        }
+        // The user closed the picker without a file, or has another drawing by now.
+        if (pick ? pick !== pickCount : isAbort(err)) { return }
+        console.error(err)
+        seAlert(svgEditor.i18next.t('notification.errorLoadingSVG'))
+        return
       }
+      if (pick !== pickCount) { return }
+      // A file from a network or a cloud drive can take seconds. The answer from before does not cover
+      // what was drawn since.
+      if (svgEditor.changeCount !== pickedCount) {
+        const answer = await svgEditor.openPrep()
+        if (answer === 'Cancel' || pick !== pickCount) { return }
+      }
+      try {
+        svgEditor.loadSvgString(text)
+      } catch (err) {
+        // The user has been told, and the old drawing is still there.
+        console.error(err)
+        return
+      }
+      // Undoing the opening itself would leave an empty drawing under the name of the file.
+      svgCanvas.undoMgr.resetUndoStack()
+      svgEditor.markSaved()
+      // After the load, which forgets the file of the drawing before.
+      handle = file.handle ?? null
+      svgEditor.topPanel.updateTitle(file.name)
+      svgEditor.topPanel.updateContextPanel()
+      svgEditor.layersPanel.populateLayers()
+      svgCanvas.runExtensions({
+        action: 'onOpenedDocument',
+        vars: {
+          name: file.name,
+          lastModified: file.lastModified,
+          size: file.size,
+          type: file.type
+        }
+      })
     }
-    const b64toBlob = (b64Data: string, contentType = '', sliceSize = 512) => {
-      const byteCharacters = atob(b64Data)
-      const byteArrays = []
-      for (let offset = 0; offset < byteCharacters.length; offset += sliceSize) {
-        const slice = byteCharacters.slice(offset, offset + sliceSize)
-        const byteNumbers = new Array(slice.length)
-        for (let i = 0; i < slice.length; i++) {
-          byteNumbers[i] = slice.charCodeAt(i)
-        }
-        const byteArray = new Uint8Array(byteNumbers)
-        byteArrays.push(byteArray)
+
+    /** The drawing as the content of a file. */
+    const getFileContent = (): Blob => {
+      // In the future, more options can be provided here
+      const saveOpts = {
+        images: svgEditor.configObj.pref('img_save'),
+        round_digits: 2
       }
-      const blob = new Blob(byteArrays, { type: contentType })
-      return blob
+      // Saving ends a path that is being drawn. It becomes a step, and is in the file.
+      if (svgCanvas.getDrawnPath()) { svgCanvas.pathActions.end() }
+      // remove the selected outline before serializing
+      svgCanvas.clearSelection()
+      svgCanvas.pathActions.clear(true)
+      // Update save options if provided
+      const saveOptions = svgCanvas.mergeDeep(svgCanvas.getSvgOption(), saveOpts)
+      for (const [key, value] of Object.entries(saveOptions)) {
+        svgCanvas.setSvgOption(key, value)
+      }
+      svgCanvas.setSvgOption('apply', true)
+
+      // no need for doctype, see https://jwatt.org/svg/authoring/#doctype-declaration
+      return new Blob(['<?xml version="1.0"?>\n' + svgCanvas.svgCanvasToString()], { type: 'image/svg+xml' })
     }
 
     const clickSave = async function (type: string) {
-      const $editorDialog = $id('se-svg-editor-dialog')
-      const editingsource = $editorDialog?.getAttribute('dialog') === 'open'
-      if (editingsource) {
-        void svgEditor.saveSourceEditor(new CustomEvent('save', { detail: { value: '' } }))
-      } else {
-        // In the future, more options can be provided here
-        const saveOpts = {
-          images: svgEditor.configObj.pref('img_save'),
-          round_digits: 2
-        }
-        // remove the selected outline before serializing
-        svgCanvas.clearSelection()
-        // Update save options if provided
-        if (saveOpts) {
-          const saveOptions = svgCanvas.mergeDeep(svgCanvas.getSvgOption(), saveOpts)
-          for (const [key, value] of Object.entries(saveOptions)) {
-            svgCanvas.setSvgOption(key, value)
-          }
-        }
-        svgCanvas.setSvgOption('apply', true)
-
-        // no need for doctype, see https://jwatt.org/svg/authoring/#doctype-declaration
-        const svg = '<?xml version="1.0"?>\n' + svgCanvas.svgCanvasToString()
-        const b64Data = svgCanvas.encode64(svg)
-        const blob = b64toBlob(b64Data, 'image/svg+xml')
-        try {
-          if (type === 'save' && handle !== null) {
-            const throwIfExistingHandleNotGood = false
-            handle = await fileSave(blob, {
-              fileName: 'untitled.svg',
-              extensions: ['.svg']
-            }, handle, throwIfExistingHandleNotGood)
-          } else {
-            handle = await fileSave(blob, {
-              fileName: svgEditor.title,
-              extensions: ['.svg']
-            })
-          }
-          // browser-fs-access returns null on Firefox's download fallback (no
-          // File System Access API support); returns a FileSystemFileHandle on
-          // Chromium. Save succeeded either way -- clear the dirty flag first
-          // so a null handle doesn't skip it via TypeError on handle.name.
-          svgEditor.markSaved()
-          if (handle) {
-            svgEditor.topPanel.updateTitle(handle.name)
-            svgCanvas.runExtensions({
-              action: 'onSavedDocument',
-              vars: { name: handle.name, kind: handle.kind }
-            })
-          }
-        } catch (err) {
-          if (err instanceof Error && err.name !== 'AbortError') {
-            return console.error(err)
-          }
-        }
+      // The source dialog holds a text that is not part of the drawing yet.
+      if (isSaving || $id('se-svg-editor-dialog')?.getAttribute('dialog') === 'open') { return }
+      isSaving = true
+      const drawing = drawingCount
+      let target = type === 'save' ? handle : null
+      let saved: FileSystemFileHandle | null
+      let savedCount: number
+      try {
+        const content = getFileContent()
+        savedCount = svgEditor.changeCount
+        // A file that was moved or deleted has to be picked anew.
+        if (target && !await target.getFile().then(() => true, () => false)) { target = null }
+        saved = await fileSave(content, {
+          fileName: svgEditor.title,
+          extensions: ['.svg']
+        }, target, false, (picked) => { target = picked })
+      } catch (err) {
+        // Without a target the user closed the picker. With one, the browser refused to write the file.
+        if (!target && isAbort(err)) { return }
+        console.error(err)
+        seAlert(svgEditor.i18next.t('opensave.save_failed', { name: target?.name ?? svgEditor.title }))
+        return
+      } finally {
+        isSaving = false
       }
+      if (drawing !== drawingCount) { return }
+      // browser-fs-access returns null on Firefox's download fallback (no
+      // File System Access API support); returns a FileSystemFileHandle on
+      // Chromium. Save succeeded either way.
+      handle = saved
+      // An edit made while the file was being written is not in it.
+      if (svgEditor.changeCount === savedCount) { svgEditor.markSaved() }
+      if (handle) {
+        svgEditor.topPanel.updateTitle(handle.name)
+        svgCanvas.runExtensions({
+          action: 'onSavedDocument',
+          vars: { name: handle.name, kind: handle.kind }
+        })
+      }
+    }
+
+    const saveOnKey = (e: KeyboardEvent): void => {
+      if (!isSaveKey(e)) { return }
+      // The browser would offer to save the web page, which looks like the drawing being saved.
+      e.preventDefault()
+      if (e.repeat || isDialogOpen()) { return }
+      const field = getFocusedField()
+      // Most fields apply what was typed when they lose the focus.
+      field?.blur()
+      svgCanvas.finishDrag()
+      const selected = svgCanvas.getSelectedElements().filter((el) => el !== null)
+      void clickSave('save')
+      if (!field) { return }
+      // Saving clears the selection, and the field goes with it. Without the field, the next letters
+      // typed would be taken for shortcuts.
+      svgCanvas.selectOnly(selected, svgCanvas.getMode() !== 'textedit')
+      field.focus()
     }
 
     return {
       name: svgEditor.i18next.t(`${name}:name`),
+      // Also for a drawing that a script loads: Save must not write it into the file opened before.
+      documentLoaded: forgetFile,
       // The callback should be used to load the DOM with the appropriate UI items
       callback () {
         const buttonTemplate = `
@@ -269,6 +338,11 @@ export default {
         $click($id('tool_open')!, () => { void clickOpen() })
         $click($id('tool_save')!, () => { void clickSave('save') })
         $click($id('tool_save_as')!, () => { void clickSave('saveas') })
+        // In the capture phase, so that no field or dialog can keep the key to itself.
+        window.addEventListener('keydown', saveOnKey, true)
+        // The canvas keeps a press from moving the focus. In a page that embeds the editor, every key
+        // would go on to that page, and Ctrl+S would save that page.
+        window.addEventListener('mousedown', () => { if (!document.hasFocus()) { window.focus() } }, true)
         // tool_import pressed with shiftKey will not scale the SVG
         $click($id('tool_import')!, (ev: Event) => { imgImport.shiftKey = (ev as MouseEvent).shiftKey; imgImport.click() })
       }

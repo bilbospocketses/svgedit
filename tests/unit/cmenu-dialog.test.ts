@@ -43,12 +43,51 @@ describe('se-cmenu_canvas-dialog #3 ARIA menu', () => {
     expect(fired).toBe(false)
   })
 
+  it.each(['click', 'Enter', ' '])('closes after each of its entries, by "%s", and that acts once', async (way) => {
+    const el = await mount()
+    let count = 0
+    el.addEventListener('change', () => { count++ })
+    for (const entry of el.shadowRoot.querySelectorAll<HTMLAnchorElement>('a[role="menuitem"]')) {
+      el.menuOpen = true
+      await el.updateComplete
+      entry.focus()
+      count = 0
+      if (way === 'click') entry.click()
+      else entry.dispatchEvent(new KeyboardEvent('keydown', { key: way, bubbles: true, cancelable: true }))
+      expect([entry.id, el.menuOpen, count]).toEqual([entry.id, false, 1])
+    }
+  })
+
+  it('stays open after a press on an entry that is off', async () => {
+    const el = await mount()
+    el.setAttribute('disablemenuitems', '#cut')
+    el.menuOpen = true
+    await el.updateComplete
+    el.shadowRoot.querySelector<HTMLAnchorElement>('#se-cut')!.click()
+    expect(el.menuOpen).toBe(true)
+  })
+
   it('Escape on the menu closes it', async () => {
     const el = await mount()
     el.menuOpen = true
     await el.updateComplete
     el.shadowRoot.querySelector('ul')?.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
     expect(el.menuOpen).toBe(false)
+  })
+
+  // The path that is being drawn leaves a used key alone. A menu that has just closed still has the focus for a
+  // moment, and the key is not for it then.
+  it('Escape is used by the open menu, and not by the closed one', async () => {
+    const el = await mount()
+    el.menuOpen = true
+    await el.updateComplete
+    const press = () => {
+      const key = new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true })
+      el.shadowRoot.querySelector('ul')?.dispatchEvent(key)
+      return key.defaultPrevented
+    }
+    expect(press(), 'open').toBe(true)
+    expect(press(), 'closed').toBe(false)
   })
 })
 
