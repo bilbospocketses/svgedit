@@ -1166,6 +1166,12 @@ class SvgCanvas implements ISvgCanvas {
   setMode (name: string): void {
     // The editor sets the mode that is on already whenever a press selects a shape.
     if (name !== this.currentMode) { this.finishDrag() }
+    // What the pen has drawn stays, as a step.
+    if (this.drawnPath) {
+      this.pathActions.end()
+      // With nothing selected, the editor takes a shape that has changed for the selected one.
+      if (!this.selectedElements[0]) { this.clearSelection() }
+    }
     this.pathActions.clear(true)
     this.pathActions.leaveSubPath()
     this.textActions.clear()

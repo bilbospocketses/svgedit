@@ -79,6 +79,21 @@ describe('resolveWebPort', () => {
     }
   })
 
+  it('looks no further than the last port there is', async () => {
+    const root = makeTmpRoot()
+    // Another program can have it already, and then it is as busy as this row needs it.
+    const blocker = await listenOn(65535, '127.0.0.1').catch((err: NodeJS.ErrnoException) => {
+      if (err.code !== 'EADDRINUSE') throw err
+    })
+    try {
+      fs.writeFileSync(path.join(root, 'config.json'), JSON.stringify({ webPort: 65535 }), 'utf8')
+      await expect(resolveWebPort({}, root)).rejects.toThrow('No free port available in range 65535..65535')
+      expect(readConfig(root).webPort).toBe(65535)
+    } finally {
+      if (blocker) await closeServer(blocker)
+    }
+  })
+
   // Windows gives 127.0.0.1 and "every address" the same port at once, so only a test of the
   // address the server binds tells whether it can listen. Another loopback address shows it here.
   // The system gives out ports for each address by itself, so another program can have the same

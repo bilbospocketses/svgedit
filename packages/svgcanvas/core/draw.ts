@@ -890,10 +890,13 @@ export const setCurrentLayerPosition = (newPos: number): boolean => {
  * @returns true if the layer's visibility was set, false otherwise
  */
 export const setLayerVisibility = (layerName: string, bVisible: boolean): boolean => {
-  finishInGroup()
   const { ChangeElementCommand } = svgCanvas.history
   const drawing = svgCanvas.getCurrentDrawing()
   const layerGroup = drawing.getLayerByName(layerName)
+  // What the pen has drawn in this layer, or in the group that is left now, stays, as a step of its own.
+  const drawnPath = svgCanvas.getDrawnPath()
+  if (drawnPath && (layerGroup?.contains(drawnPath) || svgCanvas.getCurrentGroup())) { svgCanvas.pathActions.end() }
+  finishInGroup()
   if (!layerGroup) {
     warn('setLayerVisibility: layer not found', layerName, 'draw')
     return false
@@ -1054,8 +1057,11 @@ export const withoutDisabling = <T>(run: () => T): T => {
  */
 export const leaveContext = (): void => {
   if (opening) {
-    // A drag that still runs is an edit.
+    // A drag that still runs is an edit. So is a new shape that still fades in, and a path that is being drawn:
+    // as a step each keeps what opening the group has done, and stays where it is seen.
     svgCanvas.finishDrag()
+    svgCanvas.finishNewElements()
+    if (svgCanvas.getDrawnPath()) { svgCanvas.pathActions.end() }
     takeOpening()?.unapply(null)
   }
   if (disabledElems.length) {

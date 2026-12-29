@@ -48,6 +48,26 @@ describe('se-cmenu-layers #137 workarea listener lifecycle', () => {
     expect(el.menuOpen).toBe(false)
   })
 
+  it('takes Escape while it is open, and leaves it to the others once it is closed or removed', async () => {
+    const { el, layer } = await mountForLayer()
+    const heard: string[] = []
+    const hear = (e: KeyboardEvent) => { heard.push(e.key) }
+    document.addEventListener('keydown', hear)
+    const press = (key: string) => {
+      heard.length = 0
+      layer.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true }))
+      return [...heard]
+    }
+    el.menuOpen = true
+    expect(press('Enter')).toEqual(['Enter'])
+    expect([press('Escape'), el.menuOpen]).toEqual([[], false])
+    expect(press('Escape')).toEqual(['Escape'])
+    el.menuOpen = true
+    el.remove()
+    expect(press('Escape')).toEqual(['Escape'])
+    document.removeEventListener('keydown', hear)
+  })
+
   it('detaches listeners once the dialog is removed', async () => {
     const { el, layer } = await mountForLayer()
     el.remove()

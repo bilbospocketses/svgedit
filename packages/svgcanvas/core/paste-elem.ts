@@ -28,7 +28,15 @@ interface SVGAsJSON {
 }
 
 /**
+ * The tools whose press makes a shape, which is at work until the button comes up. It is known by the newest id
+ * all that time, and a copy would have one that is newer.
+ */
+const MAKES_A_SHAPE = new Set(['rect', 'square', 'fhrect', 'ellipse', 'circle', 'fhellipse', 'line', 'fhpath',
+  'star', 'polygon', 'shapelib', 'text', 'image', 'foreign'])
+
+/**
 * Paste clipboard elements into the SVG canvas, reassigning IDs and repositioning to the target point or last click.
+* Does nothing while a press is making a shape.
 * @function module:svgcanvas.SvgCanvas#pasteElements
 * @param x Expected if type is "point"
 * @param y Expected if type is "point"
@@ -36,6 +44,7 @@ interface SVGAsJSON {
 * @fires module:svgcanvas.SvgCanvas#event:ext_IDsUpdated
 */
 export const pasteElementsMethod = (type?: 'in_place' | 'point', x?: number, y?: number): void => {
+  if (svgCanvas.getStarted() && MAKES_A_SHAPE.has(svgCanvas.getCurrentMode())) return
   const rawClipboard = sessionStorage.getItem(svgCanvas.getClipboardID())
   let clipb: SVGAsJSON[]
   try {

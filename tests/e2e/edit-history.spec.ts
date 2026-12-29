@@ -1,6 +1,7 @@
 import { test, expect } from './fixtures.js'
+import { pull } from './draw-helpers.js'
 import { drawing, openFile, saveFile, startEditor } from './file-helpers.js'
-import { drawnColor } from './helpers.js'
+import { drawnColor, waitForExtensions } from './helpers.js'
 import { drag, pullGrip, redo, select, undo } from './outlines.js'
 import type { Page } from '@playwright/test'
 
@@ -255,3 +256,17 @@ for (const [name, gradient] of Object.entries({
     await expectSteps(page, states, look, () => save(page))
   })
 }
+
+test('Undo and Redo work when the address asks for fewer than 0 steps', async ({ page }) => {
+  await page.goto('/index.html?maxUndoHistory=-1')
+  await waitForExtensions(page)
+  await page.locator('#tools_rect').click()
+  await pull(page, [[200, 120], [320, 220]])
+  const shape = page.locator('#svgcontent rect')
+  await expect(shape).toHaveCount(1)
+  await expect(page.locator('#tool_undo')).toHaveJSProperty('disabled', false)
+  await page.locator('#tool_undo').click()
+  await expect(shape).toHaveCount(0)
+  await page.locator('#tool_redo').click()
+  await expect(shape).toHaveCount(1)
+})

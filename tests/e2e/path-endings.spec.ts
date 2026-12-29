@@ -1,7 +1,7 @@
 import { test, expect } from './fixtures.js'
 import { setSnapping } from './box-helpers.js'
 import { clickOn, openDrawing, type Place } from './draw-helpers.js'
-import { drawing, importCircle, startEditor } from './file-helpers.js'
+import { clickMenu, drawing, importCircle, saveFile, startEditor } from './file-helpers.js'
 import type { Page } from '@playwright/test'
 
 // Each way to end a path, or a part of one, is one undo step, and the drawing counts as changed. "Add sub-path"
@@ -81,8 +81,7 @@ test.beforeEach(async ({ page, baseURL }) => {
   await startEditor(page, 'without file handles', baseURL!)
   await setSnapping(page, false)
   errors.length = 0
-  // Each import tells of three errors of the note that it is loading.
-  page.on('pageerror', ({ message, stack }) => { if (!stack?.includes('/ext-opensave.js')) errors.push(message) })
+  page.on('pageerror', ({ message }) => { errors.push(message) })
 })
 
 test('Enter ends a path that is being drawn with one step, as strong as any other shape', async ({ page }) => {
@@ -96,6 +95,72 @@ test('Enter ends a path that is being drawn with one step, as strong as any othe
   expect(parts(after, 'svg_1')).toEqual(['open'])
   expect(after).not.toContain('opacity="0.5"')
 })
+
+/** What ends a path in the middle of drawing it, and the tool that is on then. Saving gives the text of the file. */
+const STOPS: Record<string, { stop: (page: Page) => Promise<string | void>, tool: string }> = {
+  'the select tool': { stop: page => page.locator('#tool_select').click(), tool: 'select' },
+  'the line tool': { stop: page => page.locator('#tool_line').click(), tool: 'line' },
+  'the path tool once more': { stop: page => page.locator('#tool_path').click(), tool: 'path' },
+  'Ctrl+S': { stop: async page => (await saveFile(page, 'without file handles', '', () => page.keyboard.press('Control+s'))).text, tool: 'path' },
+  'Save in the menu': { stop: async page => (await saveFile(page, 'without file handles', '', () => clickMenu(page, 'tool_save'))).text, tool: 'path' }
+}
+for (const [name, { stop, tool }] of Object.entries(STOPS)) {
+  /** Undo takes back the one step that there is, and Redo brings it back exactly. The file has it when it was saved. */
+  const expectStep = async (page: Page, before: string, text: string | void) => {
+    expect(await history(page), 'to undo and to redo').toEqual([1, 0])
+    expect(await drawn(page), 'what shows of it').toMatchObject({ isDrawing: false, half: [] })
+    const after = await saved(page)
+    if (text) expect(text, 'the file').toContain(after.slice(after.indexOf('<g class="layer">')))
+    expect(await page.evaluate(() => window.svgEditor.showSaveWarning), 'counts as changed').toBe(!text)
+    for (let i = 0; i < 2; i++) {
+      await press(page, 'undo')
+      expect(await saved(page), 'Undo').toBe(before)
+      await press(page, 'redo')
+      expect(await saved(page), 'Redo').toBe(after)
+    }
+    expect(errors).toEqual([])
+    return after
+  }
+
+  test(`${name} ends a path that is being drawn with one step, and its points stay`, async ({ page }) => {
+    const before = await start(page)
+    await page.locator('#tool_path').click()
+    await clicks(page, [FIRST, SECOND, THIRD])
+    const text = await stop(page)
+    expect(await mode(page), 'the tool').toBe(tool)
+    const after = await expectStep(page, before, text)
+    expect(after.match(/<path /g), 'the paths in the file').toHaveLength(2)
+    expect(parts(after, 'svg_1')).toEqual(['open'])
+    expect(after).not.toContain('opacity="0.5"')
+    // What is drawn next is a path of its own.
+    await page.locator('#tool_path').click()
+    await clicks(page, [[430, 330], [480, 330], [480, 380], [430, 330]])
+    await isStepThere(page, 2)
+    expect((await saved(page)).match(/<path /g), 'the paths in the file').toHaveLength(3)
+  })
+
+  test(`${name} takes away a single point of a path, without a step`, async ({ page }) => {
+    const before = await start(page)
+    await page.locator('#tool_path').click()
+    await clickOn(page, FIRST)
+    await stop(page)
+    expect(await drawn(page), 'what shows of it').toMatchObject({ isDrawing: false, half: [] })
+    expect(await saved(page)).toBe(before)
+    expect(await history(page)).toEqual([0, 0])
+    expect(errors).toEqual([])
+  })
+
+  test(`${name} ends a sub-path that is being drawn with one step, as a part of its path`, async ({ page }) => {
+    const before = await start(page)
+    await openPoints(page)
+    await page.locator('#tool_add_subpath').click()
+    await clicks(page, [FIRST, SECOND, THIRD])
+    const text = await stop(page)
+    const after = await expectStep(page, before, text)
+    expect(after.match(/<path /g), 'the paths in the file').toHaveLength(1)
+    expect(parts(after)).toEqual(['closed', 'open'])
+  })
+}
 
 for (const transform of ['', 'rotate(30 100 85)', 'translate(15 20) rotate(30 100 85)']) {
   const path = `a path${transform && ` with ${transform}`}`
@@ -371,19 +436,38 @@ for (const [what, begin] of Object.entries(BEGIN)) {
     })
 
     for (const tool of ['tool_select', 'tool_line']) {
-      test(`${name} while ${what} is drawn, then ${tool}: it stays, and the path goes`, async ({ page }) => {
+      test(`${name} while ${what} is drawn, then ${tool}: both stay`, async ({ page }) => {
         const before = await startIt(page)
         await page.locator(`#${tool}`).click()
-        expect(await drawn(page)).toEqual({ isDrawing: false, half: [], shapes: [1, ...shapes] })
-        expect(await history(page)).toEqual([1, 0])
-        await expectAllBack(page, before, 1)
+        expect(await drawn(page)).toEqual({ isDrawing: false, half: [], shapes: [isPart ? 1 : 2, ...shapes] })
+        expect(await history(page)).toEqual([2, 0])
+        await expectAllBack(page, before, 2)
       })
     }
   }
 }
 
+for (const name of ['the select tool', 'the line tool', 'the path tool once more']) {
+  test(`${name} ends a path that is being drawn, and nothing is selected then: Ctrl+C keeps what was copied before`, async ({ page }) => {
+    await start(page, '', PATH, undefined, RECT)
+    await clickOn(page, [90, 180])
+    await page.keyboard.press('Control+c')
+    // A shape that is selected stays so while the pen draws.
+    await clickOn(page, [250, 400])
+    await page.locator('#tool_path').click()
+    await clicks(page, [FIRST, SECOND, THIRD])
+    await STOPS[name]!.stop(page)
+    expect(await history(page), 'the path is a step').toEqual([1, 0])
+    expect.soft(await page.locator('.selected_panel, .xy_panel').filter({ visible: true }).count(), 'the panels for a selected shape').toBe(0)
+    await page.keyboard.press('Control+c')
+    await page.keyboard.press('Control+v')
+    expect((await drawn(page)).shapes, 'two paths, and the rectangle twice').toEqual([2, 2, 0])
+    expect(errors).toEqual([])
+  })
+}
+
 for (const [name, end, steps] of [
-  ['the select tool', (page: Page) => page.locator('#tool_select').click(), 1],
+  ['the select tool', (page: Page) => page.locator('#tool_select').click(), 2],
   ['its first point', (page: Page) => clickOn(page, FIRST), 2],
   ['nothing', async () => {}, 1]
 ] as const) {
@@ -403,6 +487,40 @@ for (const [name, end, steps] of [
     expect(await drawn(page)).toEqual({ isDrawing: false, half: [], shapes: [1, 1, 0] })
     expect(await saved(page), 'Undo').toBe(before)
     expect((await history(page))[0]).toBe(0)
+    expect(errors).toEqual([])
+  })
+}
+
+for (const [what, begin, points, paths] of [
+  ['a path', (page: Page) => page.locator('#tool_path').click(), [FIRST, SECOND, THIRD], [2, 'svg_1', ['open']]],
+  ['a sub-path', BEGIN['a sub-path']!, [FIRST, SECOND, THIRD], [1, 'p', ['closed', 'open']]],
+  ['a single point', (page: Page) => page.locator('#tool_path').click(), [FIRST], undefined]
+] as const) {
+  test(`the layer is hidden while ${what} is drawn in it: ${paths ? 'it stays, as a step before that of the layer' : 'the point goes, without a step'}`, async ({ page }) => {
+    await page.locator('div#sidepanel_handle').first().click()
+    await expect(page.locator('#layer_new')).toBeVisible()
+    const before = await start(page, '', PATH, undefined, LOWER)
+    await page.evaluate(() => { window.svgEditor.layersPanel.populateLayers() })
+    await begin(page)
+    await clicks(page, [...points])
+    const eye = rowOf(page, 'Upper').locator('td.layervis')
+    await eye.click()
+    await expect(eye).toHaveClass(/layerinvis/)
+    expect(await drawn(page)).toMatchObject({ isDrawing: false, half: [] })
+    const steps = paths ? 2 : 1
+    expect(await history(page), 'to undo and to redo').toEqual([steps, 0])
+    const hidden = await saved(page)
+    if (paths) {
+      expect(hidden.match(/<path /g), 'the paths in the file').toHaveLength(paths[0])
+      expect(parts(hidden, paths[1])).toEqual(paths[2])
+    }
+    await press(page, 'undo')
+    expect(await page.locator('#p').isVisible(), 'the first Undo shows the layer again').toBe(true)
+    expect((await saved(page)).match(/<path /g), 'with the path in it').toHaveLength(paths?.[0] ?? 1)
+    if (paths) await press(page, 'undo')
+    expect(await saved(page), 'all undone').toBe(before)
+    for (let i = 0; i < steps; i++) await press(page, 'redo')
+    expect(await saved(page), 'all done again').toBe(hidden)
     expect(errors).toEqual([])
   })
 }

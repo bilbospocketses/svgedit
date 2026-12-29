@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto'
 import * as fs from 'node:fs'
 import * as path from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { isPort } from './PortPicker.js'
 
 export interface FlatConfig {
   webPort?: number
@@ -56,8 +57,9 @@ export function readConfig (dataRoot: string = resolveDataRoot()): FlatConfig {
   }
   if (!('webPort' in parsed)) return {}
   const wp = parsed.webPort
-  if (typeof wp === 'number' && Number.isInteger(wp)) return { webPort: wp }
-  logUnreadable(file, 'its webPort is not a whole number')
+  const isWhole = typeof wp === 'number' && Number.isInteger(wp)
+  if (isWhole && isPort(wp)) return { webPort: wp }
+  logUnreadable(file, isWhole ? 'its webPort is not between 1 and 65535' : 'its webPort is not a whole number')
   return {}
 }
 

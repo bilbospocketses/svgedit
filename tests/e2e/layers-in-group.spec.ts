@@ -198,6 +198,51 @@ test.describe('Changing the layers from inside a group', () => {
     expect(await saved(page)).toBe(before)
   })
 
+  for (const [what, source, layer] of [
+    ['its layer is hidden', drawing(), 'Upper'],
+    ['another layer is hidden', drawing(), 'Lower'],
+    ['another layer is shown again', drawing().replace('class="layer"', 'class="layer" display="none"'), 'Lower']
+  ] as const) {
+    test(`a path that is not finished stays in the group when ${what}, as a step`, async ({ page }) => {
+      const { before, steps } = await start(page, source)
+      await page.locator('#tool_path').click()
+      for (const point of [[60, 300], [160, 320], [120, 380]] as Point[]) await page.mouse.click(...await toScreen(page, point))
+      await rowOf(page, layer).locator('td.layervis').click()
+      expect(await page.locator('#g path').count(), 'in the group').toBe(1)
+      expect(await undoSize(page), 'undo steps').toBe(steps + 2)
+      expect(await openGroup(page)).toBeUndefined()
+      const after = await saved(page)
+      expect(after.match(/<path /g), 'in the file').toHaveLength(1)
+      await undo(page)
+      expect((await saved(page)).match(/<path /g), 'the first Undo is that of the layer').toHaveLength(1)
+      await undo(page)
+      expect(await saved(page), 'undo').toBe(before)
+      await redo(page, 2)
+      expect(await saved(page), 'redo').toBe(after)
+    })
+  }
+
+  test('a path that is drawn in no group goes on when another layer is hidden and shown again', async ({ page }) => {
+    await setSvgSource(page, drawing())
+    await page.waitForFunction(() => document.getElementById('g'))
+    const steps = await undoSize(page)
+    await page.locator('#tool_path').click()
+    const [first, second, third] = [await toScreen(page, [60, 300]), await toScreen(page, [160, 320]), await toScreen(page, [120, 380])]
+    await page.mouse.click(...first)
+    await page.mouse.click(...second)
+    const eye = rowOf(page, 'Lower').locator('td.layervis')
+    await eye.click()
+    await expect(eye).toHaveClass(/layerinvis/)
+    await page.mouse.click(...third)
+    await eye.click()
+    await expect(eye).not.toHaveClass(/layerinvis/)
+    expect(await undoSize(page), 'two steps of the layer').toBe(steps + 2)
+    await page.mouse.click(...first)
+    await expect.poll(() => undoSize(page), { message: 'HUNG: the path never became a step', timeout: 120_000 }).toBe(steps + 3)
+    const d = (await page.locator('#svgcontent path').getAttribute('d'))!
+    expect(d.match(/[a-z]/gi)!.join('').toUpperCase(), 'three points, and closed').toMatch(/^MLLL?Z$/)
+  })
+
   test('letters typed into a text stay when the layer is deleted and comes back', async ({ page }) => {
     const { before, steps } = await start(page, drawing(TEXT))
     await page.evaluate(() => {

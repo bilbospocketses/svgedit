@@ -23,6 +23,7 @@ import { setDialogVisibility } from './dialogs/setDialogVisibility.js'
 import { applyInitialTheme } from './styles/theme.js'
 import { registerForeignHtml } from './foreignHtml.js'
 import { moveSelectedToLayerWithConfirm } from './layerMove.js'
+import { getFocusedField } from './common/focused-field.js'
 
 const { $id, $click, convertUnit } = SvgCanvas
 
@@ -293,6 +294,9 @@ export async function initEditor (editor: Editor): Promise<void> {
   editor.workarea.addEventListener('mousedown', () => {
     editor.topPanel.leaveFields()
     editor.bottomPanel.leaveFields()
+    // Enter and Escape are for the path now. With another tool the keyboard stays in the field: what is typed
+    // after a drag, or in the middle of it, is for that field.
+    if (editor.svgCanvas.getMode() === 'path') { getFocusedField()?.blur() }
   }, true)
 
   // The keyboard stays in the field during that drag. A key typed there ends the drag first, before the
@@ -447,12 +451,10 @@ export async function initEditor (editor: Editor): Promise<void> {
 
   $id('se-svg-editor-dialog')?.addEventListener('change', (e: Event) => {
     const detail = typedDetail<SeSvgSourceDetail>(e)
-    if (detail && 'copy' in detail && detail.copy === 'click') {
+    if (detail && (('copy' in detail && detail.copy === 'click') || ('dialog' in detail && detail.dialog === 'closed'))) {
       void editor.cancelOverlays(e as CustomEvent)
     } else if (detail && 'dialog' in detail && detail.dialog === 'dynamic') {
-      editor.toggleDynamicOutput(e)
-    } else if (detail && 'dialog' in detail && detail.dialog === 'closed') {
-      editor.hideSourceEditor()
+      void editor.toggleDynamicOutput(e)
     } else {
       void editor.saveSourceEditor(e as CustomEvent)
     }

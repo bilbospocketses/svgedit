@@ -22,7 +22,7 @@ import type { PathSeg, Segment } from './path-method.js'
 import { Path, toPathSeg, SEG_TYPE } from './path-method.js'
 import { getPathData, getPathDataReadonly, setPathData } from './path-data.js'
 import type { SVGPathDataCommand } from './path-data.js'
-import { isDialogOpen } from '../common/util.js'
+import { hasWindowKeys, isDialogOpen } from '../common/util.js'
 
 import type { ISvgCanvas } from './svgcanvas-types.js'
 
@@ -39,9 +39,12 @@ export const init = (canvas: ISvgCanvas): void => {
     if (svgCanvas.getCurrentMode() !== 'path') return
     if (!svgCanvas.getDrawnPath()) return
     if (e.key !== 'Enter' && e.key !== 'Escape') return
-    const t = e.target as HTMLElement | null
+    // `e.target` of a key in a shadow tree is only the element that holds the tree.
+    const t = e.composedPath()[0] as HTMLElement | undefined
     if (t && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || t.isContentEditable)) return
-    if (isDialogOpen()) return
+    // Something else has used the key, such as an open menu.
+    if (e.defaultPrevented) return
+    if (isDialogOpen() || hasWindowKeys()) return
     e.preventDefault()
     if (e.key === 'Enter') pathActionsMethod.finishPath()
     else pathActionsMethod.cancelPath()
@@ -341,7 +344,10 @@ const pathDSegment = (letter: string, points: number[][], morePoints?: number[],
 class PathActions {
   #subpath = false
   #newPoint: [number, number] | null = null
+  /** The control point pulled out of the first point, in the drawing. */
   #firstCtrl: [number, number] | null = null
+  /** The zoom that the marks and lines of the pen are drawn for. */
+  #aidsZoom = 1
   #currentPath: Element | false | null = false
   #hasMoved = false
   /** The new path that a press has just closed. Its release finishes it. */
@@ -639,7 +645,7 @@ class PathActions {
         })
 
         if (index === 0) {
-          this.#firstCtrl = [mouseX, mouseY]
+          this.#firstCtrl = [curX, curY]
         } else {
           const last = drawnMoveData[index - 1] ? toPathSeg(drawnMoveData[index - 1]!) : null
           let lastX = last?.x ?? 0
@@ -649,8 +655,7 @@ class PathActions {
             lastX += (lastX - (last?.x2 ?? 0))
             lastY += (lastY - (last?.y2 ?? 0))
           } else if (this.#firstCtrl) {
-            lastX = this.#firstCtrl[0] / zoom
-            lastY = this.#firstCtrl[1] / zoom
+            [lastX, lastY] = this.#firstCtrl
           }
           svgCanvas.replacePathSeg(6, index, [ptX, ptY, lastX, lastY, altX, altY], drawnPath)
         }
@@ -668,7 +673,7 @@ class PathActions {
               stretchy
             )
           } else if (this.#firstCtrl) {
-            svgCanvas.replacePathSeg(6, 1, [mouseX, mouseY, this.#firstCtrl[0], this.#firstCtrl[1], mouseX, mouseY], stretchy)
+            svgCanvas.replacePathSeg(6, 1, [mouseX, mouseY, this.#firstCtrl[0] * zoom, this.#firstCtrl[1] * zoom, mouseX, mouseY], stretchy)
           } else {
             svgCanvas.replacePathSeg(4, 1, [mouseX, mouseY], stretchy)
           }
@@ -972,6 +977,26 @@ class PathActions {
 
     svgCanvas.reorientGrads(pth, m)
     return undefined
+  }
+
+  /** Brings the marks and lines of the pen to the zoom of now. They lie over the drawing, which zooms by itself. */
+  zoomAids (): void {
+    const zoom = svgCanvas.getZoom()
+    const factor = zoom / this.#aidsZoom
+    this.#aidsZoom = zoom
+    if (factor === 1 || svgCanvas.getCurrentMode() !== 'path') { return }
+    for (const aid of getElement('pathpointgrip_container')?.children ?? []) {
+      for (const name of ['cx', 'cy', 'x1', 'y1', 'x2', 'y2']) {
+        if (aid.hasAttribute(name)) { aid.setAttribute(name, String(Number(aid.getAttribute(name)) * factor)) }
+      }
+    }
+    const stretchy = getElement('path_stretch_line') as SVGPathElement | null
+    if (stretchy) {
+      setPathData(stretchy, getPathData(stretchy).map(({ type, values }) => ({ type, values: values.map(value => value * factor) })))
+    }
+    // With Shift, the line to the mouse is turned around the place of the last press.
+    svgCanvas.setStartX(svgCanvas.getStartX()! * factor)
+    svgCanvas.setStartY(svgCanvas.getStartY()! * factor)
   }
 
   zoomChange (): void {

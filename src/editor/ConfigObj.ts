@@ -21,7 +21,7 @@ interface Prefs {
   [key: string]: unknown
 }
 
-/** Configuration that cannot be changed in the UI. */
+/** Configuration that cannot be changed in the UI, except for `ConfigObj.windowSettings`. */
 interface Config {
   canvasName: string
   canvas_expansion: number
@@ -51,9 +51,6 @@ interface Config {
   noStorageOnLoad: boolean
   forceStorage: boolean
   emptyStorageOnDecline: boolean
-  avoidClientSide: boolean
-  avoidClientSideDownload: boolean
-  avoidClientSideOpen: boolean
   layerView: boolean
   maxUndoHistory: number
   extensions: string[]
@@ -88,8 +85,12 @@ export default class ConfigObj {
   editor: EditorInstance
   /** Whether preferences dialog is open. */
   preferences = false
+  /** The configuration that the preferences window changes too. What a person chose there is stored as a preference. */
+  readonly windowSettings = ['gridSnapping', 'snappingStep', 'gridColor', 'showRulers', 'baseUnit']
   /** Whether the host's page has set `extPath`, by `setConfig`. */
   #extPathFromHost = false
+  /** The configuration that the host's page or the address has set. */
+  #given = new Set<string>()
 
   constructor (editor: EditorInstance) {
     /**
@@ -143,9 +144,6 @@ export default class ConfigObj {
       * @property {boolean} [forceStorage=false] Some interaction with `ext-storage.js`; strongly discouraged from modification as it bypasses user privacy by preventing them
       *   from choosing whether to keep local storage or not (and may be required by law in some regions); disallowed in URL setting.
       * @property {boolean} [emptyStorageOnDecline=false] Used by `ext-storage.js`; empty any prior storage if the user declines to store
-      * @property {boolean} [avoidClientSide=false] DEPRECATED (use `avoidClientSideDownload` instead); Used by `ext-server_opensave.js`; set to `true` if you wish to always save to server and not only as fallback when client support is lacking
-      * @property {boolean} [avoidClientSideDownload=false] Used by `ext-server_opensave.js`; set to `true` if you wish to always save to server and not only as fallback when client support is lacking
-      * @property {boolean} [avoidClientSideOpen=false] Used by `ext-server_opensave.js`; set to `true` if you wish to always open from the server and not only as fallback when FileReader client support is lacking
       * @property {string[]} [extensions=[]] Extensions to load on startup. Use an array in `setConfig` and comma separated file names in the URL.Extension names must begin with "ext-".
       *   Note that as of version 2.7, paths containing "/", "\", or ":", are disallowed for security reasons.
       *   Although previous versions of this list would entirely override the default list, as of version 2.7, the defaults will always be added to this explicit list unless the configuration `noDefaultExtensions` is included.
@@ -242,10 +240,6 @@ export default class ConfigObj {
       noStorageOnLoad: false, // Some interaction with ext-storage.js; prevent even the loading of previously saved local storage
       forceStorage: false, // Some interaction with ext-storage.js; strongly discouraged from modification as it bypasses user privacy by preventing them from choosing whether to keep local storage or not
       emptyStorageOnDecline: false, // Used by ext-storage.js; empty any prior storage if the user declines to store
-      // EXTENSION (CLIENT VS. SERVER SAVING/OPENING)
-      avoidClientSide: false, // Deprecated in favor of `avoidClientSideDownload`
-      avoidClientSideDownload: false,
-      avoidClientSideOpen: false,
       layerView: false,
       maxUndoHistory: 100
     }
@@ -253,7 +247,7 @@ export default class ConfigObj {
     this.curPrefs = {}
     // Note: The difference between Prefs and Config is that Prefs
     //   can be changed in the UI and are stored in the browser,
-    //   while config cannot
+    //   while config cannot, except for `windowSettings`
     this.urldata = {}
     /**
       * @name module:SVGEditor~defaultExtensions
@@ -309,6 +303,7 @@ export default class ConfigObj {
    * Sets up current config based on defaults.
    */
   setupCurConfig () {
+    this.#given = new Set(Object.keys(this.curConfig))
     const curConfig = { ...this.defaultConfig, ...this.curConfig } // Now safe to merge with priority for curConfig in the event any are already set
 
     // Now deal with extensions and other array config
@@ -364,12 +359,16 @@ export default class ConfigObj {
         .forEach((hostOnly) => { delete this.urldata[hostOnly] })
 
       // The URL gives text, and the text 'false' would count as yes
-      if (this.urldata.noDefaultExtensions === 'false') { this.urldata.noDefaultExtensions = false }
+      Object.entries({ ...this.defaultPrefs, ...this.defaultConfig }).forEach(([key, usual]) => {
+        if (typeof usual === 'boolean' && this.urldata[key] === 'false') { this.urldata[key] = false }
+      })
 
       // Note: `source` and `url` (as with `storagePrompt` later) are not
       //  set on config but are used below
       this.#setConfig(this.urldata, { overwrite: false }, false)
       this.setupCurConfig()
+      // Also for a drawing from the URL: leaving the page stores all preferences, so one that was not read would be lost
+      this.loadContentAndPrefs()
 
       if (!this.curConfig.preventURLContentLoading) {
         let source = this.urldata.source as string | undefined
@@ -385,15 +384,9 @@ export default class ConfigObj {
           } else {
             void this.editor.loadFromString(source)
           }
-          return
-        }
-        if (this.urldata.url) {
+        } else if (this.urldata.url) {
           void this.editor.loadFromURL(this.urldata.url)
-          return
         }
-      }
-      if (!this.urldata.noStorageOnLoad || this.curConfig.forceStorage) {
-        this.loadContentAndPrefs()
       }
     } else {
       this.setupCurConfig()
@@ -402,10 +395,9 @@ export default class ConfigObj {
   }
 
   /**
-    * Where permitted, sets canvas and/or `configObj.defaultPrefs` based on previous
-    *  storage. This will override URL settings (for security reasons) but
-    *  not `svgedit-config-iife.js` configuration (unless initial user
-    *  overriding is explicitly permitted there via `allowInitialUserOverride`).
+    * Where permitted, reads the stored preferences into `configObj.defaultPrefs`, and the stored
+    *  `windowSettings` into `curConfig`. What the host's page or the URL has set wins over a stored
+    *  value, but for what the host's page has set with `allowInitialUserOverride`: there the stored one wins.
     * @function module:SVGEditor.loadContentAndPrefs
     * @todo Split `allowInitialUserOverride` into `allowOverrideByURL` and
     *  `allowOverrideByUserStorage` so `svgedit-config-iife.js` can disallow some
@@ -435,14 +427,13 @@ export default class ConfigObj {
       return raw // string (and any other) default keeps the raw string
     }
 
-    // LOAD PREFS
-    Object.keys(this.defaultPrefs).forEach((key) => {
+    const loadStored = (settings: Record<string, unknown>, key: string) => {
       const storeKey = 'svg-edit-' + key
       if (this.editor.storage) {
         const val = this.editor.storage.getItem(storeKey)
         if (val) {
           // String() first for FF (.value fails in Webkit), then coerce to the default's type.
-          this.defaultPrefs[key] = coerceToDefaultType(String(val), this.defaultPrefs[key])
+          settings[key] = coerceToDefaultType(String(val), settings[key])
         }
       } else {
         const result = document.cookie.match(
@@ -454,10 +445,14 @@ export default class ConfigObj {
         // the storage path's `if (val)` guard. Previously a missing cookie
         // clobbered the default with '' (#18).
         if (result) {
-          this.defaultPrefs[key] = coerceToDefaultType(decodeURIComponent(result[1] ?? ''), this.defaultPrefs[key])
+          settings[key] = coerceToDefaultType(decodeURIComponent(result[1] ?? ''), settings[key])
         }
       }
-    })
+    }
+
+    // LOAD PREFS
+    Object.keys(this.defaultPrefs).forEach((key) => { loadStored(this.defaultPrefs, key) })
+    this.windowSettings.filter((key) => !this.#given.has(key)).forEach((key) => { loadStored(this.curConfig, key) })
   }
 
   /**

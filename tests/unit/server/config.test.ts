@@ -220,7 +220,10 @@ describe('the log', () => {
     ['a text in quotes', '"secret"', 'it holds no settings'],
     ['null', 'null', 'it holds no settings'],
     ['a port as text', '{"webPort": "8123"}', 'its webPort is not a whole number'],
-    ['a port with a fraction', '{"webPort": 81.5}', 'its webPort is not a whole number']
+    ['a port with a fraction', '{"webPort": 81.5}', 'its webPort is not a whole number'],
+    ['a port above the last one', '{"webPort": 70000}', 'its webPort is not between 1 and 65535'],
+    ['port 0', '{"webPort": 0}', 'its webPort is not between 1 and 65535'],
+    ['a port below 0', '{"webPort": -5}', 'its webPort is not between 1 and 65535']
   ])('names a file with %s, and why, and never what it says', (_, content, reason) => {
     const root = makeTmpRoot()
     fs.writeFileSync(fileIn(root), content, 'utf8')
@@ -241,15 +244,20 @@ describe('the log', () => {
     expect(logOf(root)).toBe('')
   })
 
-  it('names the file once at a start, which goes on with the usual port and saves it', async () => {
+  it.each([
+    ['half of it', '{\n  "webPort": 81', 'it is not whole JSON'],
+    ['a port above the last one', '{"webPort": 70000}', 'its webPort is not between 1 and 65535'],
+    ['port 0', '{"webPort": 0}', 'its webPort is not between 1 and 65535'],
+    ['a port below 0', '{"webPort": -5}', 'its webPort is not between 1 and 65535']
+  ])('names a file with %s once at a start, which goes on with the usual port and saves it', async (_, content, reason) => {
     const root = makeTmpRoot()
-    fs.writeFileSync(fileIn(root), '{\n  "webPort": 81', 'utf8')
+    fs.writeFileSync(fileIn(root), content, 'utf8')
     const log = vi.spyOn(process.stderr, 'write').mockReturnValue(true)
     const port = await resolveWebPort({}, root)
     const lines = log.mock.calls.map(([text]) => String(text))
     log.mockRestore()
     expect(port).toBeGreaterThanOrEqual(DEFAULT_WEB_PORT)
-    expect(lines).toEqual([`svgedit server could not read its settings, ${fileIn(root)}: it is not whole JSON\n`])
+    expect(lines).toEqual([`svgedit server could not read its settings, ${fileIn(root)}: ${reason}\n`])
     expect(readConfig(root)).toEqual({ webPort: port })
   })
 })

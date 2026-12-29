@@ -80,6 +80,13 @@ export class SeExplorerButton extends LitElement {
       -webkit-mask: var(--handle-bg-url) center / contain no-repeat;
       mask: var(--handle-bg-url) center / contain no-repeat;
     }
+    /* Both begin at 30% of the height. A thin bar leaves room for five shapes in a row. */
+    .menu,
+    .image-lib {
+      max-height: 68vh;
+      overflow-y: auto;
+      scrollbar-width: thin;
+    }
     .menu {
       position: fixed;
       margin-left: 34px;
@@ -105,6 +112,10 @@ export class SeExplorerButton extends LitElement {
       background: var(--se-surface);
       margin-bottom: -1px;
       white-space: nowrap;
+    }
+    /* With the margin it would hang over the end of the list, and the list would scroll for that. */
+    .menu-item:last-child {
+      margin-bottom: 0;
     }
     .open-lib {
       display: inline-flex;

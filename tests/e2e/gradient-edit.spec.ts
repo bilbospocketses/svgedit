@@ -59,7 +59,7 @@ test.describe('Editing only one part of a gradient', () => {
   test('a changed angle and ellipticity are applied', async ({ page }) => {
     await openPicker(page, 'radialGradient', RADIAL)
     await setNumber(page, 'Angle', '30')
-    await setNumber(page, 'Ellip', '-20')
+    await setNumber(page, 'Oval', '-20')
     await ok(page)
     const transform = await applied(page, 'gradientTransform')
     expect(transform).toContain('rotate(30')

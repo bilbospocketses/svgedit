@@ -7,6 +7,120 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed (a path drawn in a moved group -- 2026-12-28)
+
+- A path that you draw in a moved group stays where it is when you leave the group. It used to jump
+  by as much as the group had been moved.
+
+### Fixed (what you type in the SVG source -- 2026-12-28)
+
+- Cancel, Escape and "Toggle dynamic size" ask before they throw away what you typed in the SVG
+  source. The text used to be gone at once.
+
+### Fixed (the shapes and the color window in a small window -- 2026-12-28)
+
+- The list of shapes and the list of their categories scroll when the window is too low for them. The
+  last shapes were out of reach, for example on a 1920 x 1080 screen at 150%.
+- The color window with a gradient stays on the screen in a low window, and scrolls. Its tabs used to
+  be above the upper edge.
+
+### Fixed (an export that fails -- 2026-12-28)
+
+- When a drawing cannot be exported, the editor says so. Nothing happened before, for example with a
+  page that is larger than the browser can make a picture of.
+
+### Fixed (an address without a drawing -- 2026-12-28)
+
+- When the address in `?url=` has no file, the editor says so once, with the status, for example 404.
+  It used to load the server's error page as a drawing, and up to three messages came up.
+
+### Fixed (files that cannot be imported -- 2026-12-28)
+
+- Import SVG tells you when a file cannot be imported, and why: it is no image, or it is broken.
+  Nothing happened before, and a broken SVG file moved the shape that you had selected to the middle
+  of the page.
+- The window "Loading image, please wait..." shows while a file is being imported. It never opened.
+
+### Changed (clearer words -- 2026-12-28)
+
+- When the SVG source that you apply has an error in it, the question says so, and its buttons say
+  what they do: "Throw away" and "Keep editing". Escape keeps what you typed.
+- The boxes of a circle and an ellipse are called Center X, Center Y, Radius, Radius X and Radius Y.
+  They were called cx, cy, r, rx and ry.
+- The gradient window says Oval and Opacity in place of Ellip and Opac.
+- The window behind Document Properties in the menu has that name too. It was called Image
+  Properties.
+
+### Fixed (the right-click menus -- 2026-12-28)
+
+- Escape closes the menu of a layer, and does nothing else. The menu used to stay open, and a path
+  that you were drawing was lost.
+- The menu on the drawing closes when you pick one of its entries, with the mouse or with Enter. It
+  used to stay open until you clicked on the drawing.
+
+### Fixed (pasting while you draw a shape -- 2026-12-28)
+
+- Ctrl+V does nothing while you hold the mouse button to draw a shape. The new shape used to stay
+  half transparent, with no undo step, and the pasted one was changed or went away.
+
+### Fixed (the stored preferences after an OK to storing -- 2026-12-28)
+
+- The language, the background, the theme and the way to save pictures that the browser still keeps
+  for you are back at the next start after you press OK in the window that asks about storing. That
+  OK used to put the usual ones over them. What you change in that visit is stored.
+
+### Fixed (numbers with a comma in the fields of a shape, and files from Firefox -- 2026-12-28)
+
+- The number fields of a shape, such as its place, its size and its line width, take a comma: `12,5`
+  is 12.5, typed or pasted. It used to become 125, or 12 in Firefox, and nothing when it was pasted
+  there.
+- A file saved in Firefox has no `stroke="null"` and the like any more. A shape got them when you drew
+  it after you had selected one without a stroke or fill of its own.
+
+### Fixed (zooming, saving and picking a tool while you draw a path -- 2026-12-28)
+
+- Saving, picking another tool or picking the path tool once more ends the path that you are drawing
+  as one step, and it stays, open-ended. A saved file has it. All its points used to be lost. A single
+  point goes, as before.
+- Hiding the layer in which you are drawing a path ends the path in the same way: it stays, as a step
+  before that of the layer. All its points used to be lost. A path that you are drawing in an open
+  group stays too, whichever layer you hide or show.
+- When you zoom while you draw a path, the marks of its points and the line to the mouse go with it.
+  They used to stay where they were: a click on the first mark did not close the path but added a
+  point, and a curve pulled out of the first point got a wrong shape.
+
+### Fixed (settings and drawings in the page address -- 2026-12-27)
+
+- The text `false` in the page address switches a setting off, for example `?showRulers=false` or
+  `?gridSnapping=false`. It used to switch the setting on.
+- The language and the background that you chose stay when you open a drawing by `?source=` or
+  `?url=`. That visit used to show the usual ones, and to store them over yours when you left.
+- `noStorageOnLoad: false` in `setConfig()` wins over `?noStorageOnLoad=true`, like every other
+  setting there. Such a visit used to lose the stored language and background too.
+
+### Fixed (the preferences for the grid, the rulers and the unit -- 2026-12-27)
+
+- Switching Show Rulers off takes the rulers away at once. They used to stay, and with the next
+  zoom their numbers were wrong.
+- Snapping, its step, the color of the grid, the base unit and Show Rulers are still as you chose
+  them after a reload, when you allow the browser to store your preferences. They used to be lost.
+
+### Fixed (settings with an impossible number -- 2026-12-27)
+
+- The server starts on its usual port when the port in its settings file is not between 1 and
+  65535, and its log says why. It used to end at once, or, with 0, to take any free port and call
+  it 0.
+- When every port from the one in its settings file up to 65535 is taken, the server says that no
+  port is free. It used to end with an error about a wrong port.
+- Undo works when `maxUndoHistory` is below 0, a fraction or no number, in `setConfig()` or in the
+  page address. The usual 100 steps are kept then. Undo used to do nothing with a number below 0,
+  and a fraction gave an error.
+
+### Removed (three settings that did nothing -- 2026-12-27)
+
+- `avoidClientSide`, `avoidClientSideDownload` and `avoidClientSideOpen` are gone. Nothing has
+  read them. A page that still sets one works as before.
+
 ### Fixed (moving the view, pasting and undo while you work on a path -- 2026-12-28)
 
 - Moving the view with the middle mouse button, or with Space and the mouse, leaves alone what you have
@@ -27,6 +141,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Escape or Enter in a dialog leaves the path alone that you are still drawing. Escape in the source
   editor or in the question of New used to throw the path away, and the dialog stayed open. Enter in
   the source editor used to finish the path, and made no new line.
+- Enter and Escape in a number field, such as the zoom or the line width, are for that field while you
+  are drawing a path. Enter used to finish the path, and the new zoom was not taken.
+- Enter and Escape in the color window and in the right-click menu leave that path alone too. Escape
+  used to throw it away, and Enter to finish it. After a click on the drawing the keys are for the
+  path again, also while the color window is open.
 
 ### Fixed (Escape on a question -- 2026-12-27)
 
@@ -117,7 +236,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   editor knows that the drawing has changed. Enter makes what you draw a part of the path, as the
   click on the first point does.
 - "Add sub-path" ends when you pick another tool, change the layers or open another drawing. The next
-  closed path used to vanish into the first one.
+  closed path used to vanish into the first one. With another tool, the part that you were drawing
+  stays in its path, as an undo step.
 - Undo and Redo do nothing while a dialog is open.
 - An export as a picture or a PDF while a group is open shows the other shapes as strong as they
   are. They used to come out faded.

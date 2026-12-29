@@ -118,6 +118,7 @@ export class SESpinInput extends LitElement {
           min=${ifDefined(this.min || undefined)}
           max=${ifDefined(this.max || undefined)}
           step=${ifDefined(this.step || undefined)}
+          @beforeinput=${this._onBeforeInput}
           @input=${this._onInput}
           @change=${this._onChange}
           @keyup=${this._onKeyup}
@@ -132,6 +133,15 @@ export class SESpinInput extends LitElement {
 
   // Class-field arrows auto-bind `this` (avoids @typescript-eslint/unbound-method
   // false-positive on Lit's `@event=${this._handler}` pattern, which Lit binds itself).
+
+  // Many people type a comma before the decimals, or paste a number with one. A browser set to English drops it, and
+  // 12,5 is 125, or it takes only the 12, or nothing. Every browser takes a dot, and only this command puts one in
+  // where the cursor is. A text that has a dot already, such as 1,234.5, is left to the browser.
+  private _onBeforeInput = (e: InputEvent) => {
+    if (!e.data?.includes(',') || e.data.includes('.')) return
+    e.preventDefault()
+    document.execCommand('insertText', false, e.data.replaceAll(',', '.'))
+  }
 
   // Live preview as the user types: a non-committing `input` (#4). The native `input`
   // is `composed`, so stop it and re-emit one host-level event. The NaN guard keeps

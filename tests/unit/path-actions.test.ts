@@ -285,6 +285,15 @@ describe('PathActions', () => {
       root.querySelector('dialog')!.removeAttribute('open')
       expect(pressBoth(button)).toEqual({ told: ['finish', 'cancel'], taken: ['Enter', 'Escape'] })
     })
+
+    it('leaves the keys to a field, also to one in a shadow tree', () => {
+      const host = document.createElement('div')
+      document.body.append(host)
+      host.attachShadow({ mode: 'open' }).innerHTML = '<input><textarea></textarea>'
+      const [input, textarea] = host.shadowRoot!.children
+      expect(pressBoth(input!), 'input').toEqual({ told: [], taken: [] })
+      expect(pressBoth(textarea!), 'textarea').toEqual({ told: [], taken: [] })
+    })
   })
 
   describe('mouseDown', () => {

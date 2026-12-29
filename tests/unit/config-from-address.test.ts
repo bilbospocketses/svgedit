@@ -15,7 +15,7 @@ const HOST_ONLY_LISTS = ['allowedOrigins', 'userExtensions']
 
 /** The address gives these too. `bkgd_url` is the only one of them that names a file: a picture behind the drawing. */
 const FROM_ADDRESS = [
-  'avoidClientSide', 'avoidClientSideDownload', 'avoidClientSideOpen', 'baseUnit', 'bkgd_color', 'bkgd_url', 'canvasName',
+  'baseUnit', 'bkgd_color', 'bkgd_url', 'canvasName',
   'canvas_expansion', 'dimensions', 'dynamicOutput', 'emptyStorageOnDecline', 'exportWindowType', 'export_notice_done', 'extensions', 'gridColor',
   'gridSnapping', 'img_save', 'initFill', 'initOpacity', 'initStroke', 'initTool', 'lang', 'layerView', 'maxUndoHistory',
   'noDefaultExtensions', 'noStorageOnLoad', 'no_save_warning', 'preventURLContentLoading', 'save_notice_done', 'showGrid',
@@ -94,6 +94,35 @@ describe('settings in the page address', () => {
       const { curConfig, defaultConfig } = openedPage('?userExtensions=given&allowedOrigins=given&extPath=given')
       expect(curConfig).toMatchObject({ userExtensions: [], allowedOrigins: [], extPath: defaultConfig.extPath })
     })
+  })
+
+  describe('that are a yes or no', () => {
+    const { defaultConfig, defaultPrefs } = newConfig()
+    const isYesOrNo = (key: string) => typeof { ...defaultPrefs, ...defaultConfig }[key] === 'boolean'
+    const valueOf = (config: ConfigObj, key: string) => key in config.curConfig ? config.curConfig[key] : config.pref(key)
+
+    it.each(FROM_ADDRESS.filter(isYesOrNo))('takes the text "false" of %s as no, and only that text', (key) => {
+      expect(valueOf(opened(`?${key}=false`), key)).toBe(false)
+      for (const text of ['true', '1', 'no']) { expect(valueOf(opened(`?${key}=${text}`), key)).toBe(text) }
+    })
+
+    it('are not those with a number or a text', () => {
+      expect(opened('?canvasName=false&maxUndoHistory=false').curConfig).toMatchObject({ canvasName: 'false', maxUndoHistory: 'false' })
+    })
+
+    it.each(HOST_ONLY.filter(isYesOrNo))('cannot be switched off when the host has %s, also where the host lets the address change things', (key) => {
+      history.replaceState(null, '', `/editor/index.html?${key}=false`)
+      const config = newConfig()
+      config.setConfig({ [key]: true }, { allowInitialUserOverride: true })
+      config.load()
+      expect(config.curConfig[key]).toBe(true)
+    })
+  })
+
+  // Nothing has read them for years, but a page can still have them.
+  it.each(['avoidClientSide', 'avoidClientSideDownload', 'avoidClientSideOpen'])('goes on without %s, which is no setting any more', (key) => {
+    expect(opened('', { [key]: true, baseUnit: 'cm' }).curConfig).toEqual(opened('', { baseUnit: 'cm' }).curConfig)
+    expect(opened(`?${key}=true&baseUnit=cm`).curConfig).toEqual(opened('?baseUnit=cm').curConfig)
   })
 
   it('still takes what the documents promise', () => {

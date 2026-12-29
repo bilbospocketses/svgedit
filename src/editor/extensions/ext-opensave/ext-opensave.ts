@@ -10,6 +10,7 @@
    * @listens module:svgcanvas.SvgCanvas#event:saved
    */
 import { fileOpen, fileSave } from 'browser-fs-access'
+import { getFocusedField } from '../../common/focused-field.js'
 import { isDialogOpen } from '../../common/open-dialog.js'
 import { isSaveKey } from '../../common/shortcut.js'
 import { getSvgEditor } from '../../svgEditorInstance.js'
@@ -34,13 +35,6 @@ const forgetFile = (): void => {
 
 const isAbort = (err: unknown): boolean => err instanceof Error && err.name === 'AbortError'
 
-/** The field the user is typing in, if any. */
-const getFocusedField = (): HTMLElement | null => {
-  let el = document.activeElement
-  while (el?.shadowRoot?.activeElement) { el = el.shadowRoot.activeElement }
-  return el instanceof HTMLElement && el.matches('input, select, textarea') ? el : null
-}
-
 export default {
   name,
   async init () {
@@ -62,22 +56,29 @@ export default {
       const dragE = e as DragEvent
       if (dragE.dataTransfer && !dragE.dataTransfer.types?.includes('Files')) return
 
-      $id('se-status-dialog')!.title = svgEditor.i18next.t('notification.loadingImage')
-      $id('se-status-dialog')!.setAttribute('close', 'false')
       e.stopPropagation()
       e.preventDefault()
       const file = (e.type === 'drop' && dragE.dataTransfer)
         ? dragE.dataTransfer.files[0]
         : (e.currentTarget as HTMLInputElement).files?.[0]
       if (!file) {
-        $id('se-status-dialog')!.setAttribute('close', 'true')
         resetFileInput()
         return
       }
 
       if (!file.type.includes('image')) {
         resetFileInput()
+        seAlert(svgEditor.i18next.t('notification.onlyImages'))
         return
+      }
+      const statusDialog = $id('se-status-dialog')!
+      statusDialog.title = svgEditor.i18next.t('notification.loadingImage')
+      statusDialog.setAttribute('close', 'false')
+      /** The file is in, or it cannot be imported, and says so. */
+      const finish = (failure?: string) => {
+        statusDialog.setAttribute('close', 'true')
+        resetFileInput()
+        if (failure) seAlert(svgEditor.i18next.t(failure))
       }
       // Detected an image
       // svg handling
@@ -88,12 +89,16 @@ export default {
           // imgImport.shiftKey (shift key pressed or not) will determine if import should preserve dimension)
           const result = ev.target?.result as string | null
           const newElement = svgCanvas.importSvgString(result ?? '', imgImport.shiftKey)
+          if (!newElement) {
+            // What is selected is still what was selected before.
+            finish('notification.errorLoadingSVG')
+            return
+          }
           svgCanvas.alignSelectedElements('m', 'page')
           svgCanvas.alignSelectedElements('c', 'page')
           // highlight imported element, otherwise we get strange empty selectbox
-          if (newElement) svgCanvas.selectOnly([newElement])
-          $id('se-status-dialog')!.setAttribute('close', 'true')
-          resetFileInput()
+          svgCanvas.selectOnly([newElement])
+          finish()
         }
         reader.readAsText(file)
       } else {
@@ -121,8 +126,7 @@ export default {
             svgCanvas.alignSelectedElements('m', 'page')
             svgCanvas.alignSelectedElements('c', 'page')
             svgEditor.topPanel.updateContextPanel()
-            $id('se-status-dialog')!.setAttribute('close', 'true')
-            resetFileInput()
+            finish()
           }
           // create dummy img so we know the default dimensions
           let imgWidth = 100
@@ -134,6 +138,7 @@ export default {
             imgHeight = img.offsetHeight || img.naturalHeight || img.height
             insertNewImage(imgWidth, imgHeight)
           })
+          img.addEventListener('error', () => { finish('notification.imageNotRead') })
           img.src = result
         }
         reader.readAsDataURL(file)
@@ -234,9 +239,10 @@ export default {
         images: svgEditor.configObj.pref('img_save'),
         round_digits: 2
       }
+      // Saving ends a path that is being drawn. It becomes a step, and is in the file.
+      if (svgCanvas.getDrawnPath()) { svgCanvas.pathActions.end() }
       // remove the selected outline before serializing
       svgCanvas.clearSelection()
-      // Saving ends a path that is being drawn.
       svgCanvas.pathActions.clear(true)
       // Update save options if provided
       const saveOptions = svgCanvas.mergeDeep(svgCanvas.getSvgOption(), saveOpts)

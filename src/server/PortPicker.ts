@@ -24,10 +24,17 @@ export function tryPort (port: number, host?: string): Promise<boolean> {
   })
 }
 
+export const LAST_PORT = 65535
+
+/** Whether a server can be told to use this port. For 0 the system would pick another one. */
+export function isPort (n: number): boolean {
+  return Number.isInteger(n) && n > 0 && n <= LAST_PORT
+}
+
 /** Parse the SVGEDIT_WEB_PORT override into a valid port, or null. */
 export function webPortOverride (env: string | undefined): number | null {
   const n = Number(env)
-  return Number.isInteger(n) && n > 0 && n < 65536 ? n : null
+  return isPort(n) ? n : null
 }
 
 /** Walk [start, end] inclusive in order; return the first free port, or null. */
